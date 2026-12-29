@@ -8,13 +8,16 @@ import {
   calculateFixedPointDeltaInt,
   calculateFixedPointTargetInt,
   evaluateCalibrationReadiness,
+  evaluateTicketKeyProvisioningState,
   formatFixedPointScaled,
   formatHundredths,
   isAllowedAdjustmentDeltaHundredths,
+  isTargetValueInRange,
   isValidCalNonceHex,
   isValidCalibrationDirection,
   isValidCalibrationPointCount,
   isValidKeypadKey,
+  matchesBridgeDeviceId,
   resolveEkomilkMachineProfile,
   type EkomilkCalibrationAuditEntry,
   type EkomilkCalibrationConfigSummary,
@@ -170,6 +173,23 @@ function mapCalibrationFailure(
     );
   }
 
+  if (pgCode === '23505') {
+    logger.warn(
+      {
+        stage,
+        pgCode,
+        organizationId: meta.organizationId ?? null,
+        deviceId: meta.deviceId ?? null,
+      },
+      'Calibration ticket replay / duplicate constraint rejected'
+    );
+    throw new AppError(
+      'Calibration nonce or sequence number has already been used (replay rejected).',
+      409,
+      CALIBRATION_ERROR_CODES.TICKET_REPLAYED
+    );
+  }
+
   if (pgCode === '23503' || pgCode === '22P02') {
     logger.warn(
       {
@@ -229,6 +249,7 @@ function mapConfigSummary(
     buildSlotMetadata(3, row),
   ];
   const allPasscodesConfigured = passcodes.every((p) => p.configured);
+  const ticketKeyRevoked = Boolean(row && row.device_ticket_key_revoked_at);
   const ticketKeyProvisioned = Boolean(
     row &&
       typeof row.device_ticket_key_enc === 'string' &&
@@ -270,6 +291,7 @@ function mapConfigSummary(
     machineProfile: profile,
     allPasscodesConfigured,
     ticketKeyProvisioned,
+    ticketKeyRevoked,
     ticketKeyId: ticketKeyProvisioned && row?.device_ticket_key_id ? String(row.device_ticket_key_id) : null,
     vaultConfigured: vault.configured,
     vaultKeySource: vault.keySource,
@@ -284,6 +306,7 @@ function mapConfigSummary(
       bleMatchesSelectedDevice: true,
       allPasscodesConfigured,
       ticketKeyProvisioned,
+      ticketKeyRevoked,
       selectedParameterId: null,
       direction: null,
       points: null,
@@ -479,9 +502,23 @@ export class DeviceCalibrationService {
         [organizationId, dev.id]
       );
       const row = cfgRes.rows[0] || null;
-      const ticketSchemaReady = Boolean(
-        row ? 'device_ticket_key_enc' in row && 'last_cal_seq' in row : true
-      );
+      let ticketSchemaReady = false;
+      if (row) {
+        ticketSchemaReady = 'device_ticket_key_enc' in row && 'last_cal_seq' in row;
+      } else {
+        try {
+          await tenantDb.query(
+            `SELECT device_ticket_key_enc, last_cal_seq FROM device_calibration_configs LIMIT 0;`
+          );
+          ticketSchemaReady = true;
+        } catch (probeErr: any) {
+          if (String(probeErr?.code || '') === '42703') {
+            ticketSchemaReady = false;
+          } else {
+            throw probeErr;
+          }
+        }
+      }
 
       await this.appendAudit(tenantDb, {
         organizationId,
@@ -1196,6 +1233,8 @@ export class DeviceCalibrationService {
       return {
         deviceId: String(dev.id),
         deviceIdentifier: String(dev.device_identifier),
+        organizationId,
+        centerId: String(dev.center_id),
         keyId: generated.keyId,
         deviceKeyHex: generated.deviceKeyHex,
         nvsNamespace: 'dfarm-sec',
@@ -1211,10 +1250,88 @@ export class DeviceCalibrationService {
   }
 
   /**
+   * Revokes the active per-device execution ticket key without deleting audit history.
+   * Subsequent ticket issuance fails closed with SERVER_KEY_REVOKED until rotated & re-flashed.
+   */
+  public async revokeDeviceTicketKey(params: {
+    actor: CalibrationActorContext;
+    deviceId: string;
+    requestedOrgId?: string | null;
+    reason?: string | null;
+  }): Promise<{
+    deviceId: string;
+    deviceIdentifier: string;
+    keyId: string | null;
+    revoked: true;
+    revokedAt: string;
+  }> {
+    assertAuthorizedActor(params.actor);
+    const organizationId = resolveAuthoritativeOrgId(params.actor, params.requestedOrgId);
+    const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
+    const dev = await this.resolveDevice(tenantDb, params.deviceId, organizationId);
+    const cleanReason = params.reason ? String(params.reason).trim().slice(0, 300) : null;
+
+    try {
+      const revokedAt = new Date().toISOString();
+      return await tenantDb.withTransaction(async (tx) => {
+        const cfgRes = await tx.query(
+          `SELECT device_ticket_key_id FROM device_calibration_configs
+           WHERE organization_id = $1 AND device_id = $2 LIMIT 1;`,
+          [organizationId, dev.id]
+        );
+        const keyId = cfgRes.rows[0]?.device_ticket_key_id
+          ? String(cfgRes.rows[0].device_ticket_key_id)
+          : null;
+        if (!cfgRes.rows.length || !keyId) {
+          throw new AppError(
+            'No execution ticket key is currently stored for this device.',
+            409,
+            CALIBRATION_ERROR_CODES.SERVER_KEY_NOT_PROVISIONED
+          );
+        }
+        const safeActorId = await this.resolveAuditUserId(tx, params.actor.userId);
+        await tx.query(
+          `UPDATE device_calibration_configs
+           SET device_ticket_key_revoked_at = $1,
+               updated_by = $2,
+               updated_at = NOW()
+           WHERE organization_id = $3 AND device_id = $4;`,
+          [revokedAt, safeActorId, organizationId, dev.id]
+        );
+        await this.appendAudit(tx, {
+          organizationId,
+          centerId: dev.center_id,
+          deviceId: dev.id,
+          actor: params.actor,
+          eventType: 'TICKET_KEY_REVOKED',
+          verificationStatus: 'OPERATOR_CONFIRMED',
+          notes: cleanReason || `Per-device execution ticket key revoked (keyId=${keyId}).`,
+          metadata: { keyId, revokedAt },
+        });
+        return {
+          deviceId: String(dev.id),
+          deviceIdentifier: String(dev.device_identifier),
+          keyId,
+          revoked: true,
+          revokedAt,
+        };
+      });
+    } catch (err) {
+      mapCalibrationFailure(err, 'revokeDeviceTicketKey', {
+        organizationId,
+        centerId: dev.center_id,
+        deviceId: dev.id,
+      });
+    }
+  }
+
+  /**
    * Issues a one-time, device-bound, AES-256-GCM encrypted calibration execution ticket.
    * NEVER returns plaintext passcodes to the browser.
    * Strictly blocked with 409 HARDWARE_SEQUENCE_NOT_VERIFIED until a physically verified
    * OEM machine/firmware calibration profile exists.
+   * Also requires live ESP32 nonce preflight evidence (`reportedKeyId`, `reportedCapabilities`,
+   * `reportedBridgeDeviceId`) so a database flag alone can never authorize ticket issuance.
    */
   public async issueExecutionTicket(params: {
     actor: CalibrationActorContext;
@@ -1227,6 +1344,11 @@ export class DeviceCalibrationService {
     direction: unknown;
     points: unknown;
     currentValueInt?: unknown;
+    reportedKeyId?: unknown;
+    reportedBridgeDeviceId?: unknown;
+    reportedCapabilities?: unknown;
+    reportedOrganizationId?: unknown;
+    reportedCenterId?: unknown;
   }): Promise<EkomilkExecutionTicketResponse> {
     assertAuthorizedActor(params.actor);
     const organizationId = resolveAuthoritativeOrgId(params.actor, params.requestedOrgId);
@@ -1329,6 +1451,13 @@ export class DeviceCalibrationService {
             points,
             paramProfile.stepValueInt
           );
+          if (!isTargetValueInRange(targetValueInt, paramProfile)) {
+            throw new AppError(
+              'Calculated calibration target value is outside the verified parameter range.',
+              400,
+              CALIBRATION_ERROR_CODES.TARGET_OUT_OF_RANGE
+            );
+          }
         }
         const deltaValueInt = calculateFixedPointDeltaInt(direction, points, paramProfile.stepValueInt);
 
@@ -1345,11 +1474,93 @@ export class DeviceCalibrationService {
           );
         }
 
-        if (!cfg.device_ticket_key_enc || !cfg.device_ticket_key_id || cfg.device_ticket_key_revoked_at) {
+        // Enforce selected org, center, and bridge identity binding from live runtime preflight
+        if (
+          typeof params.reportedOrganizationId === 'string' &&
+          params.reportedOrganizationId.trim() &&
+          params.reportedOrganizationId.trim().toLowerCase() !== organizationId.toLowerCase()
+        ) {
+          throw new ForbiddenError(
+            'Organization context mismatch during calibration ticket preflight.',
+            'ORGANIZATION_MISMATCH'
+          );
+        }
+        if (
+          typeof params.reportedCenterId === 'string' &&
+          params.reportedCenterId.trim() &&
+          params.reportedCenterId.trim().toLowerCase() !== String(dev.center_id).toLowerCase()
+        ) {
           throw new AppError(
-            'Unique per-device execution ticket key is not provisioned for this ESP32 bridge.',
+            'Center context mismatch during calibration ticket preflight.',
             409,
-            CALIBRATION_ERROR_CODES.TICKET_KEY_NOT_PROVISIONED
+            'CENTER_MISMATCH'
+          );
+        }
+        if (typeof params.reportedBridgeDeviceId === 'string' && params.reportedBridgeDeviceId.trim()) {
+          const cleanBridge = params.reportedBridgeDeviceId.trim();
+          if (!matchesBridgeDeviceId(String(dev.device_identifier), cleanBridge)) {
+            throw new AppError(
+              `Connected bridge identity '${cleanBridge}' does not match registered machine '${dev.device_identifier}'.`,
+              409,
+              CALIBRATION_ERROR_CODES.BLE_DEVICE_ID_MISMATCH
+            );
+          }
+        }
+
+        const serverKeyRevoked = Boolean(cfg.device_ticket_key_revoked_at);
+        const serverKeyProvisioned = Boolean(
+          cfg.device_ticket_key_enc && cfg.device_ticket_key_id && !serverKeyRevoked
+        );
+        const hasNonceEvidence =
+          params.reportedKeyId !== undefined || params.reportedCapabilities !== undefined;
+        const preflight = evaluateTicketKeyProvisioningState({
+          serverKeyProvisioned,
+          serverKeyRevoked,
+          serverKeyId: cfg.device_ticket_key_id ? String(cfg.device_ticket_key_id) : null,
+          nonceResponse: hasNonceEvidence
+            ? {
+                keyId:
+                  typeof params.reportedKeyId === 'string' && params.reportedKeyId.trim()
+                    ? params.reportedKeyId.trim().toUpperCase() === 'NONE'
+                      ? null
+                      : params.reportedKeyId.trim().toUpperCase()
+                    : null,
+                capabilities:
+                  typeof params.reportedCapabilities === 'string'
+                    ? params.reportedCapabilities.trim()
+                    : '',
+              }
+            : null,
+        });
+        if (!preflight.verified) {
+          await this.appendAudit(tx, {
+            organizationId,
+            centerId: dev.center_id,
+            deviceId: dev.id,
+            actor: params.actor,
+            eventType: 'CALIBRATION_TICKET_BLOCKED',
+            verificationStatus: preflight.blockerCode || preflight.state,
+            notes: `Rejected execution ticket preflight (${preflight.state}): ${preflight.detail}`.slice(0, 500),
+          });
+          throw new AppError(
+            preflight.detail,
+            409,
+            preflight.blockerCode || CALIBRATION_ERROR_CODES.TICKET_KEY_NOT_PROVISIONED
+          );
+        }
+
+        // Explicit nonce replay guard (in addition to DB UNIQUE constraint)
+        const dupNonce = await tx.query(
+          `SELECT id FROM device_calibration_execution_tickets
+           WHERE device_id = $1 AND nonce_hex = $2
+           LIMIT 1;`,
+          [dev.id, cleanNonce]
+        );
+        if (dupNonce.rows.length > 0) {
+          throw new AppError(
+            'This BLE calibration nonce was already used to issue a ticket (replay rejected).',
+            409,
+            CALIBRATION_ERROR_CODES.TICKET_REPLAYED
           );
         }
 
@@ -1558,6 +1769,14 @@ export class DeviceCalibrationService {
           throw new NotFoundError('Calibration execution ticket not found for this device.');
         }
         const ticket = ticketRes.rows[0];
+        const terminalStatuses = new Set(['COMPLETED', 'FAILED', 'ABORTED', 'EXPIRED', 'REJECTED']);
+        if (terminalStatuses.has(String(ticket.status || '').toUpperCase())) {
+          throw new AppError(
+            `Calibration ticket is already finalized with status '${ticket.status}'.`,
+            409,
+            CALIBRATION_ERROR_CODES.TICKET_INVALID
+          );
+        }
         const safeCmdCount =
           typeof params.keyCommandCount === 'number' && Number.isInteger(params.keyCommandCount) && params.keyCommandCount >= 0
             ? params.keyCommandCount

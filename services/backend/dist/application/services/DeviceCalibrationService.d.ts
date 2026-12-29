@@ -96,10 +96,28 @@ export declare class DeviceCalibrationService {
         requestedOrgId?: string | null;
     }): Promise<EkomilkTicketKeyProvisionResponse>;
     /**
+     * Revokes the active per-device execution ticket key without deleting audit history.
+     * Subsequent ticket issuance fails closed with SERVER_KEY_REVOKED until rotated & re-flashed.
+     */
+    revokeDeviceTicketKey(params: {
+        actor: CalibrationActorContext;
+        deviceId: string;
+        requestedOrgId?: string | null;
+        reason?: string | null;
+    }): Promise<{
+        deviceId: string;
+        deviceIdentifier: string;
+        keyId: string | null;
+        revoked: true;
+        revokedAt: string;
+    }>;
+    /**
      * Issues a one-time, device-bound, AES-256-GCM encrypted calibration execution ticket.
      * NEVER returns plaintext passcodes to the browser.
      * Strictly blocked with 409 HARDWARE_SEQUENCE_NOT_VERIFIED until a physically verified
      * OEM machine/firmware calibration profile exists.
+     * Also requires live ESP32 nonce preflight evidence (`reportedKeyId`, `reportedCapabilities`,
+     * `reportedBridgeDeviceId`) so a database flag alone can never authorize ticket issuance.
      */
     issueExecutionTicket(params: {
         actor: CalibrationActorContext;
@@ -112,6 +130,11 @@ export declare class DeviceCalibrationService {
         direction: unknown;
         points: unknown;
         currentValueInt?: unknown;
+        reportedKeyId?: unknown;
+        reportedBridgeDeviceId?: unknown;
+        reportedCapabilities?: unknown;
+        reportedOrganizationId?: unknown;
+        reportedCenterId?: unknown;
     }): Promise<EkomilkExecutionTicketResponse>;
     /**
      * Records the final verified/failed/aborted outcome of an issued calibration ticket.

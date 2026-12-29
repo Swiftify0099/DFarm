@@ -18,6 +18,8 @@ import {
   calculateFixedPointTargetInt,
   chunkCalibrationTicketCommand,
   computeCrc16Ccitt,
+  evaluateCalibrationReadiness,
+  evaluateTicketKeyProvisioningState,
   formatFixedPointScaled,
   formatHundredths,
   formatKeypadAckPayload,
@@ -29,6 +31,7 @@ import {
   parseCalErrPayload,
   parseCalNoncePayload,
   parseCalStagePayload,
+  parseCapDiagnosticPayload,
   parseFixedPointHundredths,
   parseKeypadAckPayload,
   parseKeypadBleCommand,
@@ -93,8 +96,19 @@ describe('EKOMILK Keypad BLE Firmware & Protocol Contract', () => {
 
     // Production firmware fails closed with zero hardcoded default ticket key
     assert.ok(headerSource.includes('return nullptr;'));
+    assert.ok(headerSource.includes('OemSequenceExecutor'));
     assert.ok(inoSource.includes('TICKET_KEY_NOT_PROVISIONED'));
     assert.ok(inoSource.includes('HARDWARE_SEQUENCE_NOT_VERIFIED'));
+    assert.ok(inoSource.includes('PROFILE_VERIFIED'));
+    assert.ok(headerSource.includes('LCD_CONFIRMATION_MISSING'));
+    assert.ok(inoSource.includes('computeKeyIdFromBytes'));
+    // Ensure unconditional post-lookup HARDWARE_SEQUENCE_NOT_VERIFIED emission was removed
+    assert.equal(
+      /if\s*\(\s*seqDef\s*==\s*nullptr[\s\S]{0,200}return;\s*\}\s*[\s\S]{0,120}HARDWARE_SEQUENCE_NOT_VERIFIED/.test(
+        inoSource
+      ),
+      false
+    );
 
     // Both BLE API branches preserved + ESP32 4.x BLEPermission::None on TX Notify-only char
     assert.ok(inoSource.includes('#if DFARM_BLE_LEGACY_API'));
@@ -700,10 +714,155 @@ describe('EKOMILK Machine Calibration Vault, Structured Errors & Device-Bound Ti
       direction: '+',
       points: 2,
       currentValueInt: 450,
+      reportedKeyId: provRes.body.data.keyId,
+      reportedBridgeDeviceId: deviceIdentifier,
+      reportedCapabilities: 'CAL_TICKET_V1,CAL_TICKET_V1_MBEDTLS_GCM',
+      reportedOrganizationId: dairyA.orgId,
+      reportedCenterId: dairyA.centerAId,
     });
     assert.equal(issued.deltaFormatted, '+0.20');
     assert.equal(issued.targetValueFormatted, '4.70');
     assert.equal(issued.wireCommand.includes(secret1), false);
+
+    // 6b. Replay attempt with same nonce MUST be rejected with 409 CALIBRATION_TICKET_REPLAYED
+    await assert.rejects(
+      () =>
+        simService.issueExecutionTicket({
+          actor: { userId: dairyA.adminId, role: 'DAIRY_OWNER', organizationId: dairyA.orgId },
+          deviceId: deviceIdentifier,
+          nonceHex: nonce,
+          lastCalSeq: 1,
+          firmwareVersion: EKOMILK_CALIBRATION_TICKET_FIRMWARE_VERSION,
+          parameterId: 'SIM_PARAM',
+          direction: '+',
+          points: 1,
+          reportedKeyId: provRes.body.data.keyId,
+          reportedBridgeDeviceId: deviceIdentifier,
+          reportedCapabilities: 'CAL_TICKET_V1',
+        }),
+      (err) => err.statusCode === 409 && err.code === CALIBRATION_ERROR_CODES.TICKET_REPLAYED
+    );
+
+    // 6c. Missing ESP32 key, keyId mismatch, missing capability, and bridge ID mismatch MUST be rejected
+    const freshNonce = () => crypto.randomBytes(16).toString('hex').toUpperCase();
+    await assert.rejects(
+      () =>
+        simService.issueExecutionTicket({
+          actor: { userId: dairyA.adminId, role: 'DAIRY_OWNER', organizationId: dairyA.orgId },
+          deviceId: deviceIdentifier,
+          nonceHex: freshNonce(),
+          firmwareVersion: EKOMILK_CALIBRATION_TICKET_FIRMWARE_VERSION,
+          parameterId: 'SIM_PARAM',
+          direction: '+',
+          points: 1,
+          reportedKeyId: 'NONE',
+          reportedBridgeDeviceId: deviceIdentifier,
+          reportedCapabilities: 'CAL_TICKET_V1',
+        }),
+      (err) => err.statusCode === 409 && err.code === CALIBRATION_ERROR_CODES.DEVICE_KEY_NOT_PROVISIONED
+    );
+    await assert.rejects(
+      () =>
+        simService.issueExecutionTicket({
+          actor: { userId: dairyA.adminId, role: 'DAIRY_OWNER', organizationId: dairyA.orgId },
+          deviceId: deviceIdentifier,
+          nonceHex: freshNonce(),
+          firmwareVersion: EKOMILK_CALIBRATION_TICKET_FIRMWARE_VERSION,
+          parameterId: 'SIM_PARAM',
+          direction: '+',
+          points: 1,
+          reportedKeyId: 'DEADBEEF',
+          reportedBridgeDeviceId: deviceIdentifier,
+          reportedCapabilities: 'CAL_TICKET_V1',
+        }),
+      (err) => err.statusCode === 409 && err.code === CALIBRATION_ERROR_CODES.KEY_ID_MISMATCH
+    );
+    await assert.rejects(
+      () =>
+        simService.issueExecutionTicket({
+          actor: { userId: dairyA.adminId, role: 'DAIRY_OWNER', organizationId: dairyA.orgId },
+          deviceId: deviceIdentifier,
+          nonceHex: freshNonce(),
+          firmwareVersion: EKOMILK_CALIBRATION_TICKET_FIRMWARE_VERSION,
+          parameterId: 'SIM_PARAM',
+          direction: '+',
+          points: 1,
+          reportedKeyId: provRes.body.data.keyId,
+          reportedBridgeDeviceId: deviceIdentifier,
+          reportedCapabilities: 'KAM98_RX_RO',
+        }),
+      (err) => err.statusCode === 409 && err.code === CALIBRATION_ERROR_CODES.FIRMWARE_CAPABILITY_MISSING
+    );
+    await assert.rejects(
+      () =>
+        simService.issueExecutionTicket({
+          actor: { userId: dairyA.adminId, role: 'DAIRY_OWNER', organizationId: dairyA.orgId },
+          deviceId: deviceIdentifier,
+          nonceHex: freshNonce(),
+          firmwareVersion: EKOMILK_CALIBRATION_TICKET_FIRMWARE_VERSION,
+          parameterId: 'SIM_PARAM',
+          direction: '+',
+          points: 1,
+          reportedKeyId: provRes.body.data.keyId,
+          reportedBridgeDeviceId: 'DFARM-ESP32-OTHERDEVICE',
+          reportedCapabilities: 'CAL_TICKET_V1',
+        }),
+      (err) => err.statusCode === 409 && err.code === CALIBRATION_ERROR_CODES.BLE_DEVICE_ID_MISMATCH
+    );
+    // Omitting live nonce preflight MUST fail closed (DB flag alone is never sufficient)
+    await assert.rejects(
+      () =>
+        simService.issueExecutionTicket({
+          actor: { userId: dairyA.adminId, role: 'DAIRY_OWNER', organizationId: dairyA.orgId },
+          deviceId: deviceIdentifier,
+          nonceHex: freshNonce(),
+          firmwareVersion: EKOMILK_CALIBRATION_TICKET_FIRMWARE_VERSION,
+          parameterId: 'SIM_PARAM',
+          direction: '+',
+          points: 1,
+        }),
+      (err) => err.statusCode === 409 && err.code === 'DEVICE_KEY_VERIFICATION_PENDING'
+    );
+    // Invalid nonce format MUST fail closed
+    await assert.rejects(
+      () =>
+        simService.issueExecutionTicket({
+          actor: { userId: dairyA.adminId, role: 'DAIRY_OWNER', organizationId: dairyA.orgId },
+          deviceId: deviceIdentifier,
+          nonceHex: 'BAD_NONCE',
+          firmwareVersion: EKOMILK_CALIBRATION_TICKET_FIRMWARE_VERSION,
+          parameterId: 'SIM_PARAM',
+          direction: '+',
+          points: 1,
+          reportedKeyId: provRes.body.data.keyId,
+          reportedCapabilities: 'CAL_TICKET_V1',
+        }),
+      (err) => err.statusCode === 400 && err.code === CALIBRATION_ERROR_CODES.TICKET_INVALID
+    );
+
+    // 6d. Revoked key MUST block ticket issuance with 409 SERVER_KEY_REVOKED
+    const revokeRes = await api
+      .post(`/api/v1/devices/${deviceIdentifier}/calibration/ticket-key/revoke`)
+      .set('Authorization', `Bearer ${ownerAToken}`)
+      .send({ reason: 'Unit test key revocation' });
+    assert.equal(revokeRes.status, 200);
+    assert.equal(revokeRes.body.data.revoked, true);
+    await assert.rejects(
+      () =>
+        simService.issueExecutionTicket({
+          actor: { userId: dairyA.adminId, role: 'DAIRY_OWNER', organizationId: dairyA.orgId },
+          deviceId: deviceIdentifier,
+          nonceHex: freshNonce(),
+          firmwareVersion: EKOMILK_CALIBRATION_TICKET_FIRMWARE_VERSION,
+          parameterId: 'SIM_PARAM',
+          direction: '+',
+          points: 1,
+          reportedKeyId: provRes.body.data.keyId,
+          reportedBridgeDeviceId: deviceIdentifier,
+          reportedCapabilities: 'CAL_TICKET_V1',
+        }),
+      (err) => err.statusCode === 409 && err.code === CALIBRATION_ERROR_CODES.SERVER_KEY_REVOKED
+    );
 
     // Reject COMPLETED without confirmed LCD value
     await assert.rejects(
@@ -730,6 +889,113 @@ describe('EKOMILK Machine Calibration Vault, Structured Errors & Device-Bound Ti
       stageHistory: [{ stage: 'COMPLETED', atMs: Date.now(), passcode1: 'MUST_BE_STRIPPED' }],
     });
     assert.equal(recorded.status, 'COMPLETED');
+
+    // Finalized ticket cannot be mutated to another status
+    await assert.rejects(
+      () =>
+        simService.recordExecutionResult({
+          actor: { userId: dairyA.adminId, role: 'DAIRY_OWNER', organizationId: dairyA.orgId },
+          deviceId: deviceIdentifier,
+          ticketId: issued.ticketId,
+          status: 'FAILED',
+        }),
+      (err) => err.statusCode === 409
+    );
+
+    // Verify shared provisioning state evaluator covers all 5 states + CAP parser + range gate
+    assert.equal(
+      evaluateTicketKeyProvisioningState({ serverKeyProvisioned: false, serverKeyId: null }).state,
+      'SERVER_KEY_NOT_PROVISIONED'
+    );
+    assert.equal(
+      evaluateTicketKeyProvisioningState({ serverKeyProvisioned: true, serverKeyId: 'A1B2C3D4', nonceResponse: null }).state,
+      'PENDING_DEVICE_CHECK'
+    );
+    assert.equal(
+      evaluateTicketKeyProvisioningState({
+        serverKeyProvisioned: true,
+        serverKeyId: 'A1B2C3D4',
+        nonceResponse: { keyId: null, capabilities: 'CAL_TICKET_V1' },
+      }).state,
+      'DEVICE_KEY_NOT_PROVISIONED'
+    );
+    assert.equal(
+      evaluateTicketKeyProvisioningState({
+        serverKeyProvisioned: true,
+        serverKeyId: 'A1B2C3D4',
+        nonceResponse: { keyId: 'DEADBEEF', capabilities: 'CAL_TICKET_V1' },
+      }).state,
+      'KEY_ID_MISMATCH'
+    );
+    assert.equal(
+      evaluateTicketKeyProvisioningState({
+        serverKeyProvisioned: true,
+        serverKeyId: 'A1B2C3D4',
+        nonceResponse: { keyId: 'A1B2C3D4', capabilities: 'KAM98_RX_RO' },
+      }).state,
+      'FIRMWARE_CAPABILITY_MISSING'
+    );
+    assert.equal(
+      evaluateTicketKeyProvisioningState({
+        serverKeyProvisioned: true,
+        serverKeyId: 'A1B2C3D4',
+        nonceResponse: { keyId: 'A1B2C3D4', capabilities: 'CAL_TICKET_V1' },
+      }).state,
+      'DEVICE_KEY_VERIFIED'
+    );
+    assert.deepEqual(parseCapDiagnosticPayload('CAP|KAM98_RX_RO,CAL_TICKET_V1|keypad-v2'), {
+      capabilities: 'KAM98_RX_RO,CAL_TICKET_V1',
+      keypadBuild: 'keypad-v2',
+    });
+    const outOfRangeReadiness = evaluateCalibrationReadiness({
+      isAuthorizedOwnerOrAdmin: true,
+      hasRegisteredActiveMachine: true,
+      deviceRevokedOrBlocked: false,
+      machineProfile: {
+        profileId: 'SIM',
+        model: 'SIM',
+        hardwareRevision: 'R1',
+        supportedFirmwareVersions: ['1.2.0'],
+        keypadPulseMs: 250,
+        oemSequenceVerified: true,
+        verificationEvidence: 'TEST',
+        parameters: [
+          {
+            id: 'P1',
+            label: 'P1',
+            unit: '%',
+            stepValueInt: 10,
+            scaleDivisor: 100,
+            minPoints: 1,
+            maxPoints: 5,
+            defaultPoints: 1,
+            minValueInt: 400,
+            maxValueInt: 480,
+            oemVerified: true,
+            verificationRef: 'TEST',
+          },
+        ],
+        missingVerificationItems: [],
+      },
+      bleConnected: true,
+      bleMatchesSelectedDevice: true,
+      bleGattConnected: true,
+      bleTxReady: true,
+      bleRxReady: true,
+      bleTrustStatus: 'VERIFIED_REGISTERED',
+      bleBridgeDeviceId: 'DFARM-ESP32-112233445566',
+      selectedStationIdentifier: 'DFARM-ESP32-112233445566',
+      allPasscodesConfigured: true,
+      ticketKeyProvisioned: true,
+      ticketKeyVerificationState: 'DEVICE_KEY_VERIFIED',
+      selectedParameterId: 'P1',
+      direction: '+',
+      points: 4,
+      currentValueInt: 460,
+      requireCurrentValue: true,
+    });
+    assert.equal(outOfRangeReadiness.ready, false);
+    assert.ok(outOfRangeReadiness.blockers.some((b) => b.code === CALIBRATION_ERROR_CODES.TARGET_OUT_OF_RANGE));
 
     // 7. Audit list contains zero secrets or ciphertext
     const auditList = await api

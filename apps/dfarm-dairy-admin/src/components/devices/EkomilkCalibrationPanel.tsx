@@ -2,23 +2,27 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   CALIBRATION_ERROR_CODES,
+  EKOMILK_KAM98_2A_VERIFICATION_CHECKLIST,
   EKOMILK_KEYPAD_GPIO_MAP,
   EKOMILK_KEYPAD_KEYS,
-  EKOMILK_MISSING_PHYSICAL_VERIFICATION_ITEMS,
   EkomilkCalibrationStateMachine,
   HARDWARE_SEQUENCE_NOT_VERIFIED_CODE,
   calculateFixedPointDeltaInt,
   calculateFixedPointTargetInt,
   createInitialCalibrationState,
   evaluateCalibrationReadiness,
+  evaluateTicketKeyProvisioningState,
   formatFixedPointScaled,
   formatHundredths,
+  hasRequiredCalibrationCapability,
+  matchesBridgeDeviceId,
   parseFixedPointHundredths,
   resolveEkomilkMachineProfile,
   type EkomilkCalibrationAuditEntry,
   type EkomilkCalibrationConfigSummary,
   type EkomilkCalibrationDirection,
   type EkomilkCalibrationStateSnapshot,
+  type EkomilkCalNonceResponse,
   type EkomilkKeypadKey,
   type EkomilkTicketKeyProvisionResponse,
 } from '@dfarm/shared-types'
@@ -85,7 +89,28 @@ function formatStructuredCalibrationError(err: any, fallback: string): string {
     case CALIBRATION_ERROR_CODES.HARDWARE_SEQUENCE_NOT_VERIFIED:
       return `${code}: Automatic calibration is blocked until the exact OEM menu and 3-passcode sequence is physically bench-verified.`
     case CALIBRATION_ERROR_CODES.TICKET_KEY_NOT_PROVISIONED:
+    case CALIBRATION_ERROR_CODES.SERVER_KEY_NOT_PROVISIONED:
       return `${code}: Provision a unique per-device execution ticket key for this ESP32 bridge inside Diagnostics / Expert Tools first.`
+    case CALIBRATION_ERROR_CODES.SERVER_KEY_REVOKED:
+      return `${code}: This device's server ticket key has been revoked. Rotate/provision a new key and flash ESP32 NVS (dfarm-sec).`
+    case CALIBRATION_ERROR_CODES.DEVICE_KEY_NOT_PROVISIONED:
+      return `${code}: ESP32 NVS namespace dfarm-sec does not contain a provisioned ticket key. Run the offline USB provisioning utility.`
+    case CALIBRATION_ERROR_CODES.KEY_ID_MISMATCH:
+      return `${code}: ESP32 NVS keyId does not match the backend vault keyId. Re-provision ESP32 NVS with the matching key.`
+    case CALIBRATION_ERROR_CODES.FIRMWARE_CAPABILITY_MISSING:
+      return `${code}: Connected ESP32 firmware did not advertise CAL_TICKET_V1 capability. Flash firmware 1.2.0 or newer.`
+    case CALIBRATION_ERROR_CODES.BLE_RX_NOT_READY:
+      return `${code}: BLE GATT/TX connected, but writable RX characteristic (6e400002) is unavailable.`
+    case CALIBRATION_ERROR_CODES.BLE_DEVICE_ID_MISMATCH:
+      return `${code}: Connected ESP32 bridge identity does not match the selected registered machine.`
+    case CALIBRATION_ERROR_CODES.BLE_TRUST_UNVERIFIED:
+      return `${code}: Connected ESP32 bridge failed trust verification.`
+    case CALIBRATION_ERROR_CODES.TICKET_REPLAYED:
+      return `${code}: This calibration nonce or ticket sequence was already used (replay rejected).`
+    case CALIBRATION_ERROR_CODES.CURRENT_VALUE_UNAVAILABLE:
+      return `${code}: Genuine analyzer calibration-parameter readback is unavailable.`
+    case CALIBRATION_ERROR_CODES.TARGET_OUT_OF_RANGE:
+      return `${code}: Calculated target calibration value exceeds the verified parameter bounds.`
     case CALIBRATION_ERROR_CODES.PASSCODES_INCOMPLETE:
       return `${code}: Save all three encrypted passcode slots (Passcode 1, 2, and 3) before running automatic calibration.`
     case CALIBRATION_ERROR_CODES.PROFILE_UNSUPPORTED:
@@ -210,6 +235,14 @@ export const EkomilkCalibrationPanel: React.FC<EkomilkCalibrationPanelProps> = (
   const [confirmAfterInputs, setConfirmAfterInputs] = useState<Record<string, string>>({})
   // One-time ticket key provisioning result kept strictly in React memory until dismissed
   const [provisionedKeyBundle, setProvisionedKeyBundle] = useState<EkomilkTicketKeyProvisionResponse | null>(null)
+  // Live CAL_NONCE preflight result bound strictly to the current BLE session + selected machine + keyId
+  const [verifiedNoncePreflight, setVerifiedNoncePreflight] = useState<{
+    deviceId: string
+    bridgeDeviceId: string | null
+    serverKeyId: string | null
+    nonce: EkomilkCalNonceResponse
+  } | null>(null)
+  const [isVerifyingDeviceKey, setIsVerifyingDeviceKey] = useState(false)
 
   const [panelNotice, setPanelNotice] = useState<{
     type: 'success' | 'warning' | 'danger'
@@ -306,13 +339,75 @@ export const EkomilkCalibrationPanel: React.FC<EkomilkCalibrationPanelProps> = (
     ? getStationIdentifier(selectedStation)
     : selectedDeviceId
 
+  // Reset cached live device-key verification whenever machine, bridge ID, key ID, or BLE readiness changes.
+  useEffect(() => {
+    setVerifiedNoncePreflight((prev) => {
+      if (!prev) return null
+      if (
+        !bleSnap.gattConnected ||
+        !bleSnap.rxReady ||
+        bleSnap.connectionState !== 'CONNECTED' ||
+        prev.deviceId !== selectedDeviceId ||
+        prev.bridgeDeviceId !== bleSnap.bridgeDeviceId ||
+        prev.serverKeyId !== (cfg?.ticketKeyId ?? null)
+      ) {
+        return null
+      }
+      return prev
+    })
+  }, [
+    bleSnap.gattConnected,
+    bleSnap.rxReady,
+    bleSnap.connectionState,
+    bleSnap.bridgeDeviceId,
+    selectedDeviceId,
+    cfg?.ticketKeyId,
+  ])
+
+  const bridgeIdentityMatches = Boolean(
+    bleSnap.bridgeDeviceId &&
+      (matchesBridgeDeviceId(selectedStationIdentifier, bleSnap.bridgeDeviceId) ||
+        (selectedDeviceId && bleSnap.bridgeDeviceId === selectedDeviceId))
+  )
+
   const bleMatchesSelectedDevice = Boolean(
     bleSnap.connectionState === 'CONNECTED' &&
+      bleSnap.gattConnected &&
+      bleSnap.txReady &&
       bleSnap.rxReady &&
-      (!bleSnap.bridgeDeviceId ||
-        bleSnap.bridgeDeviceId === selectedStationIdentifier ||
-        bleSnap.bridgeDeviceId === selectedDeviceId)
+      bleSnap.trustStatus === 'VERIFIED_REGISTERED' &&
+      bridgeIdentityMatches
   )
+
+  const activeNonceResponse = verifiedNoncePreflight?.nonce ?? bleSnap.lastCalNonce ?? null
+  const effectiveCapabilities =
+    activeNonceResponse?.capabilities || bleSnap.reportedCapabilities || null
+
+  const ticketKeyPreflight = useMemo(
+    () =>
+      evaluateTicketKeyProvisioningState({
+        serverKeyProvisioned: Boolean(cfg?.ticketKeyProvisioned),
+        serverKeyRevoked: Boolean(cfg?.ticketKeyRevoked),
+        serverKeyId: cfg?.ticketKeyId ?? null,
+        nonceResponse:
+          bleSnap.connectionState === 'CONNECTED' && bleSnap.rxReady && bridgeIdentityMatches
+            ? activeNonceResponse
+            : null,
+        reportedCapabilities: bleSnap.reportedCapabilities,
+      }),
+    [
+      cfg?.ticketKeyProvisioned,
+      cfg?.ticketKeyRevoked,
+      cfg?.ticketKeyId,
+      bleSnap.connectionState,
+      bleSnap.rxReady,
+      bridgeIdentityMatches,
+      activeNonceResponse,
+      bleSnap.reportedCapabilities,
+    ]
+  )
+
+  const capabilityPresent = hasRequiredCalibrationCapability(effectiveCapabilities)
 
   const readiness = useMemo(
     () =>
@@ -325,24 +420,51 @@ export const EkomilkCalibrationPanel: React.FC<EkomilkCalibrationPanelProps> = (
         machineProfile,
         bleConnected: bleSnap.connectionState === 'CONNECTED' && bleSnap.rxReady,
         bleMatchesSelectedDevice,
+        bleGattConnected: bleSnap.gattConnected,
+        bleTxReady: bleSnap.txReady,
+        bleRxReady: bleSnap.rxReady,
+        bleTrustStatus: bleSnap.trustStatus,
+        bleTrustRejectionReason: bleSnap.trustRejectionReason,
+        bleBridgeDeviceId: bleSnap.bridgeDeviceId,
+        selectedStationIdentifier,
+        selectedDeviceId,
         allPasscodesConfigured,
         ticketKeyProvisioned: Boolean(cfg?.ticketKeyProvisioned),
+        ticketKeyRevoked: Boolean(cfg?.ticketKeyRevoked),
+        ticketKeyVerificationState: ticketKeyPreflight.state,
+        ticketKeyVerificationDetail: ticketKeyPreflight.detail,
+        requireLiveDeviceKeyVerification: true,
+        firmwareCapabilities: effectiveCapabilities,
         selectedParameterId: selectedParam?.id ?? null,
         direction,
         points,
+        currentValueInt,
+        requireCurrentValue: true,
       }),
     [
       isAuthorizedOwnerOrAdmin,
       selectedStation,
       machineProfile,
       bleSnap.connectionState,
+      bleSnap.gattConnected,
+      bleSnap.txReady,
       bleSnap.rxReady,
+      bleSnap.trustStatus,
+      bleSnap.trustRejectionReason,
+      bleSnap.bridgeDeviceId,
       bleMatchesSelectedDevice,
+      selectedStationIdentifier,
+      selectedDeviceId,
       allPasscodesConfigured,
       cfg?.ticketKeyProvisioned,
+      cfg?.ticketKeyRevoked,
+      ticketKeyPreflight.state,
+      ticketKeyPreflight.detail,
+      effectiveCapabilities,
       selectedParam?.id,
       direction,
       points,
+      currentValueInt,
     ]
   )
 
@@ -503,9 +625,47 @@ export const EkomilkCalibrationPanel: React.FC<EkomilkCalibrationPanelProps> = (
     savePasscodesMutation.mutate([{ slot, clear: true }])
   }
 
+  const handleVerifyDeviceKey = async () => {
+    if (!bleMatchesSelectedDevice) {
+      setPanelNotice({
+        type: 'warning',
+        message: 'Connect the matching, trust-verified ESP32 bridge with RX ready before verifying the device ticket key.',
+      })
+      return
+    }
+    setIsVerifyingDeviceKey(true)
+    try {
+      const nonceResp = await bleClientRef.current!.requestCalibrationNonce()
+      setVerifiedNoncePreflight({
+        deviceId: selectedDeviceId,
+        bridgeDeviceId: bleSnap.bridgeDeviceId,
+        serverKeyId: cfg?.ticketKeyId ?? null,
+        nonce: nonceResp,
+      })
+      const check = evaluateTicketKeyProvisioningState({
+        serverKeyProvisioned: Boolean(cfg?.ticketKeyProvisioned),
+        serverKeyRevoked: Boolean(cfg?.ticketKeyRevoked),
+        serverKeyId: cfg?.ticketKeyId ?? null,
+        nonceResponse: nonceResp,
+        reportedCapabilities: bleSnap.reportedCapabilities,
+      })
+      setPanelNotice({
+        type: check.verified ? 'success' : 'warning',
+        message: `${check.state}: ${check.detail}`,
+      })
+    } catch (err: any) {
+      setPanelNotice({
+        type: 'danger',
+        message: formatStructuredCalibrationError(err, 'Failed to request CAL_NONCE from ESP32 bridge.'),
+      })
+    } finally {
+      setIsVerifyingDeviceKey(false)
+    }
+  }
+
   const handleRunCalibration = async () => {
     if (!readiness.ready || !selectedParam || !selectedDeviceId) {
-      const reason = readiness.blockers.map((b) => b.label).join(', ')
+      const reason = readiness.blockers.map((b) => b.code).join(', ')
       setPanelNotice({
         type: 'warning',
         message: `Run Calibration blocked: ${reason || 'Prerequisites are not satisfied.'}`,
@@ -530,6 +690,25 @@ export const EkomilkCalibrationPanel: React.FC<EkomilkCalibrationPanelProps> = (
 
       sm.transition('REQUESTING_NONCE', 'Requesting single-use hardware nonce from ESP32...')
       const nonceResp = await bleClientRef.current!.requestCalibrationNonce()
+      setVerifiedNoncePreflight({
+        deviceId: selectedDeviceId,
+        bridgeDeviceId: bleSnap.bridgeDeviceId,
+        serverKeyId: cfg?.ticketKeyId ?? null,
+        nonce: nonceResp,
+      })
+
+      const liveKeyCheck = evaluateTicketKeyProvisioningState({
+        serverKeyProvisioned: Boolean(cfg?.ticketKeyProvisioned),
+        serverKeyRevoked: Boolean(cfg?.ticketKeyRevoked),
+        serverKeyId: cfg?.ticketKeyId ?? null,
+        nonceResponse: nonceResp,
+        reportedCapabilities: bleSnap.reportedCapabilities,
+      })
+      if (!liveKeyCheck.verified) {
+        const err: Error & { code?: string } = new Error(liveKeyCheck.detail)
+        err.code = liveKeyCheck.blockerCode || liveKeyCheck.state
+        throw err
+      }
 
       sm.transition('REQUESTING_TICKET', 'Requesting device-bound encrypted execution ticket from server vault...')
       const ticket = await api.devices.issueCalibrationTicket(selectedDeviceId, {
@@ -540,6 +719,11 @@ export const EkomilkCalibrationPanel: React.FC<EkomilkCalibrationPanelProps> = (
         direction,
         points,
         currentValueInt,
+        reportedKeyId: nonceResp.keyId ?? 'NONE',
+        reportedBridgeDeviceId: bleSnap.bridgeDeviceId,
+        reportedCapabilities: nonceResp.capabilities || bleSnap.reportedCapabilities,
+        reportedOrganizationId: user?.dairyId ?? null,
+        reportedCenterId: selectedStation?.centerId ?? null,
       })
       issuedTicketId = ticket.ticketId
       sm.bindTicket(ticket.ticketId, ticket.ticketSeq)
@@ -796,7 +980,10 @@ export const EkomilkCalibrationPanel: React.FC<EkomilkCalibrationPanelProps> = (
               }
             />
           </div>
-          {bleSnap.connectionState === 'CONNECTED' ? (
+          {bleSnap.gattConnected ||
+          bleSnap.connectionState === 'CONNECTED' ||
+          bleSnap.connectionState === 'CONNECTED_NO_RX' ||
+          bleSnap.connectionState === 'RECONNECTING' ? (
             <ClayButton
               variant="secondary"
               size="sm"
@@ -816,6 +1003,15 @@ export const EkomilkCalibrationPanel: React.FC<EkomilkCalibrationPanelProps> = (
               Connect BLE
             </ClayButton>
           )}
+          <ClayButton
+            variant="secondary"
+            size="sm"
+            disabled={!bleMatchesSelectedDevice || isVerifyingDeviceKey || calibState.running}
+            onClick={() => void handleVerifyDeviceKey()}
+            leftIcon={<KeyRound size={13} />}
+          >
+            {isVerifyingDeviceKey ? 'Checking Key...' : 'Verify Device Key (CAL_NONCE)'}
+          </ClayButton>
           <ClayButton
             variant="secondary"
             size="sm"
@@ -864,6 +1060,7 @@ export const EkomilkCalibrationPanel: React.FC<EkomilkCalibrationPanelProps> = (
               <p className="text-[11px] font-mono text-[#817A75] mt-0.5">
                 Machine: {selectedStationIdentifier || 'None'} • FW: {effectiveFirmwareVersion || 'Unknown'} • BLE:{' '}
                 {bleSnap.connectionState}
+                {bleSnap.connectionState === 'CONNECTED_NO_RX' ? ' (RX NOT READY)' : ''}
               </p>
             </div>
             <ClayBadge
@@ -956,7 +1153,7 @@ export const EkomilkCalibrationPanel: React.FC<EkomilkCalibrationPanelProps> = (
             <div>
               <span className="text-[#817A75] block text-[10px]">Current Value</span>
               <span className="font-mono font-semibold text-[#211B18]">
-                {currentValueInt !== null ? `${currentValueInt}` : 'Unavailable'}
+                {currentValueInt !== null ? `${currentValueInt}` : 'Not Available'}
               </span>
             </div>
             <div>
@@ -968,10 +1165,15 @@ export const EkomilkCalibrationPanel: React.FC<EkomilkCalibrationPanelProps> = (
             <div>
               <span className="text-[#817A75] block text-[10px]">Target Value</span>
               <span className="font-mono font-semibold text-[#211B18]">
-                {targetValueFormatted || 'Not Calculable'}
+                {targetValueFormatted || 'Not Available'}
               </span>
             </div>
           </div>
+          {currentValueInt === null && (
+            <p className="text-[10px] text-[#817A75]">
+              Current Value is Not Available because the RS232 link (GPIO17 unused) is read-only and emits milk sample readings only; no verified analyzer calibration-parameter readback protocol exists yet. Target Value is intentionally not fabricated.
+            </p>
+          )}
 
           {/* Primary Action */}
           <div className="flex flex-wrap items-center gap-2">
@@ -1014,18 +1216,33 @@ export const EkomilkCalibrationPanel: React.FC<EkomilkCalibrationPanelProps> = (
 
           {/* Explicit Preconditions / Blockers Checklist */}
           {!readiness.ready && (
-            <div className="rounded-lg bg-amber-50 border border-amber-200 p-3 space-y-1.5">
+            <div className="rounded-lg bg-amber-50 border border-amber-200 p-3 space-y-2">
               <p className="text-[11px] font-bold text-amber-950 flex items-center gap-1.5">
                 <AlertTriangle size={13} /> Run Calibration blocked until all prerequisites pass:
               </p>
-              <ul className="space-y-1 text-[11px] text-amber-900">
+              <ul className="space-y-1.5 text-[11px] text-amber-900">
                 {readiness.blockers.map((b) => (
                   <li key={b.code} className="flex items-start gap-1.5">
                     <XCircle size={12} className="text-amber-700 shrink-0 mt-0.5" />
-                    <span>
-                      <strong>{b.label}</strong> (<code className="font-mono text-[10px]">{b.code}</code>):{' '}
-                      {b.detail}
-                    </span>
+                    <div className="space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <strong>{b.label}</strong>
+                        <code className="font-mono text-[10px] px-1 rounded bg-amber-100">{b.code}</code>
+                        {b.resolutionType && (
+                          <span className="text-[9px] uppercase font-bold px-1.5 py-0.5 rounded bg-white border border-amber-300 text-amber-900">
+                            {b.resolutionType === 'HARDWARE_VERIFICATION'
+                              ? 'Physical Hardware Verification'
+                              : b.resolutionType}
+                          </span>
+                        )}
+                      </div>
+                      <p>{b.detail}</p>
+                      {b.action && (
+                        <p className="text-[10px] text-amber-800">
+                          <strong>Required Action:</strong> {b.action}
+                        </p>
+                      )}
+                    </div>
                   </li>
                 ))}
               </ul>
@@ -1089,7 +1306,8 @@ export const EkomilkCalibrationPanel: React.FC<EkomilkCalibrationPanelProps> = (
 
           <div className="flex items-center justify-between pt-1">
             <span className="text-[10px] font-mono text-[#817A75]">
-              Ticket Key: {cfg?.ticketKeyProvisioned ? `Provisioned (${cfg.ticketKeyId})` : 'Not Provisioned'}
+              Ticket Key: {ticketKeyPreflight.state}
+              {cfg?.ticketKeyId ? ` (Server: ${cfg.ticketKeyId})` : ''}
             </span>
             <ClayButton
               type="submit"
@@ -1101,6 +1319,170 @@ export const EkomilkCalibrationPanel: React.FC<EkomilkCalibrationPanelProps> = (
             </ClayButton>
           </div>
         </form>
+      </div>
+
+      {/* Live Diagnostics & Readiness Matrix (Explicit separate BLE / Trust / Key / Profile checks) */}
+      <div className="rounded-xl border border-[#F1E7E0] bg-[#FFFBF8] p-4 space-y-3" data-testid="calibration-diagnostics-matrix">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-bold text-[#211B18]">Calibration Diagnostics &amp; Readiness Matrix</h3>
+          <span className="text-[10px] font-mono text-[#817A75]">
+            Selected Device ID: {selectedDeviceId || 'None'} • Selected Station ID: {selectedStationIdentifier || 'None'} • Bridge ID:{' '}
+            {bleSnap.bridgeDeviceId || 'Not Reported'}
+          </span>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="border-b border-[#E4D8CF] text-[10px] uppercase text-[#817A75]">
+                <th className="py-1.5 pr-3 font-bold">Check</th>
+                <th className="py-1.5 pr-3 font-bold">Status</th>
+                <th className="py-1.5 font-bold">Detail</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#F1E7E0] text-[11px]">
+              <tr>
+                <td className="py-1.5 pr-3 font-semibold text-[#211B18]">BLE GATT</td>
+                <td className="py-1.5 pr-3">
+                  <ClayBadge variant={bleSnap.gattConnected ? 'online' : 'neutral'} className="text-[10px]">
+                    {bleSnap.gattConnected ? 'Connected' : 'Disconnected'}
+                  </ClayBadge>
+                </td>
+                <td className="py-1.5 font-mono text-[#524B47]">{bleSnap.connectionState}</td>
+              </tr>
+              <tr>
+                <td className="py-1.5 pr-3 font-semibold text-[#211B18]">BLE TX</td>
+                <td className="py-1.5 pr-3">
+                  <ClayBadge variant={bleSnap.txReady ? 'online' : 'neutral'} className="text-[10px]">
+                    {bleSnap.txReady ? 'Ready' : 'Not Ready'}
+                  </ClayBadge>
+                </td>
+                <td className="py-1.5 font-mono text-[#524B47]">
+                  {bleSnap.txError || 'Notify 6e400003'}
+                </td>
+              </tr>
+              <tr>
+                <td className="py-1.5 pr-3 font-semibold text-[#211B18]">BLE RX</td>
+                <td className="py-1.5 pr-3">
+                  <ClayBadge variant={bleSnap.rxReady ? 'online' : 'warning'} className="text-[10px]">
+                    {bleSnap.rxReady ? 'Ready' : 'Not Ready'}
+                  </ClayBadge>
+                </td>
+                <td className="py-1.5 font-mono text-[#524B47]">
+                  {bleSnap.rxReady
+                    ? `Write=${bleSnap.rxSupportsWrite ? 'Y' : 'N'} / WriteNR=${bleSnap.rxSupportsWriteWithoutResponse ? 'Y' : 'N'}`
+                    : bleSnap.rxError || 'BLE_RX_NOT_READY (6e400002 unavailable)'}
+                </td>
+              </tr>
+              <tr>
+                <td className="py-1.5 pr-3 font-semibold text-[#211B18]">Bridge Identity</td>
+                <td className="py-1.5 pr-3">
+                  <ClayBadge
+                    variant={bridgeIdentityMatches ? 'online' : bleSnap.bridgeDeviceId ? 'rejected' : 'neutral'}
+                    className="text-[10px]"
+                  >
+                    {bridgeIdentityMatches ? 'Matched' : bleSnap.bridgeDeviceId ? 'Mismatch' : 'Pending'}
+                  </ClayBadge>
+                </td>
+                <td className="py-1.5 font-mono text-[#524B47]">
+                  Bridge={bleSnap.bridgeDeviceId || '—'} vs Station={selectedStationIdentifier || '—'} (ID={selectedDeviceId || '—'})
+                </td>
+              </tr>
+              <tr>
+                <td className="py-1.5 pr-3 font-semibold text-[#211B18]">Device Trust</td>
+                <td className="py-1.5 pr-3">
+                  <ClayBadge variant={bleSnap.trustStatus === 'VERIFIED_REGISTERED' ? 'online' : 'warning'} className="text-[10px]">
+                    {bleSnap.trustStatus === 'VERIFIED_REGISTERED' ? 'Verified' : 'Not Verified'}
+                  </ClayBadge>
+                </td>
+                <td className="py-1.5 font-mono text-[#524B47]">
+                  {bleSnap.trustStatus}
+                  {bleSnap.trustRejectionReason ? ` — ${bleSnap.trustRejectionReason}` : ''}
+                </td>
+              </tr>
+              <tr>
+                <td className="py-1.5 pr-3 font-semibold text-[#211B18]">Ticket Key</td>
+                <td className="py-1.5 pr-3">
+                  <ClayBadge variant={ticketKeyPreflight.verified ? 'online' : 'warning'} className="text-[10px]">
+                    {ticketKeyPreflight.state}
+                  </ClayBadge>
+                </td>
+                <td className="py-1.5 font-mono text-[#524B47]">
+                  Server={cfg?.ticketKeyRevoked ? 'REVOKED' : cfg?.ticketKeyProvisioned ? cfg.ticketKeyId : 'NONE'} • ESP32=
+                  {activeNonceResponse?.keyId || 'UNCHECKED'}
+                </td>
+              </tr>
+              <tr>
+                <td className="py-1.5 pr-3 font-semibold text-[#211B18]">Firmware</td>
+                <td className="py-1.5 pr-3 font-mono text-[#211B18]">{effectiveFirmwareVersion || 'Unknown'}</td>
+                <td className="py-1.5 text-[#524B47]">Reported by BLE envelope / config / station registry</td>
+              </tr>
+              <tr>
+                <td className="py-1.5 pr-3 font-semibold text-[#211B18]">Capability</td>
+                <td className="py-1.5 pr-3">
+                  <ClayBadge variant={capabilityPresent ? 'online' : 'warning'} className="text-[10px]">
+                    {capabilityPresent ? 'Present' : 'Missing'}
+                  </ClayBadge>
+                </td>
+                <td className="py-1.5 font-mono text-[#524B47]">{effectiveCapabilities || 'Not reported'}</td>
+              </tr>
+              <tr>
+                <td className="py-1.5 pr-3 font-semibold text-[#211B18]">OEM Profile</td>
+                <td className="py-1.5 pr-3">
+                  <ClayBadge variant={machineProfile?.oemSequenceVerified ? 'online' : 'warning'} className="text-[10px]">
+                    {machineProfile?.oemSequenceVerified ? 'Verified' : 'Unverified'}
+                  </ClayBadge>
+                </td>
+                <td className="py-1.5 font-mono text-[#524B47]">{machineProfile?.profileId || 'Unsupported'}</td>
+              </tr>
+              <tr>
+                <td className="py-1.5 pr-3 font-semibold text-[#211B18]">Calibration Parameter</td>
+                <td className="py-1.5 pr-3">
+                  <ClayBadge variant={selectedParam ? 'online' : 'warning'} className="text-[10px]">
+                    {selectedParam ? 'Verified' : 'Unavailable'}
+                  </ClayBadge>
+                </td>
+                <td className="py-1.5 font-mono text-[#524B47]">{selectedParam ? selectedParam.id : 'No verified OEM parameters'}</td>
+              </tr>
+              <tr>
+                <td className="py-1.5 pr-3 font-semibold text-[#211B18]">Current Value</td>
+                <td className="py-1.5 pr-3">
+                  <ClayBadge variant={currentValueInt !== null ? 'online' : 'warning'} className="text-[10px]">
+                    {currentValueInt !== null ? `${currentValueInt}` : 'Unavailable'}
+                  </ClayBadge>
+                </td>
+                <td className="py-1.5 text-[#524B47]">No verified calibration-parameter readback on read-only RS232</td>
+              </tr>
+              <tr>
+                <td className="py-1.5 pr-3 font-semibold text-[#211B18]">Execution</td>
+                <td className="py-1.5 pr-3">
+                  <ClayBadge
+                    variant={
+                      calibState.stage === 'COMPLETED'
+                        ? 'online'
+                        : calibState.stage === 'FAILED' || calibState.stage === 'ABORTED'
+                          ? 'rejected'
+                          : readiness.ready
+                            ? 'online'
+                            : 'warning'
+                    }
+                    className="text-[10px]"
+                  >
+                    {calibState.running
+                      ? 'Running'
+                      : calibState.stage === 'COMPLETED'
+                        ? 'Completed'
+                        : calibState.stage === 'FAILED' || calibState.stage === 'ABORTED'
+                          ? 'Failed'
+                          : readiness.ready
+                            ? 'Ready'
+                            : 'Locked'}
+                  </ClayBadge>
+                </td>
+                <td className="py-1.5 font-mono text-[#524B47]">{calibState.stage}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
 
       {/* Collapsible Diagnostics / Expert Tools (Manual Keypad lives ONLY here) */}
@@ -1240,7 +1622,10 @@ export const EkomilkCalibrationPanel: React.FC<EkomilkCalibrationPanelProps> = (
                       One-Time ESP32 NVS Key (keyId: <span className="font-mono">{provisionedKeyBundle.keyId}</span>)
                     </p>
                     <p className="text-amber-900">
-                      Provision into NVS namespace <code className="font-mono">{provisionedKeyBundle.nvsNamespace}</code> once via offline USB tool (<code className="font-mono">key</code>, <code className="font-mono">keyId={provisionedKeyBundle.keyId}</code>, <code className="font-mono">org={user?.dairyId}</code>, <code className="font-mono">ctr={selectedStation?.centerId}</code>), then dismiss. Never commit or log this key.
+                      Provision into NVS namespace <code className="font-mono">{provisionedKeyBundle.nvsNamespace}</code> once via offline USB tool (<code className="font-mono">key</code>, <code className="font-mono">keyId={provisionedKeyBundle.keyId}</code>, <code className="font-mono">org={provisionedKeyBundle.organizationId || user?.dairyId}</code>, <code className="font-mono">ctr={provisionedKeyBundle.centerId || selectedStation?.centerId}</code>), then dismiss. Never commit or log this key.
+                    </p>
+                    <p className="font-mono text-[10px] text-amber-950 bg-white border border-amber-200 rounded px-2 py-1 break-all">
+                      python hardware/esp32/dfarm-ekomilk-kam98/provision_ticket_key.py --mode set --port &lt;COM_PORT&gt; --key-id {provisionedKeyBundle.keyId} --org {provisionedKeyBundle.organizationId || user?.dairyId} --ctr {provisionedKeyBundle.centerId || selectedStation?.centerId} --expected-device-id {provisionedKeyBundle.deviceIdentifier}
                     </p>
                     <input
                       type="password"
@@ -1319,17 +1704,18 @@ export const EkomilkCalibrationPanel: React.FC<EkomilkCalibrationPanelProps> = (
 
               <div className="p-4 rounded-xl bg-white border border-[#F1E7E0] space-y-2">
                 <h4 className="text-sm font-bold text-[#211B18]">
-                  Missing Physical Verification Requirements
+                  KAM98-2A Physical Verification Checklist
                 </h4>
                 <p className="text-[11px] text-[#817A75]">
-                  Required before <code className="font-mono">oemSequenceVerified</code> may be enabled:
+                  Required before <code className="font-mono">oemSequenceVerified</code> may be enabled (no item may be assumed):
                 </p>
-                <ol className="list-decimal list-inside space-y-1 text-[11px] text-[#524B47]">
-                  {(machineProfile?.missingVerificationItems ?? EKOMILK_MISSING_PHYSICAL_VERIFICATION_ITEMS).map(
-                    (item) => (
-                      <li key={item}>{item}</li>
-                    )
-                  )}
+                <ol className="list-decimal list-inside space-y-1.5 text-[11px] text-[#524B47]">
+                  {EKOMILK_KAM98_2A_VERIFICATION_CHECKLIST.map((item) => (
+                    <li key={item.id}>
+                      <strong>{item.title}</strong>{' '}
+                      <span className="text-[#817A75]">— {item.evidenceRequired}</span>
+                    </li>
+                  ))}
                 </ol>
               </div>
             </div>

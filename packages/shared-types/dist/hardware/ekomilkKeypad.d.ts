@@ -10,7 +10,7 @@
  * Developer Mode execution remains gated with `HARDWARE_SEQUENCE_NOT_VERIFIED`
  * until physically verified against the target analyzer hardware.
  */
-import type { Esp32BridgeEnvelopeV1 } from './esp32Bridge.js';
+import { type Esp32BridgeEnvelopeV1, type Esp32DeviceTrustStatus } from './esp32Bridge.js';
 export declare const EKOMILK_KEYPAD_KEYS: readonly ["MODE", "UP", "DOWN", "OK"];
 export type EkomilkKeypadKey = (typeof EKOMILK_KEYPAD_KEYS)[number];
 export declare const EKOMILK_KEYPAD_GPIO_MAP: Readonly<Record<EkomilkKeypadKey, number>>;
@@ -35,12 +35,25 @@ export declare const CALIBRATION_ERROR_CODES: Readonly<{
     readonly PASSCODES_INCOMPLETE: "CALIBRATION_PASSCODES_INCOMPLETE";
     readonly PROFILE_UNSUPPORTED: "CALIBRATION_PROFILE_UNSUPPORTED";
     readonly TICKET_KEY_NOT_PROVISIONED: "DEVICE_TICKET_KEY_NOT_PROVISIONED";
+    readonly SERVER_KEY_NOT_PROVISIONED: "SERVER_KEY_NOT_PROVISIONED";
+    readonly SERVER_KEY_REVOKED: "SERVER_KEY_REVOKED";
+    readonly DEVICE_KEY_NOT_PROVISIONED: "DEVICE_KEY_NOT_PROVISIONED";
+    readonly KEY_ID_MISMATCH: "KEY_ID_MISMATCH";
+    readonly FIRMWARE_CAPABILITY_MISSING: "FIRMWARE_CAPABILITY_MISSING";
+    readonly BLE_NOT_CONNECTED: "BLE_NOT_CONNECTED";
+    readonly BLE_RX_NOT_READY: "BLE_RX_NOT_READY";
+    readonly BLE_DEVICE_ID_MISMATCH: "BLE_DEVICE_ID_MISMATCH";
+    readonly BLE_TRUST_UNVERIFIED: "BLE_TRUST_UNVERIFIED";
+    readonly CURRENT_VALUE_UNAVAILABLE: "CALIBRATION_CURRENT_VALUE_UNAVAILABLE";
+    readonly TARGET_OUT_OF_RANGE: "CALIBRATION_TARGET_OUT_OF_RANGE";
     readonly TICKET_INVALID: "CALIBRATION_TICKET_INVALID";
     readonly TICKET_EXPIRED: "CALIBRATION_TICKET_EXPIRED";
     readonly TICKET_REPLAYED: "CALIBRATION_TICKET_REPLAYED";
     readonly HARDWARE_SEQUENCE_NOT_VERIFIED: "HARDWARE_SEQUENCE_NOT_VERIFIED";
 }>;
 export type EkomilkCalibrationErrorCode = (typeof CALIBRATION_ERROR_CODES)[keyof typeof CALIBRATION_ERROR_CODES];
+export type EkomilkTicketKeyVerificationState = 'SERVER_KEY_NOT_PROVISIONED' | 'SERVER_KEY_REVOKED' | 'PENDING_DEVICE_CHECK' | 'DEVICE_KEY_NOT_PROVISIONED' | 'KEY_ID_MISMATCH' | 'FIRMWARE_CAPABILITY_MISSING' | 'DEVICE_KEY_VERIFIED';
+export type EkomilkBlockerResolutionType = 'SOFTWARE' | 'PROVISIONING' | 'CONFIGURATION' | 'HARDWARE_VERIFICATION';
 export type EkomilkCalibrationDirection = '+' | '-';
 export declare const EKOMILK_CAL_TICKET_TTL_SECONDS: 60;
 export declare const EKOMILK_CAL_TICKET_MAX_WIRE_BYTES: 1024;
@@ -58,9 +71,20 @@ export interface EkomilkCalibrationParameterProfile {
     minPoints: number;
     maxPoints: number;
     defaultPoints: number;
+    /** Optional physically verified absolute parameter value bounds in scaled integer units. */
+    minValueInt?: number;
+    maxValueInt?: number;
     oemVerified: boolean;
     verificationRef: string | null;
 }
+export interface EkomilkProfileVerificationChecklistItem {
+    id: string;
+    order: number;
+    title: string;
+    evidenceRequired: string;
+    status: 'PENDING_PHYSICAL_EVIDENCE' | 'VERIFIED';
+}
+export declare const EKOMILK_KAM98_2A_VERIFICATION_CHECKLIST: readonly EkomilkProfileVerificationChecklistItem[];
 export interface EkomilkMachineCalibrationProfile {
     profileId: string;
     model: string;
@@ -87,12 +111,14 @@ export interface EkomilkCalibrationBlocker {
     code: string;
     label: string;
     detail: string;
+    action?: string;
+    resolutionType?: EkomilkBlockerResolutionType;
 }
 export interface EkomilkCalibrationReadiness {
     ready: boolean;
     blockers: EkomilkCalibrationBlocker[];
 }
-export type EkomilkCalibrationStage = 'IDLE' | 'VALIDATING_PRECONDITIONS' | 'REQUESTING_NONCE' | 'REQUESTING_TICKET' | 'TRANSFERRING_TICKET' | 'AWAITING_DEVICE_AUTH' | 'ENTERING_PASSCODE_1' | 'ENTERING_PASSCODE_2' | 'ENTERING_PASSCODE_3' | 'NAVIGATING_PARAMETER' | 'APPLYING_ADJUSTMENT' | 'WAITING_MACHINE_ACCEPTANCE' | 'CONFIRMING_FINAL_VALUE' | 'REPORTING_RESULT' | 'COMPLETED' | 'FAILED' | 'ABORTED';
+export type EkomilkCalibrationStage = 'IDLE' | 'VALIDATING_PRECONDITIONS' | 'REQUESTING_NONCE' | 'REQUESTING_TICKET' | 'TRANSFERRING_TICKET' | 'TICKET_RECEIVED' | 'AWAITING_DEVICE_AUTH' | 'AUTH_PASSED' | 'PROFILE_VERIFIED' | 'SEQUENCE_STARTED' | 'ENTERING_PASSCODE_1' | 'ENTERING_PASSCODE_2' | 'ENTERING_PASSCODE_3' | 'NAVIGATING_PARAMETER' | 'APPLYING_ADJUSTMENT' | 'KEYPAD_ACTION_COMPLETED' | 'WAITING_MACHINE_ACCEPTANCE' | 'LCD_CONFIRMATION_RECEIVED' | 'CONFIRMING_FINAL_VALUE' | 'REPORTING_RESULT' | 'COMPLETED' | 'FAILED' | 'ABORTED';
 export declare const EKOMILK_CALIBRATION_ORDERED_STAGES: readonly EkomilkCalibrationStage[];
 export interface EkomilkCalibrationStateSnapshot {
     stage: EkomilkCalibrationStage;
@@ -160,6 +186,8 @@ export interface EkomilkExecutionTicketResponse {
 export interface EkomilkTicketKeyProvisionResponse {
     deviceId: string;
     deviceIdentifier: string;
+    organizationId?: string;
+    centerId?: string;
     keyId: string;
     /** One-time 64-hex CSPRNG per-device key shown only for offline ESP32 NVS provisioning. Never stored in browser storage. */
     deviceKeyHex: string;
@@ -233,6 +261,7 @@ export interface EkomilkCalibrationConfigSummary {
     machineProfile?: EkomilkMachineCalibrationProfile | null;
     allPasscodesConfigured?: boolean;
     ticketKeyProvisioned?: boolean;
+    ticketKeyRevoked?: boolean;
     ticketKeyId?: string | null;
     vaultConfigured?: boolean;
     vaultKeySource?: 'DEDICATED' | 'SHARED_FALLBACK' | 'NONE';
@@ -355,6 +384,34 @@ export declare function formatFixedPointScaled(valueInt: number, scaleDivisor: n
  * Parses a decimal string into exact integer units scaled by a power-of-10 divisor.
  */
 export declare function parseFixedPointScaled(input: string, scaleDivisor: number): number | null;
+export declare const EKOMILK_REQUIRED_TICKET_CAPABILITIES: readonly string[];
+export declare function hasRequiredCalibrationCapability(capabilities: string | null | undefined): boolean;
+export declare function parseCapDiagnosticPayload(payload: string): {
+    capabilities: string;
+    keypadBuild: string | null;
+} | null;
+export declare function isTargetValueInRange(targetValueInt: number, param: Pick<EkomilkCalibrationParameterProfile, 'minValueInt' | 'maxValueInt'>): boolean;
+export interface EkomilkTicketKeyPreflightResult {
+    state: EkomilkTicketKeyVerificationState;
+    verified: boolean;
+    blockerCode: string | null;
+    label: string;
+    detail: string;
+    action: string | null;
+    resolutionType: EkomilkBlockerResolutionType | null;
+}
+/**
+ * Evaluates end-to-end server + ESP32 device ticket key provisioning strictly from
+ * live nonce evidence. A backend `ticketKeyProvisioned` DB flag alone never yields
+ * `DEVICE_KEY_VERIFIED`.
+ */
+export declare function evaluateTicketKeyProvisioningState(input: {
+    serverKeyProvisioned: boolean;
+    serverKeyRevoked?: boolean;
+    serverKeyId?: string | null;
+    nonceResponse?: Pick<EkomilkCalNonceResponse, 'keyId' | 'capabilities'> | null;
+    reportedCapabilities?: string | null;
+}): EkomilkTicketKeyPreflightResult;
 export declare function isValidCalNonceHex(value: unknown): value is string;
 export declare function isValidCalKeyId(value: unknown): value is string;
 export declare function isValidCalibrationWireCommand(wireCommand: string): boolean;
@@ -386,11 +443,29 @@ export declare function evaluateCalibrationReadiness(input: {
     machineProfile: EkomilkMachineCalibrationProfile | null;
     bleConnected: boolean;
     bleMatchesSelectedDevice: boolean;
+    /** Granular BLE diagnostics (optional for backwards compatibility with legacy callers). */
+    bleGattConnected?: boolean;
+    bleTxReady?: boolean;
+    bleRxReady?: boolean;
+    bleTrustStatus?: Esp32DeviceTrustStatus | string | null;
+    bleTrustRejectionReason?: string | null;
+    bleBridgeDeviceId?: string | null;
+    selectedStationIdentifier?: string | null;
+    selectedDeviceId?: string | null;
     allPasscodesConfigured: boolean;
     ticketKeyProvisioned: boolean;
+    ticketKeyRevoked?: boolean;
+    /** When supplied (or when requireLiveDeviceKeyVerification=true), DB flag alone never passes. */
+    ticketKeyVerificationState?: EkomilkTicketKeyVerificationState | null;
+    ticketKeyVerificationDetail?: string | null;
+    requireLiveDeviceKeyVerification?: boolean;
+    firmwareCapabilities?: string | null;
     selectedParameterId: string | null;
     direction: EkomilkCalibrationDirection | null;
     points: number | null;
+    /** Optional current readback validation. */
+    currentValueInt?: number | null;
+    requireCurrentValue?: boolean;
 }): EkomilkCalibrationReadiness;
 export declare function createInitialCalibrationState(nowMs?: number): EkomilkCalibrationStateSnapshot;
 /**

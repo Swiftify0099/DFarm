@@ -58,6 +58,7 @@
 #define DFARM_USE_PSA_CRYPTO 0
 #include <mbedtls/gcm.h>
 #include <mbedtls/platform_util.h>
+#include <mbedtls/sha256.h>
 #elif __has_include(<psa/crypto.h>)
 #define DFARM_USE_PSA_CRYPTO 1
 #include <psa/crypto.h>
@@ -182,6 +183,8 @@ static size_t keypadRxStagingLen = 0;
 static bool keypadRxPending = false;
 static bool keypadRxOverflowed = false;
 static bool keypadRxBusyDrop = false;
+static volatile bool calAbortRequested = false;
+static volatile uint32_t calAbortSeq = 0U;
 static uint32_t keypadAckSentCount = 0;
 static uint32_t keypadRejectedCount = 0;
 static uint32_t lastKeypadErrEmitAtMs = 0;
@@ -197,6 +200,12 @@ static char boundCenterId[dfarm_keypad::MAX_ID_FIELD_LEN + 1] = {0};
 static uint32_t lastAcceptedCalSeq = 0;
 static dfarm_keypad::CalibNonceState activeCalNonce;
 static dfarm_keypad::TicketReassembler calReassembler;
+static dfarm_keypad::OemSequenceExecutor oemExecutor;
+static bool autoPulseActive = false;
+static int autoPulsePin = -1;
+static uint32_t autoPulseTicketSeq = 0U;
+static uint32_t autoPulseStartedAtMs = 0U;
+static uint32_t autoPulseDurationMs = dfarm_keypad::PULSE_DURATION_MS;
 
 static void forceAllKeypadPinsLow() {
   digitalWrite(dfarm_keypad::GPIO_MODE, LOW);
@@ -220,13 +229,53 @@ static void safeResetKeypadState() {
   keypadRxPending = false;
   keypadRxOverflowed = false;
   keypadRxBusyDrop = false;
+  calAbortRequested = false;
+  calAbortSeq = 0U;
   keypadRxStagingLen = 0;
   dfarm_keypad::secureZeroize(keypadRxStaging, sizeof(keypadRxStaging));
   portEXIT_CRITICAL(&keypadMux);
   activeCalNonce.clear();
   calReassembler.reset();
+  oemExecutor.reset();
+  autoPulseActive = false;
+  autoPulsePin = -1;
+  autoPulseTicketSeq = 0U;
+  autoPulseStartedAtMs = 0U;
   keypadController.abortPulse();
   forceAllKeypadPinsLow();
+}
+
+static bool computeKeyIdFromBytes(const uint8_t keyBytes[32], char outKeyId[dfarm_keypad::TICKET_KEY_ID_LEN + 1]) {
+  uint8_t digest[32] = {0};
+  bool ok = false;
+#if DFARM_USE_PSA_CRYPTO
+  if (psa_crypto_init() == PSA_SUCCESS) {
+    size_t digestLen = 0;
+    if (psa_hash_compute(PSA_ALG_SHA_256, keyBytes, 32U, digest, sizeof(digest), &digestLen) == PSA_SUCCESS &&
+        digestLen == 32U) {
+      ok = true;
+    }
+  }
+#else
+  if (mbedtls_sha256(keyBytes, 32U, digest, 0) == 0) {
+    ok = true;
+  }
+#endif
+  if (!ok) {
+    mbedtls_platform_zeroize(digest, sizeof(digest));
+    return false;
+  }
+  snprintf(
+    outKeyId,
+    dfarm_keypad::TICKET_KEY_ID_LEN + 1U,
+    "%02X%02X%02X%02X",
+    static_cast<unsigned>(digest[0]),
+    static_cast<unsigned>(digest[1]),
+    static_cast<unsigned>(digest[2]),
+    static_cast<unsigned>(digest[3])
+  );
+  mbedtls_platform_zeroize(digest, sizeof(digest));
+  return true;
 }
 
 static void loadDeviceTicketSecurityFromNvs() {
@@ -252,17 +301,34 @@ static void loadDeviceTicketSecurityFromNvs() {
   if (
     keyLen == sizeof(deviceTicketKey) &&
     keyIdStr.length() == dfarm_keypad::TICKET_KEY_ID_LEN &&
+    dfarm_keypad::isValidHexString(keyIdStr.c_str(), dfarm_keypad::TICKET_KEY_ID_LEN) &&
     orgStr.length() > 0 && orgStr.length() <= dfarm_keypad::MAX_ID_FIELD_LEN &&
     ctrStr.length() > 0 && ctrStr.length() <= dfarm_keypad::MAX_ID_FIELD_LEN
   ) {
-    secPrefs.getBytes("key", deviceTicketKey, sizeof(deviceTicketKey));
-    strncpy(deviceTicketKeyId, keyIdStr.c_str(), dfarm_keypad::TICKET_KEY_ID_LEN);
-    deviceTicketKeyId[dfarm_keypad::TICKET_KEY_ID_LEN] = '\0';
-    strncpy(boundOrganizationId, orgStr.c_str(), dfarm_keypad::MAX_ID_FIELD_LEN);
-    boundOrganizationId[dfarm_keypad::MAX_ID_FIELD_LEN] = '\0';
-    strncpy(boundCenterId, ctrStr.c_str(), dfarm_keypad::MAX_ID_FIELD_LEN);
-    boundCenterId[dfarm_keypad::MAX_ID_FIELD_LEN] = '\0';
-    hasDeviceTicketKey = true;
+    uint8_t candidateKey[32] = {0};
+    const size_t readLen = secPrefs.getBytes("key", candidateKey, sizeof(candidateKey));
+    char normalizedKeyId[dfarm_keypad::TICKET_KEY_ID_LEN + 1] = {0};
+    char derivedKeyId[dfarm_keypad::TICKET_KEY_ID_LEN + 1] = {0};
+    dfarm_keypad::normalizeHexUpper(keyIdStr.c_str(), normalizedKeyId, dfarm_keypad::TICKET_KEY_ID_LEN);
+
+    const bool keyIntegrityOk =
+      readLen == sizeof(candidateKey) &&
+      !dfarm_keypad::isAllZeroBytes(candidateKey, sizeof(candidateKey)) &&
+      computeKeyIdFromBytes(candidateKey, derivedKeyId) &&
+      strcmp(normalizedKeyId, derivedKeyId) == 0;
+
+    if (keyIntegrityOk) {
+      memcpy(deviceTicketKey, candidateKey, sizeof(deviceTicketKey));
+      memcpy(deviceTicketKeyId, normalizedKeyId, sizeof(deviceTicketKeyId));
+      strncpy(boundOrganizationId, orgStr.c_str(), dfarm_keypad::MAX_ID_FIELD_LEN);
+      boundOrganizationId[dfarm_keypad::MAX_ID_FIELD_LEN] = '\0';
+      strncpy(boundCenterId, ctrStr.c_str(), dfarm_keypad::MAX_ID_FIELD_LEN);
+      boundCenterId[dfarm_keypad::MAX_ID_FIELD_LEN] = '\0';
+      hasDeviceTicketKey = true;
+    } else {
+      Serial.println(F("WARNING: NVS dfarm-sec key failed integrity/keyId SHA-256 verification; refusing to trust."));
+    }
+    mbedtls_platform_zeroize(candidateKey, sizeof(candidateKey));
   }
   secPrefs.end();
 }
@@ -272,6 +338,24 @@ static void persistLastCalSeq(uint32_t seq) {
   if (seqPrefs.begin("dfarm-ekm", false)) {
     seqPrefs.putULong("calSeq", seq);
     seqPrefs.end();
+  }
+}
+
+static void emitCalStage(uint32_t ticketSeq, const char* stage, const char* detail) {
+  char payload[128];
+  const int n = dfarm_keypad::formatCalStagePayload(payload, sizeof(payload), ticketSeq, stage, detail);
+  if (n > 0 && static_cast<size_t>(n) < sizeof(payload)) {
+    Serial.printf("CAL STAGE: %s\n", payload);
+    publishEnvelope("DIAGNOSTICS", payload);
+  }
+}
+
+static void emitCalDone(uint32_t ticketSeq, const char* confirmedVal, uint32_t cmdCount) {
+  char payload[128];
+  const int n = dfarm_keypad::formatCalDonePayload(payload, sizeof(payload), ticketSeq, confirmedVal, cmdCount);
+  if (n > 0 && static_cast<size_t>(n) < sizeof(payload)) {
+    Serial.printf("CAL DONE: %s\n", payload);
+    publishEnvelope("DIAGNOSTICS", payload);
   }
 }
 
@@ -286,6 +370,13 @@ static void emitCalError(uint32_t ticketSeq, const char* stage, const char* reas
 
 static void processCalCommit(uint32_t commitSeq) {
   forceAllKeypadPinsLow();
+  if (oemExecutor.isActive() || autoPulseActive || keypadController.pulsing) {
+    calReassembler.reset();
+    emitCalError(commitSeq, "AWAITING_DEVICE_AUTH", "BUSY");
+    return;
+  }
+  emitCalStage(commitSeq, "TICKET_RECEIVED", "OK");
+
   char nonceHex[dfarm_keypad::TICKET_NONCE_HEX_LEN + 1] = {0};
   const bool nonceValid = activeCalNonce.consume(millis(), nonceHex);
 
@@ -439,6 +530,7 @@ static void processCalCommit(uint32_t commitSeq) {
 
   // Persist monotonic sequence to prevent replay across reboots.
   persistLastCalSeq(commitSeq);
+  emitCalStage(commitSeq, "AUTH_PASSED", "OK");
 
   // HARDWARE_SEQUENCE_NOT_VERIFIED gate:
   // Refuse automatic keypad execution until physical bench verification populates
@@ -454,10 +546,89 @@ static void processCalCommit(uint32_t commitSeq) {
     return;
   }
 
-  // Wipe passcodes immediately on any exit path.
+  emitCalStage(commitSeq, "PROFILE_VERIFIED", seqDef->profileId);
+
+  const char* startFailStage = "NAVIGATING_PARAMETER";
+  const char* startFailReason = "HARDWARE_SEQUENCE_NOT_VERIFIED";
+  // No verified passcode digit-entry encoding exists yet; pass nullptr so ENTER_PASSCODE_SLOT
+  // fails closed with PASSCODE_ENTRY_UNVERIFIED instead of guessing button presses.
+  const bool started = oemExecutor.start(
+    ticket,
+    seqDef,
+    millis(),
+    nullptr,
+    &startFailStage,
+    &startFailReason
+  );
+
+  // Wipe passcodes immediately after sequence expansion / rejection.
   ticket.wipe();
-  forceAllKeypadPinsLow();
-  emitCalError(commitSeq, "NAVIGATING_PARAMETER", "HARDWARE_SEQUENCE_NOT_VERIFIED");
+
+  if (!started) {
+    forceAllKeypadPinsLow();
+    emitCalError(commitSeq, startFailStage, startFailReason);
+    return;
+  }
+}
+
+static void pollOemSequenceExecutor() {
+  const uint32_t nowMs = millis();
+
+  if (autoPulseActive) {
+    if (static_cast<uint32_t>(nowMs - autoPulseStartedAtMs) >= autoPulseDurationMs) {
+      if (autoPulsePin >= 0) {
+        digitalWrite(autoPulsePin, LOW);
+      }
+      forceAllKeypadPinsLow();
+      const uint32_t finishedSeq = autoPulseTicketSeq;
+      autoPulseActive = false;
+      autoPulsePin = -1;
+      autoPulseTicketSeq = 0U;
+      autoPulseStartedAtMs = 0U;
+      oemExecutor.onKeypadActionResult(finishedSeq, true, nowMs);
+    }
+    return;
+  }
+
+  if (!oemExecutor.isActive()) return;
+
+  const dfarm_keypad::OemExecEvent ev = oemExecutor.poll(nowMs);
+  switch (ev.kind) {
+    case dfarm_keypad::OemExecEventKind::NONE:
+      break;
+    case dfarm_keypad::OemExecEventKind::STAGE:
+      emitCalStage(ev.ticketSeq, ev.stage, ev.detail);
+      break;
+    case dfarm_keypad::OemExecEventKind::PULSE_KEY: {
+      const int pin = dfarm_keypad::keyToGpio(ev.key);
+      if (pin < 0) {
+        forceAllKeypadPinsLow();
+        oemExecutor.onKeypadActionResult(ev.ticketSeq, false, nowMs, "INVALID_GPIO_KEY");
+        break;
+      }
+      forceAllKeypadPinsLow();
+      digitalWrite(pin, HIGH);
+      autoPulseActive = true;
+      autoPulsePin = pin;
+      autoPulseTicketSeq = ev.ticketSeq;
+      autoPulseStartedAtMs = nowMs;
+      autoPulseDurationMs = ev.pulseDurationMs;
+      break;
+    }
+    case dfarm_keypad::OemExecEventKind::NEED_LCD_CONFIRM:
+      // No physical analyzer LCD readback is available on this hardware revision (UART GPIO17 is read-only).
+      // Fail closed rather than fabricating calibration success.
+      oemExecutor.onLcdConfirmation(ev.ticketSeq, nullptr, nowMs);
+      break;
+    case dfarm_keypad::OemExecEventKind::COMPLETED:
+      forceAllKeypadPinsLow();
+      emitCalDone(ev.ticketSeq, ev.confirmedValueRaw, ev.keyCommandCount);
+      break;
+    case dfarm_keypad::OemExecEventKind::FAILED:
+      forceAllKeypadPinsLow();
+      emitCalError(ev.ticketSeq, ev.stage, ev.detail);
+      break;
+  }
 }
 
 static void handleCalWireCommand(const char* cmd, size_t len) {
@@ -484,7 +655,7 @@ static void handleCalWireCommand(const char* cmd, size_t len) {
         nonceHex,
         lastAcceptedCalSeq,
         hasDeviceTicketKey ? deviceTicketKeyId : "NONE",
-        "CAL_TICKET_V1"
+        "CAL_TICKET_V1,CAL_TICKET_V1_MBEDTLS_GCM"
       );
       mbedtls_platform_zeroize(nonceHex, sizeof(nonceHex));
       if (n > 0 && static_cast<size_t>(n) < sizeof(payload)) {
@@ -522,8 +693,16 @@ static void handleCalWireCommand(const char* cmd, size_t len) {
 // Called from BLE RX callback context: NO delay(), NO GPIO writes, NO AnalyzerSerial access.
 static void enqueueKeypadRxBytes(const uint8_t* data, size_t len) {
   if (data == nullptr || len == 0) return;
+  uint32_t abortSeq = 0U;
+  if (dfarm_keypad::isCalAbortWire(reinterpret_cast<const char*>(data), len, &abortSeq)) {
+    portENTER_CRITICAL(&keypadMux);
+    calAbortRequested = true;
+    calAbortSeq = abortSeq;
+    portEXIT_CRITICAL(&keypadMux);
+    return;
+  }
   portENTER_CRITICAL(&keypadMux);
-  if (keypadRxPending || keypadController.pulsing) {
+  if (keypadRxPending || keypadController.pulsing || autoPulseActive || oemExecutor.isActive()) {
     keypadRxBusyDrop = true;
     portEXIT_CRITICAL(&keypadMux);
     return;
@@ -833,9 +1012,26 @@ static void emitKeypadErrorThrottled(
 }
 
 static void pollKeypadController() {
+  // 0. Fast-path operator abort takes precedence over active pulse or sequence execution.
+  bool doAbort = false;
+  uint32_t abortTicketSeq = 0U;
+  portENTER_CRITICAL(&keypadMux);
+  if (calAbortRequested) {
+    doAbort = true;
+    abortTicketSeq = calAbortSeq;
+    calAbortRequested = false;
+    calAbortSeq = 0U;
+  }
+  portEXIT_CRITICAL(&keypadMux);
+  if (doAbort) {
+    safeResetKeypadState();
+    emitCalError(abortTicketSeq, "ABORTED", "ABORTED_BY_OPERATOR");
+    return;
+  }
+
   const uint32_t nowMs = millis();
 
-  // 1. Check active pulse completion (non-blocking overflow-safe millis() subtraction).
+  // 1. Check active manual pulse completion (non-blocking overflow-safe millis() subtraction).
   const dfarm_keypad::CompletionEvent completed = keypadController.poll(nowMs);
   if (completed.ready) {
     digitalWrite(completed.gpioPin, LOW);
@@ -898,6 +1094,12 @@ static void pollKeypadController() {
 
   if (dfarm_keypad::isCalWirePrefix(localCmd, localLen)) {
     handleCalWireCommand(localCmd, localLen);
+    dfarm_keypad::secureZeroize(localCmd, sizeof(localCmd));
+    return;
+  }
+
+  if (oemExecutor.isActive() || autoPulseActive) {
+    emitKeypadErrorThrottled(0U, dfarm_keypad::KeypadKey::NONE, dfarm_keypad::ParseError::BUSY);
     dfarm_keypad::secureZeroize(localCmd, sizeof(localCmd));
     return;
   }
@@ -1151,6 +1353,7 @@ void setup() {
 void loop() {
   pollAnalyzerUart();
   pollKeypadController();
+  pollOemSequenceExecutor();
 
   if (shouldRestartAdvertising && !bleClientConnected) {
     safeResetKeypadState();

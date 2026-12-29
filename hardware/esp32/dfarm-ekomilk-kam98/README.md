@@ -50,8 +50,27 @@
   - `ctr`: bound collection center UUID
 - Commands on RX: `CAL_NONCE`, `CAL_BEGIN|<seq>|<len>|<crc16>`, `CAL_DATA|<seq>|<offset>|<chunk>`, `CAL_COMMIT|<seq>`, `CAL_ABORT|<seq>`.
 - Nonces are 128-bit hardware CSPRNG (`esp_fill_random`), single-use, with 60s monotonic `millis()` expiry (no RTC/NTP needed).
-- Tickets decrypt via mbedTLS AES-256-GCM with AAD `DFARM_CAL_V1|<bridgeDeviceId>|<org>|<ctr>|<seq>|<keyId>|<nonceHex>`, check monotonic `calSeq` persisted in `dfarm-ekm`, zero all plaintext buffers with `mbedtls_platform_zeroize`, and stay blocked with `HARDWARE_SEQUENCE_NOT_VERIFIED` until the exact OEM menu sequence is bench-verified.
+- Tickets decrypt via mbedTLS/PSA AES-256-GCM with AAD `DFARM_CAL_V1|<bridgeDeviceId>|<org>|<ctr>|<seq>|<keyId>|<nonceHex>`, check monotonic `calSeq` persisted in `dfarm-ekm`, zero all plaintext buffers with `mbedtls_platform_zeroize`, and validate NVS `keyId == SHA-256(key)[0..3]` at boot.
+- Execution stages emitted on TX (`DIAGNOSTICS`): `TICKET_RECEIVED`, `AUTH_PASSED`, `PROFILE_VERIFIED`, `SEQUENCE_STARTED`, `KEYPAD_ACTION_COMPLETED`, `LCD_CONFIRMATION_RECEIVED` (when physical readback exists), `CAL_DONE` (only with verified confirmation), or `CAL_ERR`.
+- `CAL_ABORT|<seq>` uses a fast-path interrupt flag so an operator can abort even during an active pulse or sequence.
+- Production `VERIFIED_OEM_SEQUENCES` remains empty until physical bench verification populates it; `OemSequenceExecutor` fails closed with `HARDWARE_SEQUENCE_NOT_VERIFIED` / `LCD_CONFIRMATION_MISSING` and never simulates success.
+- `CAL_NONCE` advertises `CAL_TICKET_V1,CAL_TICKET_V1_MBEDTLS_GCM`.
 - Pulse duration stays `250 ms`; reconcile against `550 ms` on the actual isolated keypad driver hardware before changing.
+
+### Offline One-Time USB Provisioning Workflow (`dfarm-sec`)
+1. Generate a unique per-device key via the authorized Dairy Admin API (`POST /api/v1/devices/:id/calibration/ticket-key/provision`) or Diagnostics / Expert Tools UI. Record `keyId`, `organizationId`, and `centerId` (never commit or log `deviceKeyHex`).
+2. Flash the dedicated USB-only companion sketch `hardware/esp32/dfarm-ekomilk-kam98-provision/dfarm-ekomilk-kam98-provision.ino` (no BLE/Wi-Fi/RS232 access; does not touch `dfarm-ekm` replay counters).
+3. Run the offline Python CLI (`pyserial` required for live USB writes; `--dry-run` works with stdlib only):
+   ```bash
+   python hardware/esp32/dfarm-ekomilk-kam98/provision_ticket_key.py --mode set --port COM5 --key-id <KEY_ID> --org <ORG_UUID> --ctr <CENTER_UUID> --expected-device-id <DFARM-ESP32-...>
+   ```
+   The tool prompts silently for `deviceKeyHex` via `getpass` (passing `--key` on the command line is forbidden).
+4. Verify stored metadata without reading back the key:
+   ```bash
+   python hardware/esp32/dfarm-ekomilk-kam98/provision_ticket_key.py --mode verify --port COM5 --key-id <KEY_ID>
+   ```
+5. Reflash the production `hardware/esp32/dfarm-ekomilk-kam98/dfarm-ekomilk-kam98.ino` firmware **without erasing flash/NVS**.
+6. In Dairy Admin → Devices → EKOMILK Calibration, connect BLE and run **Verify Device Key (CAL_NONCE)** to confirm `DEVICE_KEY_VERIFIED`.
 
 - Advertised device name: `DDFarm-EKOMILK`
 - Notifications are automatically chunked to `clamp(peerMTU - 3, 20, 180)` bytes with 15 ms pacing so long JSON envelopes survive default 23-byte ATT MTUs cleanly.

@@ -379,6 +379,37 @@ struct ParsedCalWire {
   bool valid = false;
 };
 
+inline bool isAllZeroBytes(const uint8_t* buf, size_t len) {
+  if (buf == nullptr || len == 0U) return true;
+  uint8_t acc = 0U;
+  for (size_t i = 0; i < len; ++i) {
+    acc |= buf[i];
+  }
+  return acc == 0U;
+}
+
+inline void normalizeHexUpper(const char* src, char* dst, size_t len) {
+  for (size_t i = 0; i < len; ++i) {
+    char c = src[i];
+    if (c >= 'a' && c <= 'f') c = static_cast<char>(c - 'a' + 'A');
+    dst[i] = c;
+  }
+  dst[len] = '\0';
+}
+
+inline bool isCalAbortWire(const char* raw, size_t rawLen, uint32_t* outSeq) {
+  if (raw == nullptr || rawLen < 11U) return false;
+  size_t len = rawLen;
+  while (len > 0U && (raw[len - 1U] == '\n' || raw[len - 1U] == '\r')) {
+    --len;
+  }
+  if (len < 11U || strncmp(raw, "CAL_ABORT|", 10) != 0) return false;
+  uint32_t seq = 0U;
+  if (!parseStrictUint32(raw + 10, len - 10U, &seq, true)) return false;
+  if (outSeq != nullptr) *outSeq = seq;
+  return true;
+}
+
 inline bool isCalWirePrefix(const char* raw, size_t len) {
   return raw != nullptr && len >= 4U && strncmp(raw, "CAL_", 4) == 0;
 }
@@ -760,20 +791,452 @@ inline DecryptedCalTicket parseDecryptedTicketJson(const char* json) {
 }
 
 /**
- * Verified OEM calibration sequence entry.
- * Production table is intentionally EMPTY until physical bench verification
- * is recorded for the exact EKOMILK Ultra / MILKANA KAM98-2A hardware & firmware.
+ * Verified OEM calibration sequence definition & non-blocking executor.
+ * Production table (`VERIFIED_OEM_SEQUENCES`) is intentionally EMPTY until physical
+ * bench verification is recorded for the exact EKOMILK Ultra / MILKANA KAM98-2A
+ * PCB revision and OEM firmware version.
  */
+enum class OemStepKind : uint8_t {
+  PRESS_KEY = 0,
+  ENTER_PASSCODE_SLOT = 1,
+  APPLY_DIRECTION_POINTS = 2,
+  WAIT_LCD_CONFIRMATION = 3,
+};
+
+struct OemSequenceStep {
+  OemStepKind kind;
+  KeypadKey key;
+  KeypadKey incKey;
+  KeypadKey decKey;
+  uint8_t passcodeSlot;  // 1..3 for ENTER_PASSCODE_SLOT
+  uint32_t settleDelayMs;
+  const char* stageName;
+};
+
 struct VerifiedOemSequence {
   const char* profileId;
   const char* parameterId;
   bool physicallyVerified;
+  bool supportsLcdConfirmation;
+  uint32_t pulseDurationMs;
+  uint32_t minPoints;
+  uint32_t maxPoints;
+  const OemSequenceStep* steps;
+  size_t stepCount;
 };
 
-inline const VerifiedOemSequence* findVerifiedOemSequence(const char* /*profileId*/, const char* /*parameterId*/) {
-  // HARDWARE_SEQUENCE_NOT_VERIFIED: Do NOT invent menu sequences, delays, or passcode order.
+static constexpr const VerifiedOemSequence* VERIFIED_OEM_SEQUENCES = nullptr;
+static constexpr size_t VERIFIED_OEM_SEQUENCE_COUNT = 0U;
+
+inline const VerifiedOemSequence* findVerifiedOemSequence(
+  const char* profileId,
+  const char* parameterId,
+  const VerifiedOemSequence* table = VERIFIED_OEM_SEQUENCES,
+  size_t tableCount = VERIFIED_OEM_SEQUENCE_COUNT
+) {
+  if (
+    profileId == nullptr || profileId[0] == '\0' ||
+    parameterId == nullptr || parameterId[0] == '\0' ||
+    table == nullptr || tableCount == 0U
+  ) {
+    // HARDWARE_SEQUENCE_NOT_VERIFIED: Do NOT invent menu sequences, delays, or passcode order.
+    return nullptr;
+  }
+  for (size_t i = 0U; i < tableCount; ++i) {
+    const VerifiedOemSequence& entry = table[i];
+    if (
+      entry.profileId != nullptr &&
+      entry.parameterId != nullptr &&
+      strcmp(entry.profileId, profileId) == 0 &&
+      strcmp(entry.parameterId, parameterId) == 0
+    ) {
+      return &entry;
+    }
+  }
   return nullptr;
 }
+
+typedef bool (*OemPasscodeEncoderFn)(
+  const char* passcode,
+  uint8_t slot,
+  KeypadKey* outKeys,
+  size_t maxKeys,
+  size_t* outCount
+);
+
+static constexpr size_t MAX_EXPANDED_OEM_ACTIONS = 128U;
+static constexpr uint32_t OEM_LCD_CONFIRM_TIMEOUT_MS = 10000U;
+static constexpr uint32_t OEM_PULSE_ACK_TIMEOUT_MS = 3000U;
+
+enum class OemExecEventKind : uint8_t {
+  NONE = 0,
+  STAGE = 1,
+  PULSE_KEY = 2,
+  NEED_LCD_CONFIRM = 3,
+  COMPLETED = 4,
+  FAILED = 5,
+};
+
+struct OemExecEvent {
+  OemExecEventKind kind = OemExecEventKind::NONE;
+  uint32_t ticketSeq = 0U;
+  KeypadKey key = KeypadKey::NONE;
+  uint32_t pulseDurationMs = PULSE_DURATION_MS;
+  const char* stage = "IDLE";
+  const char* detail = "OK";
+  char confirmedValueRaw[33] = {0};
+  uint32_t keyCommandCount = 0U;
+};
+
+enum class OemExecPhase : uint8_t {
+  IDLE = 0,
+  EMIT_STARTED = 1,
+  DISPATCH_NEXT = 2,
+  WAIT_PULSE_ACK = 3,
+  EMIT_KEY_DONE_STAGE = 4,
+  WAIT_SETTLE = 5,
+  EMIT_NEED_LCD = 6,
+  WAIT_LCD_CONFIRM = 7,
+  EMIT_LCD_STAGE = 8,
+  EMIT_COMPLETED = 9,
+  EMIT_FAILED = 10,
+};
+
+struct OemExpandedAction {
+  KeypadKey key = KeypadKey::NONE;
+  uint32_t settleDelayMs = 0U;
+  const char* stageName = "APPLYING_ADJUSTMENT";
+};
+
+/**
+ * Pure non-blocking state machine executing ONLY a physically verified OEM sequence.
+ *
+ * Safety invariants:
+ * - Rejects nullptr, unverified profiles, empty step tables, unknown parameters, and out-of-range points.
+ * - Never guesses passcode digit-entry encoding (requires explicit verified callback).
+ * - Immediately halts on keypad action failure and wipes buffered passcode data.
+ * - Never reports COMPLETED without genuine LCD/value confirmation evidence.
+ */
+struct OemSequenceExecutor {
+  OemExecPhase phase = OemExecPhase::IDLE;
+  uint32_t ticketSeq = 0U;
+  uint32_t pulseDurationMs = PULSE_DURATION_MS;
+  bool supportsLcdConfirmation = false;
+  bool lcdStepReached = false;
+  bool lcdConfirmed = false;
+  char confirmedValueRaw[33] = {0};
+  OemExpandedAction actions[MAX_EXPANDED_OEM_ACTIONS] = {};
+  size_t actionCount = 0U;
+  size_t actionIndex = 0U;
+  uint32_t keyCommandCount = 0U;
+  uint32_t phaseStartedAtMs = 0U;
+  uint32_t activeSettleMs = 0U;
+  const char* failStage = "NAVIGATING_PARAMETER";
+  const char* failReason = "HARDWARE_SEQUENCE_NOT_VERIFIED";
+  const char* lastStageName = "IDLE";
+
+  bool isActive() const {
+    return phase != OemExecPhase::IDLE;
+  }
+
+  void reset() {
+    secureZeroize(confirmedValueRaw, sizeof(confirmedValueRaw));
+    secureZeroize(actions, sizeof(actions));
+    phase = OemExecPhase::IDLE;
+    ticketSeq = 0U;
+    pulseDurationMs = PULSE_DURATION_MS;
+    supportsLcdConfirmation = false;
+    lcdStepReached = false;
+    lcdConfirmed = false;
+    actionCount = 0U;
+    actionIndex = 0U;
+    keyCommandCount = 0U;
+    phaseStartedAtMs = 0U;
+    activeSettleMs = 0U;
+    failStage = "NAVIGATING_PARAMETER";
+    failReason = "HARDWARE_SEQUENCE_NOT_VERIFIED";
+    lastStageName = "IDLE";
+  }
+
+  bool start(
+    const DecryptedCalTicket& ticket,
+    const VerifiedOemSequence* seqDef,
+    uint32_t nowMs,
+    OemPasscodeEncoderFn encodePasscodeFn = nullptr,
+    const char** outFailStage = nullptr,
+    const char** outFailReason = nullptr
+  ) {
+    reset();
+    auto failStart = [&](const char* st, const char* rsn) -> bool {
+      if (outFailStage != nullptr) *outFailStage = st;
+      if (outFailReason != nullptr) *outFailReason = rsn;
+      return false;
+    };
+
+    if (!ticket.valid || ticket.ticketSeq == 0U) {
+      return failStart("AWAITING_DEVICE_AUTH", "TICKET_FORMAT_INVALID");
+    }
+    if (seqDef == nullptr || !seqDef->physicallyVerified) {
+      return failStart("NAVIGATING_PARAMETER", "HARDWARE_SEQUENCE_NOT_VERIFIED");
+    }
+    if (
+      seqDef->profileId == nullptr ||
+      seqDef->parameterId == nullptr ||
+      strcmp(ticket.profileId, seqDef->profileId) != 0 ||
+      strcmp(ticket.parameterId, seqDef->parameterId) != 0
+    ) {
+      return failStart("NAVIGATING_PARAMETER", "UNKNOWN_PARAMETER_OR_PROFILE");
+    }
+    if (seqDef->steps == nullptr || seqDef->stepCount == 0U) {
+      return failStart("NAVIGATING_PARAMETER", "SEQUENCE_DEFINITION_EMPTY");
+    }
+    if (ticket.direction != '+' && ticket.direction != '-') {
+      return failStart("APPLYING_ADJUSTMENT", "INVALID_DIRECTION");
+    }
+    if (ticket.points < seqDef->minPoints || ticket.points > seqDef->maxPoints) {
+      return failStart("APPLYING_ADJUSTMENT", "POINTS_OUT_OF_RANGE");
+    }
+    if (seqDef->pulseDurationMs < 50U || seqDef->pulseDurationMs > 2000U) {
+      return failStart("NAVIGATING_PARAMETER", "INVALID_PULSE_DURATION");
+    }
+
+    size_t outIdx = 0U;
+    bool hasLcdStep = false;
+
+    for (size_t i = 0U; i < seqDef->stepCount; ++i) {
+      const OemSequenceStep& st = seqDef->steps[i];
+      const char* stName = (st.stageName != nullptr && st.stageName[0] != '\0')
+        ? st.stageName
+        : "NAVIGATING_PARAMETER";
+
+      switch (st.kind) {
+        case OemStepKind::PRESS_KEY: {
+          if (keyToGpio(st.key) < 0 || outIdx >= MAX_EXPANDED_OEM_ACTIONS) {
+            reset();
+            return failStart(stName, "SEQUENCE_STEP_INVALID");
+          }
+          actions[outIdx++] = OemExpandedAction{st.key, st.settleDelayMs, stName};
+          break;
+        }
+        case OemStepKind::ENTER_PASSCODE_SLOT: {
+          if (encodePasscodeFn == nullptr || st.passcodeSlot < 1U || st.passcodeSlot > 3U) {
+            reset();
+            return failStart(stName, "PASSCODE_ENTRY_UNVERIFIED");
+          }
+          KeypadKey encKeys[32] = {};
+          size_t encCount = 0U;
+          const bool ok = encodePasscodeFn(
+            ticket.passcodes[st.passcodeSlot - 1U],
+            st.passcodeSlot,
+            encKeys,
+            32U,
+            &encCount
+          );
+          if (!ok || encCount == 0U || (outIdx + encCount) > MAX_EXPANDED_OEM_ACTIONS) {
+            secureZeroize(encKeys, sizeof(encKeys));
+            reset();
+            return failStart(stName, "PASSCODE_ENCODE_FAILED");
+          }
+          for (size_t k = 0U; k < encCount; ++k) {
+            if (keyToGpio(encKeys[k]) < 0) {
+              secureZeroize(encKeys, sizeof(encKeys));
+              reset();
+              return failStart(stName, "PASSCODE_KEY_INVALID");
+            }
+            actions[outIdx++] = OemExpandedAction{encKeys[k], st.settleDelayMs, stName};
+          }
+          secureZeroize(encKeys, sizeof(encKeys));
+          break;
+        }
+        case OemStepKind::APPLY_DIRECTION_POINTS: {
+          const KeypadKey dirKey = (ticket.direction == '+') ? st.incKey : st.decKey;
+          if (keyToGpio(dirKey) < 0 || (outIdx + ticket.points) > MAX_EXPANDED_OEM_ACTIONS) {
+            reset();
+            return failStart(stName, "DIRECTION_STEP_INVALID");
+          }
+          for (uint32_t pt = 0U; pt < ticket.points; ++pt) {
+            actions[outIdx++] = OemExpandedAction{dirKey, st.settleDelayMs, stName};
+          }
+          break;
+        }
+        case OemStepKind::WAIT_LCD_CONFIRMATION: {
+          hasLcdStep = true;
+          break;
+        }
+        default: {
+          reset();
+          return failStart(stName, "SEQUENCE_STEP_UNKNOWN");
+        }
+      }
+    }
+
+    if (outIdx == 0U && !hasLcdStep) {
+      reset();
+      return failStart("NAVIGATING_PARAMETER", "SEQUENCE_DEFINITION_EMPTY");
+    }
+
+    ticketSeq = ticket.ticketSeq;
+    pulseDurationMs = seqDef->pulseDurationMs;
+    supportsLcdConfirmation = seqDef->supportsLcdConfirmation || hasLcdStep;
+    actionCount = outIdx;
+    actionIndex = 0U;
+    keyCommandCount = 0U;
+    lcdStepReached = false;
+    lcdConfirmed = false;
+    phaseStartedAtMs = nowMs;
+    phase = OemExecPhase::EMIT_STARTED;
+    return true;
+  }
+
+  void onKeypadActionResult(uint32_t seq, bool ok, uint32_t nowMs, const char* reason = "KEYPAD_ACTION_FAILED") {
+    if (phase != OemExecPhase::WAIT_PULSE_ACK || seq != ticketSeq) return;
+    if (!ok) {
+      failStage = lastStageName;
+      failReason = (reason != nullptr && reason[0] != '\0') ? reason : "KEYPAD_ACTION_FAILED";
+      phase = OemExecPhase::EMIT_FAILED;
+      return;
+    }
+    ++keyCommandCount;
+    phaseStartedAtMs = nowMs;
+    phase = OemExecPhase::EMIT_KEY_DONE_STAGE;
+  }
+
+  void onLcdConfirmation(uint32_t seq, const char* valueRaw, uint32_t nowMs) {
+    if (phase != OemExecPhase::WAIT_LCD_CONFIRM || seq != ticketSeq) return;
+    if (valueRaw == nullptr || valueRaw[0] == '\0' || strcmp(valueRaw, "UNVERIFIED") == 0) {
+      failStage = "CONFIRMING_FINAL_VALUE";
+      failReason = "LCD_CONFIRMATION_MISSING";
+      phase = OemExecPhase::EMIT_FAILED;
+      return;
+    }
+    strncpy(confirmedValueRaw, valueRaw, sizeof(confirmedValueRaw) - 1U);
+    confirmedValueRaw[sizeof(confirmedValueRaw) - 1U] = '\0';
+    lcdConfirmed = true;
+    phaseStartedAtMs = nowMs;
+    phase = OemExecPhase::EMIT_LCD_STAGE;
+  }
+
+  OemExecEvent poll(uint32_t nowMs) {
+    OemExecEvent ev{};
+    ev.ticketSeq = ticketSeq;
+    ev.keyCommandCount = keyCommandCount;
+    ev.pulseDurationMs = pulseDurationMs;
+
+    switch (phase) {
+      case OemExecPhase::IDLE:
+        return ev;
+
+      case OemExecPhase::EMIT_STARTED:
+        ev.kind = OemExecEventKind::STAGE;
+        ev.stage = "SEQUENCE_STARTED";
+        ev.detail = "OK";
+        phaseStartedAtMs = nowMs;
+        phase = OemExecPhase::DISPATCH_NEXT;
+        return ev;
+
+      case OemExecPhase::DISPATCH_NEXT:
+        if (actionIndex < actionCount) {
+          const OemExpandedAction& act = actions[actionIndex];
+          lastStageName = act.stageName;
+          activeSettleMs = act.settleDelayMs;
+          ev.kind = OemExecEventKind::PULSE_KEY;
+          ev.key = act.key;
+          ev.stage = act.stageName;
+          ev.detail = keyToName(act.key);
+          phaseStartedAtMs = nowMs;
+          phase = OemExecPhase::WAIT_PULSE_ACK;
+          return ev;
+        }
+        if (!supportsLcdConfirmation) {
+          failStage = "CONFIRMING_FINAL_VALUE";
+          failReason = "LCD_CONFIRMATION_MISSING";
+          phase = OemExecPhase::EMIT_FAILED;
+          return poll(nowMs);
+        }
+        lcdStepReached = true;
+        phaseStartedAtMs = nowMs;
+        phase = OemExecPhase::EMIT_NEED_LCD;
+        return poll(nowMs);
+
+      case OemExecPhase::WAIT_PULSE_ACK:
+        if (static_cast<uint32_t>(nowMs - phaseStartedAtMs) >= OEM_PULSE_ACK_TIMEOUT_MS) {
+          failStage = lastStageName;
+          failReason = "KEYPAD_ACTION_TIMEOUT";
+          phase = OemExecPhase::EMIT_FAILED;
+          return poll(nowMs);
+        }
+        return ev;
+
+      case OemExecPhase::EMIT_KEY_DONE_STAGE:
+        ev.kind = OemExecEventKind::STAGE;
+        ev.stage = "KEYPAD_ACTION_COMPLETED";
+        ev.detail = keyToName(actions[actionIndex].key);
+        ++actionIndex;
+        phaseStartedAtMs = nowMs;
+        phase = (activeSettleMs > 0U) ? OemExecPhase::WAIT_SETTLE : OemExecPhase::DISPATCH_NEXT;
+        return ev;
+
+      case OemExecPhase::WAIT_SETTLE:
+        if (static_cast<uint32_t>(nowMs - phaseStartedAtMs) >= activeSettleMs) {
+          phase = OemExecPhase::DISPATCH_NEXT;
+          return poll(nowMs);
+        }
+        return ev;
+
+      case OemExecPhase::EMIT_NEED_LCD:
+        ev.kind = OemExecEventKind::NEED_LCD_CONFIRM;
+        ev.stage = "WAITING_MACHINE_ACCEPTANCE";
+        ev.detail = "LCD_WAIT";
+        phaseStartedAtMs = nowMs;
+        phase = OemExecPhase::WAIT_LCD_CONFIRM;
+        return ev;
+
+      case OemExecPhase::WAIT_LCD_CONFIRM:
+        if (static_cast<uint32_t>(nowMs - phaseStartedAtMs) >= OEM_LCD_CONFIRM_TIMEOUT_MS) {
+          failStage = "CONFIRMING_FINAL_VALUE";
+          failReason = "LCD_CONFIRMATION_MISSING";
+          phase = OemExecPhase::EMIT_FAILED;
+          return poll(nowMs);
+        }
+        return ev;
+
+      case OemExecPhase::EMIT_LCD_STAGE:
+        ev.kind = OemExecEventKind::STAGE;
+        ev.stage = "LCD_CONFIRMATION_RECEIVED";
+        ev.detail = confirmedValueRaw;
+        phase = OemExecPhase::EMIT_COMPLETED;
+        return ev;
+
+      case OemExecPhase::EMIT_COMPLETED:
+        if (!lcdConfirmed || confirmedValueRaw[0] == '\0') {
+          failStage = "CONFIRMING_FINAL_VALUE";
+          failReason = "LCD_CONFIRMATION_MISSING";
+          phase = OemExecPhase::EMIT_FAILED;
+          return poll(nowMs);
+        }
+        ev.kind = OemExecEventKind::COMPLETED;
+        ev.stage = "COMPLETED";
+        ev.detail = "OK";
+        strncpy(ev.confirmedValueRaw, confirmedValueRaw, sizeof(ev.confirmedValueRaw) - 1U);
+        ev.confirmedValueRaw[sizeof(ev.confirmedValueRaw) - 1U] = '\0';
+        ev.keyCommandCount = keyCommandCount;
+        reset();
+        return ev;
+
+      case OemExecPhase::EMIT_FAILED:
+        ev.kind = OemExecEventKind::FAILED;
+        ev.stage = failStage;
+        ev.detail = failReason;
+        ev.keyCommandCount = keyCommandCount;
+        reset();
+        return ev;
+
+      default:
+        reset();
+        return ev;
+    }
+  }
+};
 
 inline int formatCalNoncePayload(
   char* buf,

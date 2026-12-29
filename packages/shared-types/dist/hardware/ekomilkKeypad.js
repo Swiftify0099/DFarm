@@ -10,6 +10,7 @@
  * Developer Mode execution remains gated with `HARDWARE_SEQUENCE_NOT_VERIFIED`
  * until physically verified against the target analyzer hardware.
  */
+import { matchesBridgeDeviceId } from './esp32Bridge.js';
 export const EKOMILK_KEYPAD_KEYS = ['MODE', 'UP', 'DOWN', 'OK'];
 export const EKOMILK_KEYPAD_GPIO_MAP = Object.freeze({
     MODE: 25,
@@ -38,6 +39,17 @@ export const CALIBRATION_ERROR_CODES = Object.freeze({
     PASSCODES_INCOMPLETE: 'CALIBRATION_PASSCODES_INCOMPLETE',
     PROFILE_UNSUPPORTED: 'CALIBRATION_PROFILE_UNSUPPORTED',
     TICKET_KEY_NOT_PROVISIONED: 'DEVICE_TICKET_KEY_NOT_PROVISIONED',
+    SERVER_KEY_NOT_PROVISIONED: 'SERVER_KEY_NOT_PROVISIONED',
+    SERVER_KEY_REVOKED: 'SERVER_KEY_REVOKED',
+    DEVICE_KEY_NOT_PROVISIONED: 'DEVICE_KEY_NOT_PROVISIONED',
+    KEY_ID_MISMATCH: 'KEY_ID_MISMATCH',
+    FIRMWARE_CAPABILITY_MISSING: 'FIRMWARE_CAPABILITY_MISSING',
+    BLE_NOT_CONNECTED: 'BLE_NOT_CONNECTED',
+    BLE_RX_NOT_READY: 'BLE_RX_NOT_READY',
+    BLE_DEVICE_ID_MISMATCH: 'BLE_DEVICE_ID_MISMATCH',
+    BLE_TRUST_UNVERIFIED: 'BLE_TRUST_UNVERIFIED',
+    CURRENT_VALUE_UNAVAILABLE: 'CALIBRATION_CURRENT_VALUE_UNAVAILABLE',
+    TARGET_OUT_OF_RANGE: 'CALIBRATION_TARGET_OUT_OF_RANGE',
     TICKET_INVALID: 'CALIBRATION_TICKET_INVALID',
     TICKET_EXPIRED: 'CALIBRATION_TICKET_EXPIRED',
     TICKET_REPLAYED: 'CALIBRATION_TICKET_REPLAYED',
@@ -47,16 +59,79 @@ export const EKOMILK_CAL_TICKET_TTL_SECONDS = 60;
 export const EKOMILK_CAL_TICKET_MAX_WIRE_BYTES = 1024;
 export const EKOMILK_CAL_TICKET_NONCE_HEX_LEN = 32;
 export const EKOMILK_CAL_TICKET_KEY_ID_LEN = 8;
-export const EKOMILK_MISSING_PHYSICAL_VERIFICATION_ITEMS = Object.freeze([
-    'Exact EKOMILK Ultra / MILKANA KAM98-2A PCB & hardware revision',
-    'Exact analyzer OEM firmware version string',
-    'Exact key sequence to enter the calibration / Developer Mode menu',
-    'Exact order of Passcode 1, Passcode 2, and Passcode 3 prompts',
-    'Exact keypad digit-entry interaction (UP/DOWN cycling vs OK advance vs cancel/back)',
-    'Exact menu navigation steps and supported calibration parameter list',
-    'Exact physical meaning (step size, unit, and min/max range) of one + or - point per parameter',
-    'Exact LCD acceptance/confirmation indicator and pulse-width bench test (250ms vs 550ms)',
+export const EKOMILK_KAM98_2A_VERIFICATION_CHECKLIST = Object.freeze([
+    Object.freeze({
+        id: 'PCB_HARDWARE_REVISION',
+        order: 1,
+        title: 'Exact KAM98-2A PCB / hardware revision',
+        evidenceRequired: 'Photo/marking of mainboard revision and isolated keypad driver wiring revision.',
+        status: 'PENDING_PHYSICAL_EVIDENCE',
+    }),
+    Object.freeze({
+        id: 'OEM_FIRMWARE_VERSION',
+        order: 2,
+        title: 'Exact analyzer OEM firmware version',
+        evidenceRequired: 'Boot banner / version screen reading captured from the analyzer LCD.',
+        status: 'PENDING_PHYSICAL_EVIDENCE',
+    }),
+    Object.freeze({
+        id: 'CALIBRATION_MODE_ENTRY',
+        order: 3,
+        title: 'Calibration or Developer Mode entry procedure',
+        evidenceRequired: 'Documented button sequence and hold/press timing from idle screen to entry prompt.',
+        status: 'PENDING_PHYSICAL_EVIDENCE',
+    }),
+    Object.freeze({
+        id: 'PASSCODE_ORDER',
+        order: 4,
+        title: 'Correct order of Passcode 1, Passcode 2, and Passcode 3',
+        evidenceRequired: 'Verified prompt order and LCD text shown before each of the three passcode entries.',
+        status: 'PENDING_PHYSICAL_EVIDENCE',
+    }),
+    Object.freeze({
+        id: 'DIGIT_SELECTION_CONFIRM',
+        order: 5,
+        title: 'How digits are selected and confirmed',
+        evidenceRequired: 'Verified UP/DOWN wrap behavior, OK cursor advance vs submit, and cancel/back action.',
+        status: 'PENDING_PHYSICAL_EVIDENCE',
+    }),
+    Object.freeze({
+        id: 'MENU_NAVIGATION_SEQUENCE',
+        order: 6,
+        title: 'Exact menu navigation sequence',
+        evidenceRequired: 'Exact MODE/UP/DOWN/OK step count and LCD labels reaching each calibration option.',
+        status: 'PENDING_PHYSICAL_EVIDENCE',
+    }),
+    Object.freeze({
+        id: 'SUPPORTED_PARAMETERS',
+        order: 7,
+        title: 'Supported calibration parameters',
+        evidenceRequired: 'Verified list of calibration parameter IDs exposed by this exact OEM firmware.',
+        status: 'PENDING_PHYSICAL_EVIDENCE',
+    }),
+    Object.freeze({
+        id: 'PARAMETER_UNITS_RANGE_POINTS',
+        order: 8,
+        title: 'Each parameter unit, range, and valid adjustment points',
+        evidenceRequired: 'Verified step size per point, unit, min/max value bounds, and max safe point count.',
+        status: 'PENDING_PHYSICAL_EVIDENCE',
+    }),
+    Object.freeze({
+        id: 'LCD_ACCEPTANCE_CONFIRMATION',
+        order: 9,
+        title: 'LCD indication proving a value was accepted',
+        evidenceRequired: 'Exact confirmation prompt/screen (and verified readback source, if any) after save.',
+        status: 'PENDING_PHYSICAL_EVIDENCE',
+    }),
+    Object.freeze({
+        id: 'PULSE_DURATION_BENCH_TEST',
+        order: 10,
+        title: 'Physical testing of 250 ms vs 550 ms keypad pulse duration',
+        evidenceRequired: 'Repeatable press registration log with zero missed or double-registered key presses.',
+        status: 'PENDING_PHYSICAL_EVIDENCE',
+    }),
 ]);
+export const EKOMILK_MISSING_PHYSICAL_VERIFICATION_ITEMS = Object.freeze(EKOMILK_KAM98_2A_VERIFICATION_CHECKLIST.map((item) => `${item.title}: ${item.evidenceRequired}`));
 /**
  * Registry of machine calibration profiles.
  * SECURITY & HARDWARE SAFETY:
@@ -91,13 +166,19 @@ export const EKOMILK_CALIBRATION_ORDERED_STAGES = Object.freeze([
     'REQUESTING_NONCE',
     'REQUESTING_TICKET',
     'TRANSFERRING_TICKET',
+    'TICKET_RECEIVED',
     'AWAITING_DEVICE_AUTH',
+    'AUTH_PASSED',
+    'PROFILE_VERIFIED',
+    'SEQUENCE_STARTED',
     'ENTERING_PASSCODE_1',
     'ENTERING_PASSCODE_2',
     'ENTERING_PASSCODE_3',
     'NAVIGATING_PARAMETER',
     'APPLYING_ADJUSTMENT',
+    'KEYPAD_ACTION_COMPLETED',
     'WAITING_MACHINE_ACCEPTANCE',
+    'LCD_CONFIRMATION_RECEIVED',
     'CONFIRMING_FINAL_VALUE',
     'REPORTING_RESULT',
     'COMPLETED',
@@ -600,19 +681,144 @@ const VALID_CALIB_STAGES = new Set([
     'REQUESTING_NONCE',
     'REQUESTING_TICKET',
     'TRANSFERRING_TICKET',
+    'TICKET_RECEIVED',
     'AWAITING_DEVICE_AUTH',
+    'AUTH_PASSED',
+    'PROFILE_VERIFIED',
+    'SEQUENCE_STARTED',
     'ENTERING_PASSCODE_1',
     'ENTERING_PASSCODE_2',
     'ENTERING_PASSCODE_3',
     'NAVIGATING_PARAMETER',
     'APPLYING_ADJUSTMENT',
+    'KEYPAD_ACTION_COMPLETED',
     'WAITING_MACHINE_ACCEPTANCE',
+    'LCD_CONFIRMATION_RECEIVED',
     'CONFIRMING_FINAL_VALUE',
     'REPORTING_RESULT',
     'COMPLETED',
     'FAILED',
     'ABORTED',
 ]);
+export const EKOMILK_REQUIRED_TICKET_CAPABILITIES = Object.freeze([
+    'CAL_TICKET_V1',
+    EKOMILK_CAL_TICKET_CAPABILITY_ID,
+]);
+export function hasRequiredCalibrationCapability(capabilities) {
+    if (typeof capabilities !== 'string' || capabilities.trim().length === 0)
+        return false;
+    const tokens = capabilities
+        .split(',')
+        .map((t) => t.trim().toUpperCase())
+        .filter(Boolean);
+    return tokens.some((tok) => EKOMILK_REQUIRED_TICKET_CAPABILITIES.includes(tok));
+}
+export function parseCapDiagnosticPayload(payload) {
+    if (typeof payload !== 'string' || !payload.startsWith('CAP|') || payload.length > 180) {
+        return null;
+    }
+    const parts = payload.trim().split('|');
+    if (parts.length < 2 || !parts[1])
+        return null;
+    return {
+        capabilities: parts[1].trim(),
+        keypadBuild: parts[2] ? parts[2].trim() : null,
+    };
+}
+export function isTargetValueInRange(targetValueInt, param) {
+    if (!Number.isSafeInteger(targetValueInt))
+        return false;
+    if (typeof param.minValueInt === 'number' && targetValueInt < param.minValueInt)
+        return false;
+    if (typeof param.maxValueInt === 'number' && targetValueInt > param.maxValueInt)
+        return false;
+    return true;
+}
+/**
+ * Evaluates end-to-end server + ESP32 device ticket key provisioning strictly from
+ * live nonce evidence. A backend `ticketKeyProvisioned` DB flag alone never yields
+ * `DEVICE_KEY_VERIFIED`.
+ */
+export function evaluateTicketKeyProvisioningState(input) {
+    if (input.serverKeyRevoked) {
+        return {
+            state: 'SERVER_KEY_REVOKED',
+            verified: false,
+            blockerCode: CALIBRATION_ERROR_CODES.SERVER_KEY_REVOKED,
+            label: 'Ticket Key Revoked',
+            detail: 'The server-side execution ticket key for this bridge has been revoked.',
+            action: 'Provision/rotate a new per-device key and flash it to ESP32 NVS (dfarm-sec).',
+            resolutionType: 'PROVISIONING',
+        };
+    }
+    if (!input.serverKeyProvisioned || !input.serverKeyId) {
+        return {
+            state: 'SERVER_KEY_NOT_PROVISIONED',
+            verified: false,
+            blockerCode: CALIBRATION_ERROR_CODES.SERVER_KEY_NOT_PROVISIONED,
+            label: 'Server Ticket Key Missing',
+            detail: 'No active per-device execution ticket key is provisioned in the backend vault for this machine.',
+            action: 'Generate a per-device ticket key in Diagnostics / Expert Tools and provision it into ESP32 NVS.',
+            resolutionType: 'PROVISIONING',
+        };
+    }
+    if (!input.nonceResponse) {
+        return {
+            state: 'PENDING_DEVICE_CHECK',
+            verified: false,
+            blockerCode: 'DEVICE_KEY_VERIFICATION_PENDING',
+            label: 'ESP32 Key Verification Pending',
+            detail: 'Backend has a key record, but the connected ESP32 has not yet confirmed its NVS key ID via CAL_NONCE.',
+            action: 'Run "Verify Device Key (CAL_NONCE)" over BLE to verify the key stored on the ESP32.',
+            resolutionType: 'PROVISIONING',
+        };
+    }
+    const effectiveCaps = input.nonceResponse.capabilities || input.reportedCapabilities || '';
+    if (!hasRequiredCalibrationCapability(effectiveCaps)) {
+        return {
+            state: 'FIRMWARE_CAPABILITY_MISSING',
+            verified: false,
+            blockerCode: CALIBRATION_ERROR_CODES.FIRMWARE_CAPABILITY_MISSING,
+            label: 'Firmware Capability Missing',
+            detail: `Connected firmware did not advertise CAL_TICKET_V1 capability (reported: ${effectiveCaps || 'NONE'}).`,
+            action: 'Flash ESP32 firmware dfarm-ekomilk-kam98-ble-1.2.0 or newer with CAL_TICKET_V1 support.',
+            resolutionType: 'PROVISIONING',
+        };
+    }
+    const fwKeyId = input.nonceResponse.keyId ? input.nonceResponse.keyId.trim().toUpperCase() : '';
+    if (!fwKeyId || fwKeyId === 'NONE') {
+        return {
+            state: 'DEVICE_KEY_NOT_PROVISIONED',
+            verified: false,
+            blockerCode: CALIBRATION_ERROR_CODES.DEVICE_KEY_NOT_PROVISIONED,
+            label: 'ESP32 Ticket Key Missing',
+            detail: 'ESP32 reported keyId=NONE. The NVS namespace dfarm-sec is not provisioned on this device.',
+            action: 'Run the offline USB provisioning utility to store key, keyId, org, and ctr in dfarm-sec.',
+            resolutionType: 'PROVISIONING',
+        };
+    }
+    const srvKeyId = input.serverKeyId.trim().toUpperCase();
+    if (fwKeyId !== srvKeyId) {
+        return {
+            state: 'KEY_ID_MISMATCH',
+            verified: false,
+            blockerCode: CALIBRATION_ERROR_CODES.KEY_ID_MISMATCH,
+            label: 'Ticket Key ID Mismatch',
+            detail: `ESP32 reported keyId=${fwKeyId}, but backend expects keyId=${srvKeyId}.`,
+            action: 'Re-provision the ESP32 NVS with the current backend key (or rotate and flash both).',
+            resolutionType: 'PROVISIONING',
+        };
+    }
+    return {
+        state: 'DEVICE_KEY_VERIFIED',
+        verified: true,
+        blockerCode: null,
+        label: 'Ticket Key Verified',
+        detail: `ESP32 keyId=${fwKeyId} matches backend vault and advertises CAL_TICKET_V1.`,
+        action: null,
+        resolutionType: null,
+    };
+}
 export function isValidCalNonceHex(value) {
     return typeof value === 'string' && CAL_NONCE_HEX_REGEX.test(value);
 }
@@ -711,7 +917,8 @@ export function isCalibrationDiagnosticEnvelope(env) {
         (env.payload.startsWith('CAL_NONCE|') ||
             env.payload.startsWith('CAL_STAGE|') ||
             env.payload.startsWith('CAL_DONE|') ||
-            env.payload.startsWith('CAL_ERR|')));
+            env.payload.startsWith('CAL_ERR|') ||
+            env.payload.startsWith('CAP|')));
 }
 /**
  * Splits an opaque encrypted `CAL|...` wire command into BLE-MTU-safe framed commands:
@@ -745,6 +952,8 @@ export function evaluateCalibrationReadiness(input) {
             code: 'CALIBRATION_FORBIDDEN_ROLE',
             label: 'Owner/Admin Session',
             detail: 'Sign in with an authorized Dairy Owner or Dairy Admin role.',
+            action: 'Switch to an authorized Dairy Owner or Dairy Admin account.',
+            resolutionType: 'CONFIGURATION',
         });
     }
     if (!input.hasRegisteredActiveMachine || input.deviceRevokedOrBlocked) {
@@ -752,6 +961,8 @@ export function evaluateCalibrationReadiness(input) {
             code: 'DEVICE_NOT_ACTIVE',
             label: 'Registered Active Machine',
             detail: 'Select a registered, active, non-revoked EKOMILK machine.',
+            action: 'Register or unblock the target ESP32 bridge in Device Management.',
+            resolutionType: 'CONFIGURATION',
         });
     }
     if (!input.machineProfile) {
@@ -759,13 +970,79 @@ export function evaluateCalibrationReadiness(input) {
             code: CALIBRATION_ERROR_CODES.PROFILE_UNSUPPORTED,
             label: 'Verified Machine Profile',
             detail: 'Connected machine/firmware does not match a registered calibration profile.',
+            action: 'Connect an ESP32 bridge running supported DFarm EKOMILK firmware.',
+            resolutionType: 'PROVISIONING',
         });
     }
-    if (!input.bleConnected || !input.bleMatchesSelectedDevice) {
+    // Granular BLE readiness checks (never collapse RX-missing, mismatch, or untrusted into generic disconnect)
+    const hasGranularBle = input.bleGattConnected !== undefined ||
+        input.bleTxReady !== undefined ||
+        input.bleRxReady !== undefined ||
+        input.bleTrustStatus !== undefined ||
+        input.bleBridgeDeviceId !== undefined;
+    if (hasGranularBle) {
+        const gatt = input.bleGattConnected ?? input.bleConnected;
+        const txReady = input.bleTxReady ?? gatt;
+        const rxReady = input.bleRxReady ?? false;
+        const bridgeId = input.bleBridgeDeviceId ?? null;
+        const targetStationId = input.selectedStationIdentifier ?? null;
+        const targetDevId = input.selectedDeviceId ?? null;
+        if (!gatt || !txReady) {
+            blockers.push({
+                code: CALIBRATION_ERROR_CODES.BLE_NOT_CONNECTED,
+                label: 'BLE GATT / TX Connection',
+                detail: !gatt
+                    ? 'No active BLE GATT connection to the ESP32 bridge.'
+                    : 'BLE GATT connected, but TX notifications (6e400003) are not ready.',
+                action: 'Click Connect BLE and ensure Nordic UART TX notifications start cleanly.',
+                resolutionType: 'CONFIGURATION',
+            });
+        }
+        else if (!rxReady) {
+            blockers.push({
+                code: CALIBRATION_ERROR_CODES.BLE_RX_NOT_READY,
+                label: 'BLE RX Write Readiness',
+                detail: 'BLE GATT and TX are connected, but the writable RX characteristic (6e400002) is missing or not writable.',
+                action: 'Verify ESP32 firmware exposes NUS RX (6e400002) with Write/WriteNR and reconnect.',
+                resolutionType: 'SOFTWARE',
+            });
+        }
+        else {
+            const trustOk = input.bleTrustStatus === 'VERIFIED_REGISTERED';
+            if (!bridgeId || !trustOk) {
+                blockers.push({
+                    code: CALIBRATION_ERROR_CODES.BLE_TRUST_UNVERIFIED,
+                    label: 'Device Trust Verification',
+                    detail: !bridgeId
+                        ? 'Connected over BLE, waiting for a CRC-verified bridge identity frame from the ESP32.'
+                        : input.bleTrustRejectionReason ||
+                            `Connected bridge ${bridgeId} trust status is ${input.bleTrustStatus || 'UNVERIFIED'}.`,
+                    action: 'Ensure the bridge is registered for this organization/center, not revoked, and sends valid CRC-16 frames.',
+                    resolutionType: 'CONFIGURATION',
+                });
+            }
+            if (bridgeId) {
+                const matchesStation = targetStationId ? matchesBridgeDeviceId(targetStationId, bridgeId) : false;
+                const matchesUuid = targetDevId ? targetDevId === bridgeId : false;
+                if ((targetStationId || targetDevId) && !matchesStation && !matchesUuid) {
+                    blockers.push({
+                        code: CALIBRATION_ERROR_CODES.BLE_DEVICE_ID_MISMATCH,
+                        label: 'Bridge Device Identity Mismatch',
+                        detail: `Connected BLE bridge is "${bridgeId}", which does not match selected station "${targetStationId || targetDevId}".`,
+                        action: 'Select the matching registered machine or connect the correct ESP32 bridge.',
+                        resolutionType: 'CONFIGURATION',
+                    });
+                }
+            }
+        }
+    }
+    else if (!input.bleConnected || !input.bleMatchesSelectedDevice) {
         blockers.push({
-            code: 'BLE_NOT_CONNECTED',
+            code: CALIBRATION_ERROR_CODES.BLE_NOT_CONNECTED,
             label: 'BLE Connection',
             detail: 'Connect the selected ESP32 bridge over BLE before running calibration.',
+            action: 'Click Connect BLE and verify the matching ESP32 bridge is selected.',
+            resolutionType: 'CONFIGURATION',
         });
     }
     if (!input.allPasscodesConfigured) {
@@ -773,13 +1050,103 @@ export function evaluateCalibrationReadiness(input) {
             code: CALIBRATION_ERROR_CODES.PASSCODES_INCOMPLETE,
             label: 'Three Passcodes Configured',
             detail: 'Save all three encrypted passcode slots (Passcode 1, 2, and 3) in the vault.',
+            action: 'Enter and save Passcodes 1, 2, and 3 in the encrypted server vault.',
+            resolutionType: 'CONFIGURATION',
         });
     }
-    if (!input.ticketKeyProvisioned) {
+    // Ticket key provisioning & live ESP32 verification check
+    if (input.ticketKeyRevoked) {
+        blockers.push({
+            code: CALIBRATION_ERROR_CODES.SERVER_KEY_REVOKED,
+            label: 'Ticket Key Revoked',
+            detail: 'The server ticket key for this device has been revoked.',
+            action: 'Provision a new per-device ticket key and flash it to ESP32 NVS (dfarm-sec).',
+            resolutionType: 'PROVISIONING',
+        });
+    }
+    else if (input.ticketKeyVerificationState !== undefined && input.ticketKeyVerificationState !== null) {
+        if (input.ticketKeyVerificationState !== 'DEVICE_KEY_VERIFIED') {
+            const stateCodeMap = {
+                SERVER_KEY_NOT_PROVISIONED: {
+                    code: CALIBRATION_ERROR_CODES.SERVER_KEY_NOT_PROVISIONED,
+                    label: 'Server Ticket Key Missing',
+                    detail: 'Backend vault has no active execution ticket key for this device.',
+                    action: 'Provision a unique ticket key in Diagnostics / Expert Tools.',
+                },
+                SERVER_KEY_REVOKED: {
+                    code: CALIBRATION_ERROR_CODES.SERVER_KEY_REVOKED,
+                    label: 'Ticket Key Revoked',
+                    detail: 'The execution ticket key for this device has been revoked.',
+                    action: 'Rotate/provision a new ticket key and flash it into ESP32 NVS (dfarm-sec).',
+                },
+                PENDING_DEVICE_CHECK: {
+                    code: 'DEVICE_KEY_VERIFICATION_PENDING',
+                    label: 'ESP32 Key Check Pending',
+                    detail: 'Database key record exists, but live CAL_NONCE has not verified the ESP32 NVS key ID yet.',
+                    action: 'Click "Verify Device Key (CAL_NONCE)" over BLE to verify the ESP32 key ID and capabilities.',
+                },
+                DEVICE_KEY_NOT_PROVISIONED: {
+                    code: CALIBRATION_ERROR_CODES.DEVICE_KEY_NOT_PROVISIONED,
+                    label: 'ESP32 Ticket Key Missing',
+                    detail: 'ESP32 firmware returned keyId=NONE from NVS namespace dfarm-sec.',
+                    action: 'Use the offline USB provisioning utility to store key, keyId, org, and ctr into dfarm-sec.',
+                },
+                KEY_ID_MISMATCH: {
+                    code: CALIBRATION_ERROR_CODES.KEY_ID_MISMATCH,
+                    label: 'Ticket Key ID Mismatch',
+                    detail: 'ESP32 NVS keyId does not match the backend ticket keyId.',
+                    action: 'Re-provision ESP32 NVS with the matching key (or rotate both sides together).',
+                },
+                FIRMWARE_CAPABILITY_MISSING: {
+                    code: CALIBRATION_ERROR_CODES.FIRMWARE_CAPABILITY_MISSING,
+                    label: 'Firmware Capability Missing',
+                    detail: 'ESP32 did not advertise CAL_TICKET_V1 ticket execution capability.',
+                    action: 'Flash ESP32 firmware dfarm-ekomilk-kam98-ble-1.2.0 or newer.',
+                },
+            };
+            const meta = stateCodeMap[input.ticketKeyVerificationState];
+            blockers.push({
+                code: meta.code,
+                label: meta.label,
+                detail: input.ticketKeyVerificationDetail || meta.detail,
+                action: meta.action,
+                resolutionType: 'PROVISIONING',
+            });
+        }
+    }
+    else if (input.requireLiveDeviceKeyVerification) {
+        blockers.push({
+            code: input.ticketKeyProvisioned ? 'DEVICE_KEY_VERIFICATION_PENDING' : CALIBRATION_ERROR_CODES.SERVER_KEY_NOT_PROVISIONED,
+            label: input.ticketKeyProvisioned ? 'ESP32 Key Check Pending' : 'Server Ticket Key Missing',
+            detail: input.ticketKeyProvisioned
+                ? 'Backend has a ticket key record, but the ESP32 NVS key ID has not been verified via CAL_NONCE.'
+                : 'Backend vault has no active execution ticket key for this device.',
+            action: input.ticketKeyProvisioned
+                ? 'Verify Device Key (CAL_NONCE) over BLE.'
+                : 'Provision a unique per-device ticket key and flash it to ESP32 NVS (dfarm-sec).',
+            resolutionType: 'PROVISIONING',
+        });
+    }
+    else if (!input.ticketKeyProvisioned) {
         blockers.push({
             code: CALIBRATION_ERROR_CODES.TICKET_KEY_NOT_PROVISIONED,
             label: 'Device-Bound Ticket Key',
             detail: 'Provision a unique per-device execution ticket key for this ESP32 bridge.',
+            action: 'Provision a ticket key in Diagnostics / Expert Tools and flash ESP32 NVS (dfarm-sec).',
+            resolutionType: 'PROVISIONING',
+        });
+    }
+    if (input.firmwareCapabilities !== undefined &&
+        input.firmwareCapabilities !== null &&
+        input.firmwareCapabilities.trim().length > 0 &&
+        !hasRequiredCalibrationCapability(input.firmwareCapabilities) &&
+        !blockers.some((b) => b.code === CALIBRATION_ERROR_CODES.FIRMWARE_CAPABILITY_MISSING)) {
+        blockers.push({
+            code: CALIBRATION_ERROR_CODES.FIRMWARE_CAPABILITY_MISSING,
+            label: 'Firmware Capability Missing',
+            detail: `Reported firmware capabilities (${input.firmwareCapabilities}) omit CAL_TICKET_V1.`,
+            action: 'Flash ESP32 firmware dfarm-ekomilk-kam98-ble-1.2.0 or newer.',
+            resolutionType: 'PROVISIONING',
         });
     }
     if (!input.machineProfile || !input.machineProfile.oemSequenceVerified) {
@@ -787,6 +1154,8 @@ export function evaluateCalibrationReadiness(input) {
             code: HARDWARE_SEQUENCE_NOT_VERIFIED_CODE,
             label: 'Verified OEM Menu Sequence',
             detail: 'Automatic calibration is blocked until the exact OEM menu/passcode sequence is physically bench-verified.',
+            action: 'Complete the 10-item KAM98-2A physical bench verification checklist before enabling execution.',
+            resolutionType: 'HARDWARE_VERIFICATION',
         });
     }
     const param = input.machineProfile && input.selectedParameterId
@@ -797,6 +1166,8 @@ export function evaluateCalibrationReadiness(input) {
             code: 'CALIBRATION_PARAMETER_REQUIRED',
             label: 'Verified Parameter',
             detail: 'Select a physically verified calibration parameter supported by this machine profile.',
+            action: 'Verify supported KAM98-2A parameters, units, and ranges on physical hardware first.',
+            resolutionType: 'HARDWARE_VERIFICATION',
         });
     }
     else if (!isValidCalibrationDirection(input.direction) ||
@@ -805,7 +1176,41 @@ export function evaluateCalibrationReadiness(input) {
             code: 'CALIBRATION_RANGE_INVALID',
             label: 'Direction & Point Range',
             detail: `Select + or - direction and points between ${param.minPoints} and ${param.maxPoints}.`,
+            action: `Choose a valid direction (+ / -) and point count in [${param.minPoints}, ${param.maxPoints}].`,
+            resolutionType: 'CONFIGURATION',
         });
+    }
+    else if (input.requireCurrentValue && (input.currentValueInt === null || input.currentValueInt === undefined)) {
+        blockers.push({
+            code: CALIBRATION_ERROR_CODES.CURRENT_VALUE_UNAVAILABLE,
+            label: 'Current Calibration Value Unavailable',
+            detail: 'No genuine analyzer calibration-parameter readback is available (read-only RS232 carries milk sample readings only).',
+            action: 'Implement and verify an authenticated analyzer parameter readback before computing a target value.',
+            resolutionType: 'HARDWARE_VERIFICATION',
+        });
+    }
+    else if (input.currentValueInt !== null && input.currentValueInt !== undefined) {
+        if (!Number.isSafeInteger(input.currentValueInt)) {
+            blockers.push({
+                code: CALIBRATION_ERROR_CODES.CURRENT_VALUE_UNAVAILABLE,
+                label: 'Invalid Current Calibration Value',
+                detail: 'Current calibration value must be a validated scaled integer.',
+                action: 'Obtain a fresh validated readback value from the analyzer.',
+                resolutionType: 'SOFTWARE',
+            });
+        }
+        else {
+            const targetInt = calculateFixedPointTargetInt(input.currentValueInt, input.direction, input.points, param.stepValueInt);
+            if (!isTargetValueInRange(targetInt, param)) {
+                blockers.push({
+                    code: CALIBRATION_ERROR_CODES.TARGET_OUT_OF_RANGE,
+                    label: 'Target Value Out of Range',
+                    detail: `Calculated target (${formatFixedPointScaled(targetInt, param.scaleDivisor)} ${param.unit}) is outside verified parameter bounds.`,
+                    action: 'Reduce calibration points or verify parameter min/max range.',
+                    resolutionType: 'CONFIGURATION',
+                });
+            }
+        }
     }
     return {
         ready: blockers.length === 0,

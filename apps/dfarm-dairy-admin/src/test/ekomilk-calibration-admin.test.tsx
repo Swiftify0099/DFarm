@@ -145,12 +145,16 @@ describe('Dairy Admin — EKOMILK Calibration & Keypad Control Panel', () => {
     const runBtn = screen.getByRole('button', { name: /Run Calibration/i }) as HTMLButtonElement
     expect(runBtn.disabled).toBe(true)
 
-    // Clear blocker reasons shown
+    // Clear granular blocker reasons shown
     expect(await screen.findByText(/BLE_NOT_CONNECTED/i)).toBeTruthy()
     expect(screen.getByText(/CALIBRATION_PASSCODES_INCOMPLETE/i)).toBeTruthy()
-    expect(screen.getByText(/DEVICE_TICKET_KEY_NOT_PROVISIONED/i)).toBeTruthy()
+    expect(screen.getAllByText(/SERVER_KEY_NOT_PROVISIONED/i).length).toBeGreaterThanOrEqual(2)
     expect(screen.getAllByText(/HARDWARE_SEQUENCE_NOT_VERIFIED/i).length).toBeGreaterThan(0)
     expect(screen.getByText(/CALIBRATION_PARAMETER_REQUIRED/i)).toBeTruthy()
+    // Diagnostics matrix displays all key rows and honest Not Available current value
+    expect(screen.getByTestId('calibration-diagnostics-matrix')).toBeTruthy()
+    expect(screen.getByText(/Current Value is Not Available/i)).toBeTruthy()
+    expect(screen.getAllByText('Not Available').length).toBeGreaterThanOrEqual(2)
 
     // Direction + / - controls work cleanly
     const minusBtn = screen.getByRole('button', { name: 'Direction -' })
@@ -312,5 +316,182 @@ describe('Dairy Admin — EKOMILK Calibration & Keypad Control Panel', () => {
     const raw = new TextEncoder().encode(`${JSON.stringify(env)}\n`)
     ;(client as any).handleNotification({ target: { value: new DataView(raw.buffer) } })
     expect(client.getSnapshot().trustStatus).toBe('VERIFIED_REGISTERED')
+  })
+
+  it('displays explicit blockers for RX missing, identity mismatch, trust unverified, and never enables Run Calibration when blocked', async () => {
+    const { AdminEkomilkBleClient } = await import('@/utils/ekomilkBleClient')
+    const { evaluateCalibrationReadiness, evaluateTicketKeyProvisioningState } = await import('@dfarm/shared-types')
+
+    // 1. RX missing -> BLE_RX_NOT_READY
+    const noRx = evaluateCalibrationReadiness({
+      isAuthorizedOwnerOrAdmin: true,
+      hasRegisteredActiveMachine: true,
+      deviceRevokedOrBlocked: false,
+      machineProfile: null,
+      bleConnected: false,
+      bleMatchesSelectedDevice: false,
+      bleGattConnected: true,
+      bleTxReady: true,
+      bleRxReady: false,
+      bleTrustStatus: 'UNVERIFIED',
+      bleBridgeDeviceId: null,
+      selectedStationIdentifier: 'DFARM-ESP32-AABBCCDDEEFF',
+      allPasscodesConfigured: true,
+      ticketKeyProvisioned: true,
+      ticketKeyVerificationState: 'PENDING_DEVICE_CHECK',
+      selectedParameterId: null,
+      direction: '+',
+      points: 1,
+    })
+    expect(noRx.ready).toBe(false)
+    expect(noRx.blockers.some((b) => b.code === 'BLE_RX_NOT_READY')).toBe(true)
+    expect(noRx.blockers.some((b) => b.code === 'DEVICE_KEY_VERIFICATION_PENDING')).toBe(true)
+
+    // 2. Identity mismatch -> BLE_DEVICE_ID_MISMATCH
+    const mismatch = evaluateCalibrationReadiness({
+      isAuthorizedOwnerOrAdmin: true,
+      hasRegisteredActiveMachine: true,
+      deviceRevokedOrBlocked: false,
+      machineProfile: null,
+      bleConnected: true,
+      bleMatchesSelectedDevice: false,
+      bleGattConnected: true,
+      bleTxReady: true,
+      bleRxReady: true,
+      bleTrustStatus: 'VERIFIED_REGISTERED',
+      bleBridgeDeviceId: 'DFARM-ESP32-999999999999',
+      selectedStationIdentifier: 'DFARM-ESP32-AABBCCDDEEFF',
+      allPasscodesConfigured: true,
+      ticketKeyProvisioned: true,
+      ticketKeyVerificationState: 'DEVICE_KEY_VERIFIED',
+      selectedParameterId: null,
+      direction: '+',
+      points: 1,
+    })
+    expect(mismatch.ready).toBe(false)
+    expect(mismatch.blockers.some((b) => b.code === 'BLE_DEVICE_ID_MISMATCH')).toBe(true)
+
+    // 3. Trust unverified -> BLE_TRUST_UNVERIFIED
+    const untrusted = evaluateCalibrationReadiness({
+      isAuthorizedOwnerOrAdmin: true,
+      hasRegisteredActiveMachine: true,
+      deviceRevokedOrBlocked: false,
+      machineProfile: null,
+      bleConnected: true,
+      bleMatchesSelectedDevice: false,
+      bleGattConnected: true,
+      bleTxReady: true,
+      bleRxReady: true,
+      bleTrustStatus: 'UNREGISTERED_DEVICE',
+      bleTrustRejectionReason: 'Not registered',
+      bleBridgeDeviceId: 'DFARM-ESP32-AABBCCDDEEFF',
+      selectedStationIdentifier: 'DFARM-ESP32-AABBCCDDEEFF',
+      allPasscodesConfigured: true,
+      ticketKeyProvisioned: true,
+      ticketKeyVerificationState: 'DEVICE_KEY_VERIFIED',
+      selectedParameterId: null,
+      direction: '+',
+      points: 1,
+    })
+    expect(untrusted.ready).toBe(false)
+    expect(untrusted.blockers.some((b) => b.code === 'BLE_TRUST_UNVERIFIED')).toBe(true)
+
+    // 4. All verified prerequisites present (synthetic test profile) -> ready === true
+    const verifiedProfile = {
+      profileId: 'SYNTH_VERIFIED',
+      model: 'TEST',
+      hardwareRevision: 'R1',
+      supportedFirmwareVersions: ['dfarm-ekomilk-kam98-ble-1.2.0'],
+      keypadPulseMs: 250,
+      oemSequenceVerified: true,
+      verificationEvidence: 'SYNTHETIC_UNIT_TEST',
+      parameters: [
+        {
+          id: 'SIM_P1',
+          label: 'Sim Param',
+          unit: '%',
+          stepValueInt: 10,
+          scaleDivisor: 100,
+          minPoints: 1,
+          maxPoints: 5,
+          defaultPoints: 1,
+          minValueInt: 400,
+          maxValueInt: 500,
+          oemVerified: true,
+          verificationRef: 'SYNTHETIC_UNIT_TEST',
+        },
+      ],
+      missingVerificationItems: [],
+    }
+    const keyState = evaluateTicketKeyProvisioningState({
+      serverKeyProvisioned: true,
+      serverKeyId: 'A1B2C3D4',
+      nonceResponse: { keyId: 'A1B2C3D4', capabilities: 'CAL_TICKET_V1,CAL_TICKET_V1_MBEDTLS_GCM' },
+    })
+    expect(keyState.state).toBe('DEVICE_KEY_VERIFIED')
+    const allReady = evaluateCalibrationReadiness({
+      isAuthorizedOwnerOrAdmin: true,
+      hasRegisteredActiveMachine: true,
+      deviceRevokedOrBlocked: false,
+      machineProfile: verifiedProfile,
+      bleConnected: true,
+      bleMatchesSelectedDevice: true,
+      bleGattConnected: true,
+      bleTxReady: true,
+      bleRxReady: true,
+      bleTrustStatus: 'VERIFIED_REGISTERED',
+      bleBridgeDeviceId: 'DFARM-ESP32-AABBCCDDEEFF',
+      selectedStationIdentifier: 'DFARM-ESP32-AABBCCDDEEFF',
+      allPasscodesConfigured: true,
+      ticketKeyProvisioned: true,
+      ticketKeyVerificationState: keyState.state,
+      selectedParameterId: 'SIM_P1',
+      direction: '+',
+      points: 2,
+      currentValueInt: 450,
+      requireCurrentValue: true,
+    })
+    expect(allReady.ready).toBe(true)
+    expect(allReady.blockers).toHaveLength(0)
+
+    // Missing current value blocks readiness when requireCurrentValue is true
+    const noCurrent = evaluateCalibrationReadiness({
+      isAuthorizedOwnerOrAdmin: true,
+      hasRegisteredActiveMachine: true,
+      deviceRevokedOrBlocked: false,
+      machineProfile: verifiedProfile,
+      bleConnected: true,
+      bleMatchesSelectedDevice: true,
+      bleGattConnected: true,
+      bleTxReady: true,
+      bleRxReady: true,
+      bleTrustStatus: 'VERIFIED_REGISTERED',
+      bleBridgeDeviceId: 'DFARM-ESP32-AABBCCDDEEFF',
+      selectedStationIdentifier: 'DFARM-ESP32-AABBCCDDEEFF',
+      allPasscodesConfigured: true,
+      ticketKeyProvisioned: true,
+      ticketKeyVerificationState: keyState.state,
+      selectedParameterId: 'SIM_P1',
+      direction: '+',
+      points: 2,
+      currentValueInt: null,
+      requireCurrentValue: true,
+    })
+    expect(noCurrent.ready).toBe(false)
+    expect(noCurrent.blockers.some((b) => b.code === 'CALIBRATION_CURRENT_VALUE_UNAVAILABLE')).toBe(true)
+
+    // Ensure AdminEkomilkBleClient is cleanly instantiated with separated GATT/TX/RX flags
+    const snap = new AdminEkomilkBleClient().getSnapshot()
+    expect(snap.gattConnected).toBe(false)
+    expect(snap.txReady).toBe(false)
+    expect(snap.rxReady).toBe(false)
+  })
+
+  it('renders 10-item KAM98-2A checklist inside Diagnostics / Expert Tools', async () => {
+    renderPanel()
+    fireEvent.click(await screen.findByRole('button', { name: /Diagnostics \/ Expert Tools/i }))
+    expect(await screen.findByText('KAM98-2A Physical Verification Checklist')).toBeTruthy()
+    expect(screen.getByText(/Exact KAM98-2A PCB \/ hardware revision/i)).toBeTruthy()
+    expect(screen.getByText(/250 ms vs 550 ms/i)).toBeTruthy()
   })
 })

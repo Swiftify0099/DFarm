@@ -2867,6 +2867,13 @@ export const api = {
       )
       return res.data
     },
+    revokeCalibrationTicketKey: async (deviceId: string, reason?: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/devices/${encodeURIComponent(deviceId)}/calibration/ticket-key/revoke`,
+        { method: 'POST', body: JSON.stringify({ reason }) }
+      )
+      return res.data
+    },
     issueCalibrationTicket: async (
       deviceId: string,
       payload: {
@@ -2877,6 +2884,11 @@ export const api = {
         direction: '+' | '-'
         points: number
         currentValueInt?: number | null
+        reportedKeyId?: string | null
+        reportedBridgeDeviceId?: string | null
+        reportedCapabilities?: string | null
+        reportedOrganizationId?: string | null
+        reportedCenterId?: string | null
       }
     ) => {
       const res = await apiRequest<{ success: boolean; data: any }>(

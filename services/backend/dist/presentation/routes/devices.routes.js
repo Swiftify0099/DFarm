@@ -921,6 +921,20 @@ router.post('/:id/calibration/ticket-key/provision', authenticate, authorizeRole
         next(err);
     }
 });
+router.post('/:id/calibration/ticket-key/revoke', authenticate, authorizeRoles(...CALIBRATION_ROLE_LIST), async (req, res, next) => {
+    try {
+        const data = await deviceCalibrationService.revokeDeviceTicketKey({
+            actor: extractCalibrationActor(req),
+            deviceId: String(req.params.id || ''),
+            requestedOrgId: extractRequestedOrgId(req),
+            reason: typeof req.body?.reason === 'string' ? req.body.reason : null,
+        });
+        ApiResponse.success(res, data, 200);
+    }
+    catch (err) {
+        next(err);
+    }
+});
 router.post('/:id/calibration/tickets', authenticate, authorizeRoles(...CALIBRATION_ROLE_LIST), async (req, res, next) => {
     try {
         const data = await deviceCalibrationService.issueExecutionTicket({
@@ -934,6 +948,11 @@ router.post('/:id/calibration/tickets', authenticate, authorizeRoles(...CALIBRAT
             direction: req.body?.direction,
             points: req.body?.points,
             currentValueInt: req.body?.currentValueInt,
+            reportedKeyId: req.body?.reportedKeyId,
+            reportedBridgeDeviceId: req.body?.reportedBridgeDeviceId,
+            reportedCapabilities: req.body?.reportedCapabilities,
+            reportedOrganizationId: req.body?.reportedOrganizationId,
+            reportedCenterId: req.body?.reportedCenterId,
         });
         ApiResponse.success(res, data, 201);
     }

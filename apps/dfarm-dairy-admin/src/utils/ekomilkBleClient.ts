@@ -12,6 +12,7 @@ import {
   parseCalErrPayload,
   parseCalNoncePayload,
   parseCalStagePayload,
+  parseCapDiagnosticPayload,
   verifyEsp32BridgeEnvelope,
   type EkomilkCalDoneEvent,
   type EkomilkCalErrEvent,
@@ -27,6 +28,7 @@ export type AdminBleConnectionState =
   | 'DISCONNECTED'
   | 'CONNECTING'
   | 'CONNECTED'
+  | 'CONNECTED_NO_RX'
   | 'RECONNECTING'
   | 'REVOKED'
   | 'ERROR'
@@ -35,11 +37,21 @@ export interface AdminEkomilkBleSnapshot {
   isSupported: boolean
   isSecureContext: boolean
   connectionState: AdminBleConnectionState
+  gattConnected: boolean
+  txReady: boolean
+  rxReady: boolean
+  rxSupportsWrite: boolean
+  rxSupportsWriteWithoutResponse: boolean
+  txError: string | null
+  rxError: string | null
   deviceName: string | null
   bridgeDeviceId: string | null
   firmwareVersion: string | null
+  reportedCapabilities: string | null
   trustStatus: string
-  rxReady: boolean
+  trustRejectionReason: string | null
+  lastCalNonce: EkomilkCalNonceResponse | null
+  lastCalNonceAtMs: number | null
   lastError: string | null
   keypadState: EkomilkKeypadStateSnapshot
 }
@@ -67,9 +79,19 @@ export class AdminEkomilkBleClient {
   private rxLineBuffer = ''
   private utf8Decoder = new TextDecoder('utf-8', { fatal: false })
   private connectionState: AdminBleConnectionState = 'DISCONNECTED'
+  private gattConnected = false
+  private txReady = false
+  private rxSupportsWrite = false
+  private rxSupportsWriteWithoutResponse = false
+  private txError: string | null = null
+  private rxError: string | null = null
   private trustStatus = 'UNVERIFIED'
+  private trustRejectionReason: string | null = null
   private bridgeDeviceId: string | null = null
   private firmwareVersion: string | null = null
+  private reportedCapabilities: string | null = null
+  private lastCalNonce: EkomilkCalNonceResponse | null = null
+  private lastCalNonceAtMs: number | null = null
   private lastError: string | null = null
   private lastSeqByDevice: Record<string, number> = {}
   private trustContext: Esp32BridgeTrustContext = {
@@ -124,11 +146,21 @@ export class AdminEkomilkBleClient {
       isSupported: this.isSupported(),
       isSecureContext: this.isSecureContext(),
       connectionState: this.connectionState,
+      gattConnected: this.gattConnected,
+      txReady: this.txReady,
+      rxReady: Boolean(this.rxChar),
+      rxSupportsWrite: this.rxSupportsWrite,
+      rxSupportsWriteWithoutResponse: this.rxSupportsWriteWithoutResponse,
+      txError: this.txError,
+      rxError: this.rxError,
       deviceName: this.device?.name ?? null,
       bridgeDeviceId: this.bridgeDeviceId,
       firmwareVersion: this.firmwareVersion,
+      reportedCapabilities: this.reportedCapabilities,
       trustStatus: this.trustStatus,
-      rxReady: Boolean(this.rxChar),
+      trustRejectionReason: this.trustRejectionReason,
+      lastCalNonce: this.lastCalNonce ? { ...this.lastCalNonce } : null,
+      lastCalNonceAtMs: this.lastCalNonceAtMs,
       lastError: this.lastError,
       keypadState: this.tracker.getState() ?? createInitialKeypadState(),
     }
@@ -194,6 +226,125 @@ export class AdminEkomilkBleClient {
     }
   }
 
+  private resetLinkState(preserveRevoked = false): void {
+    this.rxLineBuffer = ''
+    this.utf8Decoder = new TextDecoder('utf-8', { fatal: false })
+    this.txChar?.removeEventListener?.('characteristicvaluechanged', this.handleNotification)
+    this.txChar = null
+    this.rxChar = null
+    this.gattConnected = false
+    this.txReady = false
+    this.rxSupportsWrite = false
+    this.rxSupportsWriteWithoutResponse = false
+    this.txError = null
+    this.rxError = null
+    this.reportedCapabilities = null
+    this.lastCalNonce = null
+    this.lastCalNonceAtMs = null
+    this.bridgeDeviceId = null
+    this.firmwareVersion = null
+    if (!preserveRevoked || this.connectionState !== 'REVOKED') {
+      this.trustStatus = 'UNVERIFIED'
+      this.trustRejectionReason = null
+    }
+  }
+
+  private assertWriteReady(): void {
+    if (!this.gattConnected || !this.txReady) {
+      throw new Error('BLE_NOT_CONNECTED: Connect the selected ESP32 bridge over BLE first.')
+    }
+    if (!this.rxChar) {
+      throw new Error(
+        `BLE_RX_NOT_READY: ${this.rxError || 'Nordic UART RX characteristic (6e400002) is missing or not writable.'}`
+      )
+    }
+    if (this.connectionState !== 'CONNECTED') {
+      throw new Error('BLE_NOT_CONNECTED: BLE link is not ready for write commands.')
+    }
+  }
+
+  private async setupGattService(server: any): Promise<boolean> {
+    const service = await server.getPrimaryService(ESP32_NORDIC_UART_PROFILE.serviceUuid)
+
+    try {
+      this.txChar = await service.getCharacteristic(ESP32_NORDIC_UART_PROFILE.txCharacteristicUuid)
+    } catch (txErr: any) {
+      this.txChar = null
+      this.txReady = false
+      this.txError = txErr?.message || 'TX notification characteristic (6e400003) unavailable.'
+      throw new Error(`BLE_NOT_CONNECTED: ${this.txError}`)
+    }
+
+    // Retrieve RX characteristic explicitly and validate write capability.
+    let candidateRx: any = null
+    let rxRetrievalError: string | null = null
+    try {
+      candidateRx = await service.getCharacteristic(ESP32_NORDIC_UART_PROFILE.rxCharacteristicUuid)
+    } catch (rxErr: any) {
+      candidateRx = null
+      rxRetrievalError = rxErr?.message || 'RX characteristic (6e400002) was not found on GATT service.'
+    }
+
+    if (candidateRx) {
+      const props = candidateRx.properties
+      const hasWriteMethod =
+        typeof candidateRx.writeValueWithResponse === 'function' ||
+        typeof candidateRx.writeValue === 'function'
+      const hasWriteNrMethod = typeof candidateRx.writeValueWithoutResponse === 'function'
+      const canWriteProp = props ? Boolean(props.write) : hasWriteMethod
+      const canWriteNrProp = props ? Boolean(props.writeWithoutResponse) : hasWriteNrMethod
+      this.rxSupportsWrite = canWriteProp
+      this.rxSupportsWriteWithoutResponse = canWriteNrProp
+
+      if ((canWriteProp || canWriteNrProp) && (hasWriteMethod || hasWriteNrMethod)) {
+        this.rxChar = candidateRx
+        this.rxError = null
+      } else {
+        this.rxChar = null
+        this.rxError =
+          'BLE_RX_NOT_READY: RX characteristic (6e400002) does not support WRITE or WRITE_WITHOUT_RESPONSE.'
+      }
+    } else {
+      this.rxChar = null
+      this.rxSupportsWrite = false
+      this.rxSupportsWriteWithoutResponse = false
+      this.rxError = `BLE_RX_NOT_READY: ${rxRetrievalError || 'RX characteristic unavailable.'}`
+    }
+
+    // Register listener BEFORE startNotifications() so initial HEARTBEAT/CAP/DIAGNOSTICS are not dropped.
+    this.txChar.removeEventListener?.('characteristicvaluechanged', this.handleNotification)
+    this.txChar.addEventListener?.('characteristicvaluechanged', this.handleNotification)
+    try {
+      await this.txChar.startNotifications()
+      this.txReady = true
+      this.txError = null
+    } catch (notifyErr: any) {
+      this.txChar.removeEventListener?.('characteristicvaluechanged', this.handleNotification)
+      this.txChar = null
+      this.rxChar = null
+      this.txReady = false
+      this.txError = notifyErr?.message || 'Failed starting TX notifications (6e400003).'
+      throw new Error(`BLE_NOT_CONNECTED: ${this.txError}`)
+    }
+
+    this.gattConnected = true
+    this.rxLineBuffer = ''
+    this.utf8Decoder = new TextDecoder('utf-8', { fatal: false })
+
+    if (!this.rxChar) {
+      // Do NOT claim full CONNECTED when RX is unavailable. Keep GATT/TX alive only for read-only diagnostics.
+      this.connectionState = 'CONNECTED_NO_RX'
+      this.lastError = this.rxError
+      this.emit()
+      return false
+    }
+
+    this.connectionState = 'CONNECTED'
+    this.lastError = null
+    this.emit()
+    return true
+  }
+
   public async connect(): Promise<boolean> {
     if (!this.isSecureContext()) {
       this.connectionState = 'ERROR'
@@ -207,6 +358,7 @@ export class AdminEkomilkBleClient {
       this.emit()
       return false
     }
+    this.resetLinkState(false)
     this.connectionState = 'CONNECTING'
     this.lastError = null
     this.emit()
@@ -219,30 +371,18 @@ export class AdminEkomilkBleClient {
       this.device.removeEventListener?.('gattserverdisconnected', this.handleDisconnect)
       this.device.addEventListener?.('gattserverdisconnected', this.handleDisconnect)
       const server = await this.device.gatt.connect()
-      const service = await server.getPrimaryService(ESP32_NORDIC_UART_PROFILE.serviceUuid)
-      this.txChar = await service.getCharacteristic(ESP32_NORDIC_UART_PROFILE.txCharacteristicUuid)
-      try {
-        this.rxChar = await service.getCharacteristic(ESP32_NORDIC_UART_PROFILE.rxCharacteristicUuid)
-      } catch {
-        this.rxChar = null
-      }
-      // Register listener BEFORE startNotifications() so initial HEARTBEAT/DIAGNOSTICS are not dropped.
-      this.txChar.removeEventListener?.('characteristicvaluechanged', this.handleNotification)
-      this.txChar.addEventListener?.('characteristicvaluechanged', this.handleNotification)
-      try {
-        await this.txChar.startNotifications()
-      } catch (notifyErr) {
-        this.txChar.removeEventListener?.('characteristicvaluechanged', this.handleNotification)
-        this.txChar = null
-        this.rxChar = null
-        throw notifyErr
-      }
-      this.connectionState = 'CONNECTED'
-      this.rxLineBuffer = ''
-      this.utf8Decoder = new TextDecoder('utf-8', { fatal: false })
-      this.emit()
-      return true
+      return await this.setupGattService(server)
     } catch (err: any) {
+      try {
+        if (this.device?.gatt?.connected) {
+          this.device.gatt.disconnect()
+        }
+      } catch {
+        // ignore cleanup error
+      }
+      const preservedTxErr = this.txError
+      this.resetLinkState(false)
+      this.txError = preservedTxErr
       this.connectionState = 'ERROR'
       this.lastError = err?.message || 'Failed to connect ESP32 BLE bridge.'
       this.emit()
@@ -250,19 +390,55 @@ export class AdminEkomilkBleClient {
     }
   }
 
+  public async reconnect(): Promise<boolean> {
+    if (!this.device?.gatt) {
+      this.connectionState = 'DISCONNECTED'
+      this.lastError = 'BLE_NOT_CONNECTED: No previously selected BLE device to reconnect.'
+      this.emit()
+      return false
+    }
+    this.resetLinkState(false)
+    this.connectionState = 'RECONNECTING'
+    this.lastError = null
+    this.emit()
+
+    try {
+      const server = await this.device.gatt.connect()
+      return await this.setupGattService(server)
+    } catch (err: any) {
+      const preservedTxErr = this.txError
+      this.resetLinkState(false)
+      this.txError = preservedTxErr
+      this.connectionState = 'ERROR'
+      this.lastError = err?.message || 'Failed to reconnect ESP32 BLE bridge.'
+      this.emit()
+      return false
+    }
+  }
+
   private handleDisconnect = (): void => {
-    this.rxLineBuffer = ''
-    this.txChar = null
-    this.rxChar = null
-    this.connectionState = this.connectionState === 'REVOKED' ? 'REVOKED' : 'DISCONNECTED'
+    const wasRevoked = this.connectionState === 'REVOKED'
+    this.resetLinkState(true)
+    this.connectionState = wasRevoked ? 'REVOKED' : 'DISCONNECTED'
     this.tracker.cancelPending('DISCONNECTED', 'BLE connection dropped before ACK was received.')
     this.failPendingCalibration('BLE_DISCONNECTED', 'BLE connection dropped during calibration.')
     this.emit()
   }
 
   private handleCalibrationPayload(payload: string): void {
+    const cap = parseCapDiagnosticPayload(payload)
+    if (cap) {
+      this.reportedCapabilities = cap.capabilities
+      return
+    }
+
     const nonce = parseCalNoncePayload(payload)
     if (nonce) {
+      this.lastCalNonce = nonce
+      this.lastCalNonceAtMs = Date.now()
+      if (nonce.capabilities) {
+        this.reportedCapabilities = nonce.capabilities
+      }
       if (this.pendingNonce) {
         const p = this.pendingNonce
         this.pendingNonce = null
@@ -352,6 +528,7 @@ export class AdminEkomilkBleClient {
         this.firmwareVersion = result.sanitizedDiagnostics.firmwareVersion
       }
       this.trustStatus = result.trustStatus
+      this.trustRejectionReason = result.trusted ? null : result.rejectionReason
       if (result.trusted && result.envelope) {
         this.lastSeqByDevice[result.envelope.bridgeDeviceId] = result.envelope.sequence
         if (isKeypadDiagnosticEnvelope(result.envelope)) {
@@ -374,9 +551,7 @@ export class AdminEkomilkBleClient {
    * No secrets are transferred in this step.
    */
   public async requestCalibrationNonce(timeoutMs = 5000): Promise<EkomilkCalNonceResponse> {
-    if (this.connectionState !== 'CONNECTED' || !this.rxChar) {
-      throw new Error('BLE_DISCONNECTED: Connect the selected ESP32 bridge over BLE first.')
-    }
+    this.assertWriteReady()
     if (this.pendingNonce || this.activeTicket || this.tracker.isPending()) {
       throw new Error('BUSY: Another BLE keypad or calibration command is currently active.')
     }
@@ -411,9 +586,7 @@ export class AdminEkomilkBleClient {
     callbacks: CalibrationTicketExecutionCallbacks = {},
     timeoutMs = 60000
   ): Promise<EkomilkCalDoneEvent> {
-    if (this.connectionState !== 'CONNECTED' || !this.rxChar) {
-      throw new Error('BLE_DISCONNECTED: Connect the selected ESP32 bridge over BLE first.')
-    }
+    this.assertWriteReady()
     if (this.activeTicket || this.tracker.isPending()) {
       throw new Error('BUSY: Another BLE keypad or calibration command is already running.')
     }
@@ -515,11 +688,9 @@ export class AdminEkomilkBleClient {
     } catch {
       // ignore cleanup error
     }
-    this.txChar = null
-    this.rxChar = null
     this.device = null
-    this.rxLineBuffer = ''
-    this.utf8Decoder = new TextDecoder('utf-8', { fatal: false })
+    this.resetLinkState(false)
+    this.lastError = null
     this.connectionState = 'DISCONNECTED'
     this.emit()
   }

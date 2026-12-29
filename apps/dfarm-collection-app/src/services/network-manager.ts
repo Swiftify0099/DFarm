@@ -31,7 +31,7 @@ export class NetworkStateManager {
   private initialProbeTimer: any = null
   private pendingForceProbe: boolean = false
   private minCheckIntervalMs: number = 10000 // Throttle frequent checks to protect kiosk network
-  private pingTimeoutMs: number = 5000
+  private pingTimeoutMs: number = 15000 // Allow Render TLS wake-up/latency spikes without aborting into proxy resets
 
   private readonly onWindowOnline = () => this.handleConnectivityEvent('online')
   private readonly onWindowOffline = () => this.handleConnectivityEvent('offline')
