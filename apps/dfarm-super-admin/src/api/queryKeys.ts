@@ -56,4 +56,11 @@ export const queryKeys = {
     records: (dairyId: string, tableName: string, params?: Record<string, unknown>) => ['tenantDatabase', 'records', dairyId, tableName, params] as const,
     migrations: (dairyId: string) => ['tenantDatabase', 'migrations', dairyId] as const,
   },
+  centralStore: {
+    all: ['centralStore'] as const,
+    products: (filters?: Record<string, unknown>) => ['centralStore', 'products', filters] as const,
+    categories: ['centralStore', 'categories'] as const,
+    locations: ['centralStore', 'locations'] as const,
+    movements: (productId: string) => ['centralStore', 'movements', productId] as const,
+  },
 }

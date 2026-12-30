@@ -23,6 +23,7 @@ import {
   ChevronRight,
   ChevronLeft,
   MapPin,
+  Store,
 } from 'lucide-react'
 import { DairyLocationPicker, DairyLocationData } from './DairyLocationPicker'
 
@@ -68,6 +69,11 @@ const createDairySchema = z.object({
   primaryAdminMobile: z
     .string()
     .regex(/^[6-9]\d{9}$/, 'Must be a valid 10-digit Indian mobile number starting with 6-9'),
+
+  // Own-shop configuration (explicitly required on creation only)
+  hasOwnShop: z.enum(['YES', 'NO'], {
+    message: 'Please select whether this Dairy has its own shop.',
+  }),
 })
 
 type CreateDairyFormData = z.infer<typeof createDairySchema>
@@ -137,6 +143,7 @@ export const CreateDairyModal: React.FC<CreateDairyModalProps> = ({
       villageLocality: '',
       primaryAdminName: '',
       primaryAdminMobile: '',
+      hasOwnShop: undefined as unknown as 'YES' | 'NO',
     },
   })
 
@@ -155,9 +162,11 @@ export const CreateDairyModal: React.FC<CreateDairyModalProps> = ({
   const mutation = useMutation({
     mutationFn: (data: CreateDairyFormData) => {
       if (!user) throw new Error('Unauthenticated')
+      const { hasOwnShop: shopChoice, ...rest } = data
       return apiClient.createDairy(
         {
-          ...data,
+          ...rest,
+          hasOwnShop: shopChoice === 'YES',
           timezone: dairyTimezone,
           morningShiftStartHour,
           morningShiftEndHour,
@@ -199,6 +208,7 @@ export const CreateDairyModal: React.FC<CreateDairyModalProps> = ({
       'district',
       'state',
       'pincode',
+      'hasOwnShop',
     ])
     if (valid) {
       setStep(2)
@@ -478,6 +488,72 @@ export const CreateDairyModal: React.FC<CreateDairyModalProps> = ({
             </div>
           </div>
 
+          <div className="p-4 rounded-2xl bg-[#FFFCF9] border border-[#FFE9DC] space-y-3">
+            <div className="flex items-start gap-2">
+              <Store className="w-4 h-4 text-[#FF6A00] shrink-0 mt-0.5" />
+              <div>
+                <label className="text-xs font-bold text-[#211B18] block">
+                  Does this Dairy have its own shop? <span className="text-rose-600">*</span>
+                </label>
+                <span className="text-[11px] text-[#817A75]">
+                  This controls only additional shop products (curd, paneer, ghee, butter). Cow and Buffalo milk sales always remain available.
+                </span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3" role="radiogroup" aria-label="Does this Dairy have its own shop?">
+              <label
+                className={`flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer transition-colors ${
+                  watch('hasOwnShop') === 'YES'
+                    ? 'bg-[#FFF5EE] border-[#FF6A00] ring-1 ring-[#FF6A00]/40'
+                    : 'bg-white border-[#F1E7E0] hover:border-[#FDBA74]'
+                }`}
+              >
+                <input
+                  type="radio"
+                  value="YES"
+                  className="mt-0.5 accent-[#FF6A00]"
+                  checked={watch('hasOwnShop') === 'YES'}
+                  onChange={() => setValue('hasOwnShop', 'YES', { shouldValidate: true, shouldDirty: true })}
+                />
+                <span className="text-left">
+                  <strong className="block text-xs text-[#211B18]">YES – Dairy-Owned Shop</strong>
+                  <span className="block text-[11px] text-[#817A75] leading-snug mt-0.5">
+                    This Dairy can manage and sell its own additional dairy products through DFarm.
+                  </span>
+                </span>
+              </label>
+
+              <label
+                className={`flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer transition-colors ${
+                  watch('hasOwnShop') === 'NO'
+                    ? 'bg-[#FFF5EE] border-[#FF6A00] ring-1 ring-[#FF6A00]/40'
+                    : 'bg-white border-[#F1E7E0] hover:border-[#FDBA74]'
+                }`}
+              >
+                <input
+                  type="radio"
+                  value="NO"
+                  className="mt-0.5 accent-[#FF6A00]"
+                  checked={watch('hasOwnShop') === 'NO'}
+                  onChange={() => setValue('hasOwnShop', 'NO', { shouldValidate: true, shouldDirty: true })}
+                />
+                <span className="text-left">
+                  <strong className="block text-xs text-[#211B18]">NO – DFarm Store Only</strong>
+                  <span className="block text-[11px] text-[#817A75] leading-snug mt-0.5">
+                    This Dairy will continue selling its own milk. Additional shop products will be available through DFarm Store.
+                  </span>
+                </span>
+              </label>
+            </div>
+
+            {errors.hasOwnShop?.message && (
+              <p className="text-[11px] font-semibold text-rose-600" role="alert">
+                {errors.hasOwnShop.message}
+              </p>
+            )}
+          </div>
+
           <div className="pt-4 flex justify-end">
             <ClayButton
               type="button"
@@ -616,6 +692,12 @@ export const CreateDairyModal: React.FC<CreateDairyModalProps> = ({
                     'Isolated tenant database or default Main Center synchronization did not finish. Open Dairy Detail and click Retry Provisioning before customer registration.'}
                 </div>
               )}
+            <div className="flex justify-between border-b border-[#F1E7E0] pb-1.5">
+              <span className="text-[#817A75]">Dairy-Owned Shop:</span>
+              <strong className="text-[#211B18]">
+                {createdResult.dairy.hasOwnShop ? 'YES – Dairy-Owned Shop' : 'NO – DFarm Store Only'}
+              </strong>
+            </div>
             <div className="flex justify-between border-b border-[#F1E7E0] pb-1.5">
               <span className="text-[#817A75]">Initial Tenant Status:</span>
               <strong className="text-amber-700">Draft / Onboarding</strong>

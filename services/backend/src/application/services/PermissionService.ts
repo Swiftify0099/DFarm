@@ -112,6 +112,7 @@ const LEGACY_ROLE_COMPAT_TOKENS: Record<string, readonly string[]> = {
     'notifications:view_own',
   ],
   GUEST_FARMER: ['dairies:discover_nearby', 'customers:self_register'],
+  MILK_BUYER: [],
 };
 
 const VALID_CATALOG_KEYS = new Set<string>(
@@ -313,9 +314,13 @@ export class PermissionService {
     }
 
     const targetRole = normalizeRoleKey(target.effective_role);
-    if (targetRole === 'FARMER_CUSTOMER' || targetRole === 'GUEST_FARMER') {
+    if (
+      targetRole === 'FARMER_CUSTOMER' ||
+      targetRole === 'GUEST_FARMER' ||
+      targetRole === 'MILK_BUYER'
+    ) {
       throw new ForbiddenError(
-        'Cannot grant staff permissions to farmer customer accounts.',
+        'Cannot grant staff permissions to farmer or milk buyer customer accounts.',
         'INVALID_TARGET_ACCOUNT'
       );
     }

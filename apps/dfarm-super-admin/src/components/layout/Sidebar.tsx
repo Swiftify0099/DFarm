@@ -22,6 +22,7 @@ import {
   ShieldCheck,
   Settings,
   Database,
+  ShoppingBag,
 } from 'lucide-react'
 import { useAuth } from '@/context/AuthContext'
 
@@ -50,6 +51,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
       icon: <Building2 className="w-4 h-4" />,
       badge: pendingDairiesCount > 0 ? `${pendingDairiesCount} new` : undefined,
       badgeColor: 'bg-amber-100 text-amber-800 border-amber-200',
+    },
+    {
+      to: '/central-store/products',
+      label: 'DFarm Central Store',
+      icon: <ShoppingBag className="w-4 h-4" />,
+    },
+    {
+      to: '/central-store/orders',
+      label: 'Central Store Orders',
+      icon: <FileCheck2 className="w-4 h-4" />,
     },
     {
       to: '/databases',

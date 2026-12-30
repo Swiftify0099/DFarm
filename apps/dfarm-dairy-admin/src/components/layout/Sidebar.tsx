@@ -27,6 +27,7 @@ import {
   LifeBuoy,
   Sparkles,
   Home,
+  ShoppingBag,
 } from 'lucide-react'
 import { DfarmLogo } from '@/assets/illustrations'
 import { useQuery } from '@tanstack/react-query'
@@ -87,6 +88,7 @@ const STAFF_NAV_SECTIONS: NavSection[] = [
       { labelKey: 'nav.sessions', fallbackLabel: 'Collection Sessions', path: '/collection/sessions', icon: <Clock size={18} />, requiredAnyPermissions: ['sessions:manage', 'collections:read', 'collections:intake'] },
       { labelKey: 'nav.milkSales', fallbackLabel: 'Milk Sales & Bulk Dispatch', path: '/milk-sales', icon: <Truck size={18} />, requiredAnyPermissions: ['sales:read', 'sales:retail', 'sales:milk_debit', 'dispatch:read', 'dispatch:manage'] },
       { labelKey: 'nav.customers', fallbackLabel: 'Farmer Directory', path: '/customers/directory', icon: <Users size={18} />, requiredAnyPermissions: ['customers:read'] },
+      { labelKey: 'nav.buyers', fallbackLabel: 'Buyer Management', path: '/customers/buyers', icon: <ShoppingBag size={18} />, requiredAnyPermissions: ['customers:buyer_read', 'customers:buyer_manage'] },
       { labelKey: 'nav.approvals', fallbackLabel: 'Pending Approvals', path: '/customers/approvals', icon: <UserCheck size={18} />, badgeQuery: true, requiredAnyPermissions: ['customers:approve', 'customers:reconcile'] },
       { labelKey: 'nav.biometrics', fallbackLabel: 'Face Biometrics', path: '/biometrics/face-enrollment', icon: <ScanFace size={18} />, requiredAnyPermissions: ['biometrics:manage', 'customers:identify_face'] },
       { labelKey: 'nav.rfid', fallbackLabel: 'RFID Card Registry', path: '/rfid/cards', icon: <CreditCard size={18} />, requiredAnyPermissions: ['rfid:manage', 'rfid:manage_dairy_debit_cards'] },
@@ -104,6 +106,8 @@ const STAFF_NAV_SECTIONS: NavSection[] = [
       { labelKey: 'nav.payments', fallbackLabel: 'Payment Register', path: '/payments', icon: <Receipt size={18} />, requiredAnyPermissions: ['billing:read', 'payouts:maker', 'payouts:approve'] },
       { labelKey: 'nav.cashBook', fallbackLabel: 'Cash & Bank Book', path: '/cash-bank-book', icon: <Wallet size={18} />, requiredAnyPermissions: ['accounts:cashbook_read', 'reports:dairy_read', 'billing:read'] },
       { labelKey: 'nav.feed', fallbackLabel: 'Feed & Stock Inventory', path: '/feed/inventory', icon: <Package size={18} />, requiredAnyPermissions: ['feed:manage', 'feed:sale', 'feed:read'] },
+      { labelKey: 'nav.dairyStore', fallbackLabel: 'Dairy Store Products', path: '/dairy-store/products', icon: <ShoppingBag size={18} />, requiredAnyPermissions: ['dairy_store:read', 'dairy_store:manage'] },
+      { labelKey: 'nav.dairyOrders', fallbackLabel: 'Buyer Orders & Delivery', path: '/dairy-store/orders', icon: <Truck size={18} />, requiredAnyPermissions: ['dairy_orders:read', 'dairy_orders:manage'] },
     ],
   },
   {
@@ -140,6 +144,17 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
     refetchInterval: 45000,
   })
 
+  const canReadDairyStore =
+    !isFarmer &&
+    (hasPermission('dairy_store:read' as any) || hasPermission('dairy_store:manage' as any))
+
+  const { data: dairyStoreAccess } = useQuery({
+    queryKey: ['dairyStoreAccess', user?.dairyId],
+    queryFn: () => api.dairyStore.getAccess(),
+    enabled: isAuthenticated && canReadDairyStore && Boolean(user?.dairyId),
+    staleTime: 60000,
+  })
+
   const pendingCount = useMemo(
     () => pendingRequests.filter((r) => r.status === 'PENDING').length,
     [pendingRequests]
@@ -162,11 +177,14 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
     return STAFF_NAV_SECTIONS.map((sec) => ({
       ...sec,
       items: sec.items.filter((item) => {
+        if (item.path === '/dairy-store/products') {
+          return Boolean(canReadDairyStore && dairyStoreAccess?.hasOwnShop === true)
+        }
         if (!item.requiredAnyPermissions || item.requiredAnyPermissions.length === 0) return true
         return item.requiredAnyPermissions.some((p) => hasPermission(p as any))
       }),
     })).filter((sec) => sec.items.length > 0)
-  }, [hasPermission, isFarmer, isPendingFarmer, user?.membershipStatus, user?.status])
+  }, [canReadDairyStore, dairyStoreAccess?.hasOwnShop, hasPermission, isFarmer, isPendingFarmer, user?.membershipStatus, user?.status])
 
   return (
     <>

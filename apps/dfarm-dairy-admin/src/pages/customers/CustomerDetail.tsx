@@ -115,11 +115,31 @@ export const CustomerDetail: React.FC = () => {
   const collectionCols: Column<MilkCollectionTransaction>[] = [
     { key: 'transactionId', header: 'Txn ID', render: (r) => <span className="font-mono font-bold text-xs">{r.transactionId}</span> },
     { key: 'date', header: 'Date & Shift', render: (r) => <span>{r.date} ({r.shift})</span> },
-    { key: 'weightLiters', header: 'Weight', render: (r) => <span className="font-bold">{r.weightLiters.toFixed(1)} L</span> },
-    { key: 'fatPercentage', header: 'Fat %', render: (r) => <span>{r.fatPercentage.toFixed(1)}%</span> },
-    { key: 'snfPercentage', header: 'SNF %', render: (r) => <span>{r.snfPercentage.toFixed(1)}%</span> },
-    { key: 'appliedRatePerLiter', header: 'Rate (₹/L)', render: (r) => <span>₹{r.appliedRatePerLiter.toFixed(2)}</span> },
-    { key: 'totalAmount', header: 'Total Value', render: (r) => <span className="font-bold text-[#FF6A00]">₹{r.totalAmount.toFixed(2)}</span> },
+    {
+      key: 'weightLiters',
+      header: 'Weight',
+      render: (r) => <span className="font-bold">{r.weightLiters != null && Number.isFinite(Number(r.weightLiters)) ? `${Number(r.weightLiters).toFixed(1)} L` : '—'}</span>,
+    },
+    {
+      key: 'fatPercentage',
+      header: 'Fat %',
+      render: (r) => <span>{r.fatPercentage != null && Number.isFinite(Number(r.fatPercentage)) ? `${Number(r.fatPercentage).toFixed(1)}%` : '—'}</span>,
+    },
+    {
+      key: 'snfPercentage',
+      header: 'SNF %',
+      render: (r) => <span>{r.snfPercentage != null && Number.isFinite(Number(r.snfPercentage)) ? `${Number(r.snfPercentage).toFixed(1)}%` : '—'}</span>,
+    },
+    {
+      key: 'appliedRatePerLiter',
+      header: 'Rate (₹/L)',
+      render: (r) => <span>{r.appliedRatePerLiter != null && Number.isFinite(Number(r.appliedRatePerLiter)) ? `₹${Number(r.appliedRatePerLiter).toFixed(2)}` : '—'}</span>,
+    },
+    {
+      key: 'totalAmount',
+      header: 'Total Value',
+      render: (r) => <span className="font-bold text-[#FF6A00]">{r.totalAmount != null && Number.isFinite(Number(r.totalAmount)) ? `₹${Number(r.totalAmount).toFixed(2)}` : '—'}</span>,
+    },
     {
       key: 'status',
       header: 'Status',

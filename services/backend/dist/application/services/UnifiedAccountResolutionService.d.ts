@@ -1,8 +1,8 @@
 import { type DeviceInstallationInput, type DeviceRegistrationResult, type MaskedMobileDeviceDTO } from './PersonalDeviceService.js';
-export type UnifiedRoutingDecision = 'DIRECT_FARMER_DASHBOARD' | 'CUSTOMER_SELECT_DAIRY' | 'CUSTOMER_PENDING_APPROVAL' | 'CUSTOMER_MEMBERSHIP_BLOCKED' | 'CUSTOMER_DAIRY_DISCOVERY' | 'DIRECT_STAFF_DASHBOARD' | 'STAFF_DAIRY_SELECT' | 'CONTEXT_CHOOSER';
+export type UnifiedRoutingDecision = 'DIRECT_FARMER_DASHBOARD' | 'DIRECT_BUYER_DASHBOARD' | 'CUSTOMER_SELECT_DAIRY' | 'CUSTOMER_PENDING_APPROVAL' | 'CUSTOMER_MEMBERSHIP_BLOCKED' | 'CUSTOMER_DAIRY_DISCOVERY' | 'DIRECT_STAFF_DASHBOARD' | 'STAFF_DAIRY_SELECT' | 'CONTEXT_CHOOSER';
 export interface UnifiedAccountContextDTO {
     contextId: string;
-    contextType: 'FARMER' | 'STAFF';
+    contextType: 'FARMER' | 'STAFF' | 'BUYER';
     actorType: 'CUSTOMER' | 'STAFF';
     role: string;
     displayName: string;
@@ -15,6 +15,7 @@ export interface UnifiedAccountContextDTO {
     centerCode?: string | null;
     centerIds?: string[];
     tenantCustomerId?: string;
+    buyerMembershipId?: string;
     globalCustomerId?: string;
     farmerCode?: string | null;
     staffUserId?: string;
@@ -33,6 +34,8 @@ export interface UnifiedContextResolutionResult {
     autoSelectedContext: UnifiedAccountContextDTO | null;
     pendingFarmerContexts: UnifiedAccountContextDTO[];
     blockedFarmerContexts: UnifiedAccountContextDTO[];
+    pendingBuyerContexts: UnifiedAccountContextDTO[];
+    blockedBuyerContexts: UnifiedAccountContextDTO[];
     allMemberships: any[];
     blockedReasons: {
         hasPlatformAdminAccount: boolean;
@@ -50,6 +53,7 @@ export interface UnifiedIssuedSessionDTO {
     isRegistered: boolean;
     personId: string;
     globalCustomerId: string | null;
+    buyerMembershipId?: string | null;
     mobileDeviceId: string;
     mobileDeviceSlot: 'PRIMARY' | 'SECONDARY';
     permissions?: string[];
@@ -57,6 +61,7 @@ export interface UnifiedIssuedSessionDTO {
     memberships: any[];
     user: Record<string, any>;
     customer?: Record<string, any>;
+    buyer?: Record<string, any>;
     staff?: Record<string, any>;
     device?: MaskedMobileDeviceDTO;
     activeDevices?: MaskedMobileDeviceDTO[];

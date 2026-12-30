@@ -303,6 +303,7 @@ export class RefreshTokenUseCase {
     let resolvedRole = claims.role;
     let resolvedOrgId = claims.organizationId;
     let resolvedCenterId = claims.centerId;
+    let resolvedBuyerMembershipId = claims.buyerMembershipId;
 
     if (claims.actorType === 'STAFF') {
       const staff = await accountAuthorityService.verifyStaff({
@@ -380,6 +381,20 @@ export class RefreshTokenUseCase {
           }
         }
       }
+    } else if (String(claims.role || '').trim().toUpperCase() === 'MILK_BUYER') {
+      const buyer = await accountAuthorityService.verifyBuyer({
+        buyerMembershipId: claims.buyerMembershipId || claims.userId,
+        claimedOrganizationId: claims.organizationId,
+        claimedGlobalCustomerId: claims.globalCustomerId,
+        strictActiveOnly: true,
+      });
+      if (!buyer) {
+        throw new UnauthorizedError('Milk Buyer membership could not be verified', 'USER_NOT_FOUND');
+      }
+      resolvedOrgId = buyer.organizationId;
+      resolvedCenterId = undefined;
+      resolvedRole = 'MILK_BUYER';
+      resolvedBuyerMembershipId = buyer.buyerMembershipId;
     } else {
       const customer = await accountAuthorityService.verifyCustomer({
         userId: claims.userId,
@@ -431,6 +446,7 @@ export class RefreshTokenUseCase {
       organizationId: resolvedOrgId,
       centerId: resolvedCenterId,
       globalCustomerId: claims.globalCustomerId,
+      ...(resolvedBuyerMembershipId ? { buyerMembershipId: resolvedBuyerMembershipId } : {}),
       role: resolvedRole,
       actorType: claims.actorType,
       deviceId: claims.deviceId,
@@ -443,6 +459,7 @@ export class RefreshTokenUseCase {
       organizationId: resolvedOrgId,
       centerId: resolvedCenterId,
       globalCustomerId: claims.globalCustomerId,
+      ...(resolvedBuyerMembershipId ? { buyerMembershipId: resolvedBuyerMembershipId } : {}),
       role: resolvedRole,
       actorType: claims.actorType,
       deviceId: claims.deviceId,

@@ -1,6 +1,6 @@
 import { UnauthorizedError, ForbiddenError } from '../../domain/errors/index.js';
-import { checkEffectivePermission, LEGACY_DEFAULT_ROLE_MAP_PROXY, } from './authorizeHelpers.js';
-export { LEGACY_DEFAULT_ROLE_MAP_PROXY as ROLE_PERMISSIONS };
+import { checkEffectivePermission, isMilkBuyerActor, LEGACY_DEFAULT_ROLE_MAP_PROXY, } from './authorizeHelpers.js';
+export { LEGACY_DEFAULT_ROLE_MAP_PROXY as ROLE_PERMISSIONS, isMilkBuyerActor };
 /**
  * Checks whether a given role (or resolved effective permissions array) satisfies requiredPermission.
  */

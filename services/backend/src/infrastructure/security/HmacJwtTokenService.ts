@@ -8,6 +8,7 @@ export interface TokenClaims {
   organizationId?: string;
   centerId?: string;
   globalCustomerId?: string;
+  buyerMembershipId?: string;
   personId?: string;
   mobileDeviceId?: string;
   mobileDeviceSlot?: 'PRIMARY' | 'SECONDARY';
@@ -158,6 +159,7 @@ export class HmacJwtTokenService implements ITokenService {
       organizationId: payload.organizationId,
       centerId: payload.centerId,
       globalCustomerId: payload.globalCustomerId,
+      buyerMembershipId: payload.buyerMembershipId,
       personId: payload.personId,
       mobileDeviceId: payload.mobileDeviceId,
       mobileDeviceSlot: payload.mobileDeviceSlot,

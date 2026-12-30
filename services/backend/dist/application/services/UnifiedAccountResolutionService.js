@@ -304,11 +304,75 @@ export class UnifiedAccountResolutionService {
                 blockedFarmerContexts.push(ctx);
             }
         }
-        const selectableContexts = [...approvedFarmerContexts, ...activeStaffContexts];
+        // 2b. Discover ALL Milk Buyer memberships linked to the canonical global_customer_identities
+        const buyerMembershipRowsRes = await db.query(`SELECT
+         bm.id, bm.global_customer_id, bm.organization_id, bm.display_name,
+         bm.membership_status, bm.revoked_at,
+         o.name AS org_name, o.code AS org_code, o.status AS org_status,
+         o.address_line1 AS org_address
+       FROM customer_buyer_memberships bm
+       JOIN global_customer_identities g ON g.id = bm.global_customer_id
+       LEFT JOIN organizations o ON o.id = bm.organization_id
+       WHERE g.normalized_mobile_number = $1 OR g.normalized_mobile_number = $2
+       ORDER BY
+         CASE WHEN bm.membership_status = 'ACTIVE' THEN 1
+              WHEN bm.membership_status = 'PENDING_APPROVAL' THEN 2
+              ELSE 3 END,
+         bm.created_at ASC;`, [e164, clean10]);
+        const activeBuyerContexts = [];
+        const pendingBuyerContexts = [];
+        const blockedBuyerContexts = [];
+        for (const bm of buyerMembershipRowsRes.rows) {
+            const orgStatus = String(bm.org_status || '').trim().toUpperCase();
+            const orgActive = orgStatus === 'ACTIVE';
+            if (!orgActive) {
+                suspendedOrgCount += 1;
+                continue;
+            }
+            const memStatus = bm.revoked_at != null
+                ? 'REVOKED'
+                : String(bm.membership_status || 'PENDING_APPROVAL').trim().toUpperCase();
+            const isSelectable = memStatus === 'ACTIVE';
+            const memGlobalCustId = String(bm.global_customer_id || globalCustomerId || '');
+            const buyerCtx = {
+                contextId: `buyer:${bm.organization_id}:${bm.id}`,
+                contextType: 'BUYER',
+                actorType: 'CUSTOMER',
+                role: 'MILK_BUYER',
+                displayName: String(bm.display_name || 'Milk Buyer'),
+                organizationId: String(bm.organization_id),
+                dairyName: bm.org_name ? String(bm.org_name) : null,
+                dairyCode: bm.org_code ? String(bm.org_code) : null,
+                dairyAddress: bm.org_address ? String(bm.org_address) : null,
+                centerId: null,
+                centerName: null,
+                buyerMembershipId: String(bm.id),
+                globalCustomerId: memGlobalCustId,
+                membershipStatus: memStatus,
+                isSelectable,
+                permissions: isSelectable ? getDefaultPermissionsForRole('MILK_BUYER') : [],
+            };
+            if (memStatus === 'ACTIVE') {
+                activeBuyerContexts.push(buyerCtx);
+            }
+            else if (memStatus === 'PENDING_APPROVAL') {
+                pendingBuyerContexts.push(buyerCtx);
+            }
+            else {
+                blockedBuyerContexts.push(buyerCtx);
+            }
+        }
+        const selectableContexts = [
+            ...approvedFarmerContexts,
+            ...activeStaffContexts,
+            ...activeBuyerContexts,
+        ];
         // 3. Enforce hard post-OTP safety rejections before issuing person identity / contexts
         if (selectableContexts.length === 0 &&
             pendingFarmerContexts.length === 0 &&
-            blockedFarmerContexts.length === 0) {
+            blockedFarmerContexts.length === 0 &&
+            pendingBuyerContexts.length === 0 &&
+            blockedBuyerContexts.length === 0) {
             if (hasPlatformAdminAccount) {
                 throw new ForbiddenError('Super Admin and Platform Operator accounts are restricted to the dedicated Admin Portal.', 'PORTAL_ROLE_FORBIDDEN');
             }
@@ -323,6 +387,8 @@ export class UnifiedAccountResolutionService {
         if (selectableContexts.length === 0 &&
             pendingFarmerContexts.length === 0 &&
             blockedFarmerContexts.length === 0 &&
+            pendingBuyerContexts.length === 0 &&
+            blockedBuyerContexts.length === 0 &&
             !globalCustomerId) {
             const createdIdentity = await membershipRepo.createGlobalIdentity(e164);
             globalCustomerId = createdIdentity.id;
@@ -337,27 +403,36 @@ export class UnifiedAccountResolutionService {
         let routingDecision;
         let autoSelectedContext = null;
         let contexts = [];
-        if (approvedFarmerContexts.length > 0 && activeStaffContexts.length > 0) {
-            routingDecision = 'CONTEXT_CHOOSER';
-            contexts = selectableContexts;
-        }
-        else if (approvedFarmerContexts.length === 1 && activeStaffContexts.length === 0) {
-            routingDecision = 'DIRECT_FARMER_DASHBOARD';
-            autoSelectedContext = approvedFarmerContexts[0];
+        if (selectableContexts.length === 1) {
+            autoSelectedContext = selectableContexts[0];
             contexts = [autoSelectedContext];
+            if (autoSelectedContext.contextType === 'FARMER') {
+                routingDecision = 'DIRECT_FARMER_DASHBOARD';
+            }
+            else if (autoSelectedContext.contextType === 'STAFF') {
+                routingDecision = 'DIRECT_STAFF_DASHBOARD';
+            }
+            else {
+                routingDecision = 'DIRECT_BUYER_DASHBOARD';
+            }
         }
-        else if (approvedFarmerContexts.length > 1 && activeStaffContexts.length === 0) {
-            routingDecision = 'CUSTOMER_SELECT_DAIRY';
-            contexts = approvedFarmerContexts;
-        }
-        else if (activeStaffContexts.length === 1 && approvedFarmerContexts.length === 0) {
-            routingDecision = 'DIRECT_STAFF_DASHBOARD';
-            autoSelectedContext = activeStaffContexts[0];
-            contexts = [autoSelectedContext];
-        }
-        else if (activeStaffContexts.length > 1 && approvedFarmerContexts.length === 0) {
-            routingDecision = 'STAFF_DAIRY_SELECT';
-            contexts = activeStaffContexts;
+        else if (selectableContexts.length > 1) {
+            if (approvedFarmerContexts.length > 1 &&
+                activeStaffContexts.length === 0 &&
+                activeBuyerContexts.length === 0) {
+                routingDecision = 'CUSTOMER_SELECT_DAIRY';
+                contexts = approvedFarmerContexts;
+            }
+            else if (activeStaffContexts.length > 1 &&
+                approvedFarmerContexts.length === 0 &&
+                activeBuyerContexts.length === 0) {
+                routingDecision = 'STAFF_DAIRY_SELECT';
+                contexts = activeStaffContexts;
+            }
+            else {
+                routingDecision = 'CONTEXT_CHOOSER';
+                contexts = selectableContexts;
+            }
         }
         else if (pendingFarmerContexts.length > 0) {
             routingDecision = 'CUSTOMER_PENDING_APPROVAL';
@@ -368,6 +443,16 @@ export class UnifiedAccountResolutionService {
             routingDecision = 'CUSTOMER_MEMBERSHIP_BLOCKED';
             autoSelectedContext = blockedFarmerContexts[0];
             contexts = blockedFarmerContexts;
+        }
+        else if (pendingBuyerContexts.length > 0) {
+            routingDecision = 'CUSTOMER_PENDING_APPROVAL';
+            autoSelectedContext = pendingBuyerContexts[0];
+            contexts = pendingBuyerContexts;
+        }
+        else if (blockedBuyerContexts.length > 0) {
+            routingDecision = 'CUSTOMER_MEMBERSHIP_BLOCKED';
+            autoSelectedContext = blockedBuyerContexts[0];
+            contexts = blockedBuyerContexts;
         }
         else {
             routingDecision = 'CUSTOMER_DAIRY_DISCOVERY';
@@ -399,6 +484,8 @@ export class UnifiedAccountResolutionService {
             autoSelectedContext,
             pendingFarmerContexts,
             blockedFarmerContexts,
+            pendingBuyerContexts,
+            blockedBuyerContexts,
             allMemberships: serializedMemberships,
             blockedReasons: {
                 hasPlatformAdminAccount,
@@ -455,6 +542,10 @@ export class UnifiedAccountResolutionService {
             const blockedMatch = resolution.blockedFarmerContexts.find((c) => c.contextId === cleanContextId);
             if (blockedMatch) {
                 throw new ForbiddenError(`Your dairy membership status is ${blockedMatch.membershipStatus}. Contact your dairy administrator.`, 'CUSTOMER_MEMBERSHIP_BLOCKED');
+            }
+            const blockedBuyerMatch = resolution.blockedBuyerContexts.find((c) => c.contextId === cleanContextId);
+            if (blockedBuyerMatch) {
+                throw new ForbiddenError(`Your Milk Buyer membership status is ${blockedBuyerMatch.membershipStatus}. Contact your dairy administrator.`, 'BUYER_MEMBERSHIP_BLOCKED');
             }
             throw new ForbiddenError('Selected organization or role context is not authorized for this verified mobile number.', 'UNAUTHORIZED_CONTEXT');
         }
@@ -643,6 +734,107 @@ export class UnifiedAccountResolutionService {
                     centerId: context.centerId,
                     centerName: context.centerName,
                     registrationStatus: memStatus,
+                },
+                device: deviceRegistration.device,
+                activeDevices: deviceRegistration.activeDevices,
+                unreadAlertsCount: deviceRegistration.unreadAlertsCount,
+            };
+        }
+        // Case 2b: Active Milk Buyer context (strictly isolated from Farmer & Staff)
+        if (context.contextType === 'BUYER') {
+            const buyerMembershipId = context.buyerMembershipId;
+            const dairyId = context.organizationId;
+            const buyerGlobalCustomerId = context.globalCustomerId || resolution.globalCustomerId || undefined;
+            const buyerPermissions = getDefaultPermissionsForRole('MILK_BUYER');
+            const accessToken = tokenServiceInstance.signToken({
+                userId: buyerMembershipId,
+                buyerMembershipId,
+                organizationId: dairyId,
+                globalCustomerId: buyerGlobalCustomerId,
+                personId: resolution.personId,
+                phoneNumber: resolution.phoneE164,
+                fullName: context.displayName,
+                role: 'MILK_BUYER',
+                actorType: 'CUSTOMER',
+                tokenType: 'access',
+                mobileDeviceId,
+                mobileDeviceSlot,
+                mobileSessionVersion,
+            }, 86400);
+            const refreshToken = tokenServiceInstance.signToken({
+                userId: buyerMembershipId,
+                buyerMembershipId,
+                organizationId: dairyId,
+                globalCustomerId: buyerGlobalCustomerId,
+                personId: resolution.personId,
+                phoneNumber: resolution.phoneE164,
+                fullName: context.displayName,
+                role: 'MILK_BUYER',
+                actorType: 'CUSTOMER',
+                tokenType: 'refresh',
+                mobileDeviceId,
+                mobileDeviceSlot,
+                mobileSessionVersion,
+            }, 30 * 86400);
+            const accessClaims = tokenServiceInstance.verifyToken(accessToken);
+            const refreshClaims = tokenServiceInstance.verifyToken(refreshToken);
+            await personalDeviceService.recordIssuedMobileSessionTokens({
+                personId: resolution.personId,
+                mobileDeviceId,
+                actorType: 'CUSTOMER',
+                organizationId: dairyId,
+                role: 'MILK_BUYER',
+                tokens: [
+                    { jti: accessClaims.jti, tokenType: 'access', exp: accessClaims.exp },
+                    { jti: refreshClaims.jti, tokenType: 'refresh', exp: refreshClaims.exp },
+                ],
+            });
+            const memStatus = String(context.membershipStatus || 'ACTIVE').toUpperCase();
+            return {
+                accessToken,
+                refreshToken,
+                token: accessToken,
+                expiresIn: 86400,
+                actorType: 'CUSTOMER',
+                role: 'MILK_BUYER',
+                isRegistered: true,
+                personId: resolution.personId,
+                globalCustomerId: buyerGlobalCustomerId || null,
+                buyerMembershipId,
+                mobileDeviceId,
+                mobileDeviceSlot,
+                permissions: buyerPermissions,
+                selectedContext: {
+                    ...context,
+                    permissions: buyerPermissions,
+                },
+                memberships: resolution.allMemberships,
+                user: {
+                    id: buyerMembershipId,
+                    buyerMembershipId,
+                    globalCustomerId: buyerGlobalCustomerId || null,
+                    mobileNumber: resolution.phoneE164,
+                    status: memStatus,
+                    actorType: 'CUSTOMER',
+                    role: 'MILK_BUYER',
+                    permissions: buyerPermissions,
+                    fullName: context.displayName,
+                    selectedDairyId: dairyId,
+                    selectedDairyName: context.dairyName,
+                    dairyCode: context.dairyCode,
+                    personId: resolution.personId,
+                    mobileDeviceId,
+                    mobileDeviceSlot,
+                },
+                buyer: {
+                    id: buyerMembershipId,
+                    buyerMembershipId,
+                    displayName: context.displayName,
+                    mobileNumber: resolution.phoneE164,
+                    dairyId,
+                    dairyName: context.dairyName,
+                    dairyCode: context.dairyCode,
+                    membershipStatus: memStatus,
                 },
                 device: deviceRegistration.device,
                 activeDevices: deviceRegistration.activeDevices,

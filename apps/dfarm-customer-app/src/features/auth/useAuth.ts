@@ -92,7 +92,11 @@ export function useAuth() {
       const res = await apiClient.get<MembershipsResponse>('/customers/memberships');
       return res.data.memberships || res.data.data || [];
     },
-    enabled: Boolean(sessionQuery.data?.token && sessionQuery.data?.actorType === 'CUSTOMER'),
+    enabled: Boolean(
+      sessionQuery.data?.token &&
+      sessionQuery.data?.actorType === 'CUSTOMER' &&
+      isFarmerRole(sessionQuery.data?.role)
+    ),
   });
 
   const requestOtpMutation = useMutation({

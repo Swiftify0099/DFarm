@@ -102,6 +102,7 @@ const LEGACY_ROLE_COMPAT_TOKENS = {
         'notifications:view_own',
     ],
     GUEST_FARMER: ['dairies:discover_nearby', 'customers:self_register'],
+    MILK_BUYER: [],
 };
 const VALID_CATALOG_KEYS = new Set(DAIRY_STAFF_PERMISSION_CATALOG.map((item) => item.key));
 export function getCombinedRoleDefaults(role) {
@@ -243,8 +244,10 @@ export class PermissionService {
             throw new ForbiddenError('Cross-dairy permission management is strictly prohibited.', 'CROSS_DAIRY_FORBIDDEN');
         }
         const targetRole = normalizeRoleKey(target.effective_role);
-        if (targetRole === 'FARMER_CUSTOMER' || targetRole === 'GUEST_FARMER') {
-            throw new ForbiddenError('Cannot grant staff permissions to farmer customer accounts.', 'INVALID_TARGET_ACCOUNT');
+        if (targetRole === 'FARMER_CUSTOMER' ||
+            targetRole === 'GUEST_FARMER' ||
+            targetRole === 'MILK_BUYER') {
+            throw new ForbiddenError('Cannot grant staff permissions to farmer or milk buyer customer accounts.', 'INVALID_TARGET_ACCOUNT');
         }
         if ((targetRole === 'PRIMARY_DAIRY_ADMIN' || targetRole === 'DAIRY_OWNER') &&
             params.grantType === 'REVOKE' &&

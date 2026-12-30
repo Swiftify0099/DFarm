@@ -85,6 +85,7 @@ describe('Phase 11 Dairy Creation Capture Config Parity', () => {
     fireEvent.change(screen.getByLabelText(/Premises \/ Street Address/i), { target: { value: 'Survey No 42 Chilling Road' } })
     fireEvent.change(screen.getByLabelText(/District/i), { target: { value: 'Sangli' } })
     fireEvent.change(screen.getByLabelText(/Pincode/i), { target: { value: '415311' } })
+    fireEvent.click(screen.getByRole('radio', { name: /YES – Dairy-Owned Shop/i }))
 
     fireEvent.click(screen.getByRole('button', { name: /Next: Assign Primary Admin/i }))
 
@@ -100,6 +101,7 @@ describe('Phase 11 Dairy Creation Capture Config Parity', () => {
       expect(createDairySpy).toHaveBeenCalledTimes(1)
     })
 
+    expect(createDairySpy.mock.calls[0][0].hasOwnShop).toBe(true)
     expect(createDairySpy.mock.calls[0][0].measurementConfig).toEqual(
       expect.objectContaining({
         fatEnabled: true,

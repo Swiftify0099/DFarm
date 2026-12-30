@@ -36,6 +36,8 @@ export const ContextSwitchModal: React.FC<ContextSwitchModalProps> = ({ visible,
       onClose();
       if (issued.actorType === 'STAFF') {
         router.replace('/(staff)' as any);
+      } else if (String(issued.role || '').toUpperCase() === 'MILK_BUYER') {
+        router.replace('/(buyer)' as any);
       } else {
         router.replace('/(main)');
       }
@@ -73,8 +75,20 @@ export const ContextSwitchModal: React.FC<ContextSwitchModalProps> = ({ visible,
             >
               <View style={styles.topRow}>
                 <ClayBadge
-                  label={ctx.contextType === 'STAFF' ? t('staffContextBadge') : t('farmerContextBadge')}
-                  variant={ctx.contextType === 'STAFF' ? 'orange' : 'success'}
+                  label={
+                    ctx.contextType === 'STAFF'
+                      ? t('staffContextBadge')
+                      : ctx.contextType === 'BUYER'
+                        ? t('buyerContextBadge')
+                        : t('farmerContextBadge')
+                  }
+                  variant={
+                    ctx.contextType === 'STAFF'
+                      ? 'orange'
+                      : ctx.contextType === 'BUYER'
+                        ? 'cow'
+                        : 'success'
+                  }
                 />
                 {isCurrent && <ClayBadge label={t('commonActiveBadge')} variant="neutral" />}
               </View>

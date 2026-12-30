@@ -185,6 +185,7 @@ export var UserRole;
     UserRole["REGISTRATION_OFFICER"] = "REGISTRATION_OFFICER";
     UserRole["FARMER_CUSTOMER"] = "FARMER_CUSTOMER";
     UserRole["GUEST_FARMER"] = "GUEST_FARMER";
+    UserRole["MILK_BUYER"] = "MILK_BUYER";
 })(UserRole || (UserRole = {}));
 export var StockMovementType;
 (function (StockMovementType) {

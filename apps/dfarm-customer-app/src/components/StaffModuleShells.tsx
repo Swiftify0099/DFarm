@@ -75,7 +75,7 @@ import { RetailDispatchModuleView } from './modules/RetailDispatchModuleView';
 import { StockInventoryModuleView } from './modules/StockInventoryModuleView';
 
 const MODULE_DESCRIPTIONS: Record<
-  Exclude<StaffModuleId, 'reports' | 'support'>,
+  Exclude<StaffModuleId, 'reports' | 'support' | 'dairy-store'>,
   { en: string; mr: string; kn: string }
 > = {
   'milk-collection': {
@@ -136,7 +136,7 @@ const MODULE_DESCRIPTIONS: Record<
 };
 
 function hasInteractiveModuleWriteAccess(
-  moduleId: Exclude<StaffModuleId, 'reports' | 'support'>,
+  moduleId: Exclude<StaffModuleId, 'reports' | 'support' | 'dairy-store'>,
   perms?: readonly string[],
   isOrgWide = false
 ): boolean {
@@ -248,7 +248,7 @@ export const ModuleReadOnlyFooter: React.FC<{ note: string }> = ({ note }) => {
 };
 
 export interface StaffModuleShellViewProps {
-  moduleId: Exclude<StaffModuleId, 'reports' | 'support'>;
+  moduleId: Exclude<StaffModuleId, 'reports' | 'support' | 'dairy-store'>;
 }
 
 export const StaffModuleShellView: React.FC<StaffModuleShellViewProps> = ({ moduleId }) => {

@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { UserRole } from '@dfarm/shared-types';
+import { UserRole, getDefaultPermissionsForRole } from '@dfarm/shared-types';
 import { getAdminSupabaseClient, createUserSupabaseClient } from '../config/supabase.js';
 import { UnauthorizedError, ForbiddenError } from '../shared/errors/app-error.js';
 import { verifyJwt } from '../jwt.js';
@@ -122,6 +122,53 @@ export async function authenticate(req, _res, next) {
                 primaryCenterId: staffAuthority.primaryCenterId,
                 centerId: staffAuthority.primaryCenterId || staffAuthority.centerIds[0],
                 permissions: permSummary.effectivePermissions,
+                personId: typeof decodedToken?.['personId'] === 'string' ? decodedToken['personId'] : undefined,
+                mobileDeviceId: typeof decodedToken?.['mobileDeviceId'] === 'string' ? decodedToken['mobileDeviceId'] : undefined,
+                mobileDeviceSlot: decodedToken?.['mobileDeviceSlot'] === 'SECONDARY'
+                    ? 'SECONDARY'
+                    : decodedToken?.['mobileDeviceSlot'] === 'PRIMARY'
+                        ? 'PRIMARY'
+                        : undefined,
+                mobileSessionVersion: typeof decodedToken?.['mobileSessionVersion'] === 'number'
+                    ? decodedToken['mobileSessionVersion']
+                    : undefined,
+                token,
+                userSupabaseClient: createUserSupabaseClient(token),
+            };
+            return next();
+        }
+        // Check 1b: Milk Buyer Identity — strictly isolated from Farmer customer verification
+        if (String(decodedToken?.['role'] || '').trim().toUpperCase() === 'MILK_BUYER') {
+            const buyerMembershipId = typeof decodedToken?.['buyerMembershipId'] === 'string' && decodedToken['buyerMembershipId']
+                ? String(decodedToken['buyerMembershipId'])
+                : authUser.id;
+            const buyerAuthority = await accountAuthorityService.verifyBuyer({
+                buyerMembershipId,
+                claimedOrganizationId: claimedOrgId,
+                claimedGlobalCustomerId: typeof decodedToken?.['globalCustomerId'] === 'string'
+                    ? decodedToken['globalCustomerId']
+                    : undefined,
+                strictActiveOnly: true,
+            });
+            if (!buyerAuthority) {
+                throw new ForbiddenError('Milk Buyer membership could not be verified.', 'USER_NOT_FOUND');
+            }
+            req.auth = {
+                authUser: {
+                    id: authUser.id,
+                    email: authUser.email,
+                    phone: authUser.phone || buyerAuthority.phoneNumber,
+                },
+                actorType: 'CUSTOMER',
+                userId: buyerAuthority.buyerMembershipId,
+                organizationId: buyerAuthority.organizationId,
+                role: UserRole.MILK_BUYER,
+                centerIds: [],
+                permissions: getDefaultPermissionsForRole('MILK_BUYER'),
+                buyerProfile: {
+                    buyerMembershipId: buyerAuthority.buyerMembershipId,
+                    globalCustomerId: buyerAuthority.globalCustomerId,
+                },
                 personId: typeof decodedToken?.['personId'] === 'string' ? decodedToken['personId'] : undefined,
                 mobileDeviceId: typeof decodedToken?.['mobileDeviceId'] === 'string' ? decodedToken['mobileDeviceId'] : undefined,
                 mobileDeviceSlot: decodedToken?.['mobileDeviceSlot'] === 'SECONDARY'

@@ -313,7 +313,7 @@ export interface MilkCollectionTransaction {
   milkCategory: MilkCategory
   weightLiters: number
   fatPercentage: number
-  snfPercentage: number
+  snfPercentage: number | null
   appliedRatePerLiter: number
   rateChartVersion: number
   rateChartId: string

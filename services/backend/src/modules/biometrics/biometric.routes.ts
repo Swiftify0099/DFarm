@@ -9,6 +9,7 @@ import { authenticate } from '../../middleware/authenticate.js';
 import { requireOrganizationAccess, requireRole } from '../../middleware/authorize.js';
 import { validateRequest } from '../../middleware/validate-request.js';
 import { UserRole } from '@dfarm/shared-types';
+import { ForbiddenError } from '../../shared/errors/app-error.js';
 import {
   FaceEnrollmentInputSchema,
   FaceRevocationInputSchema,
@@ -54,6 +55,14 @@ customerBiometricRouter.post(
 customerBiometricRouter.get(
   '/:customerId/face-status',
   authenticate,
+  (req, _res, next) => {
+    if (req.auth?.role === UserRole.MILK_BUYER) {
+      return next(
+        new ForbiddenError('Milk Buyer accounts cannot access biometric endpoints.', 'BIOMETRIC_FORBIDDEN')
+      );
+    }
+    next();
+  },
   requireCustomerBiometricOrgAccess,
   validateRequest({
     params: CustomerIdParamSchema,
@@ -87,5 +96,13 @@ export const identityBiometricRouter = Router();
 identityBiometricRouter.get(
   '/face-models',
   authenticate,
+  (req, _res, next) => {
+    if (req.auth?.role === UserRole.MILK_BUYER) {
+      return next(
+        new ForbiddenError('Milk Buyer accounts cannot access biometric model endpoints.', 'BIOMETRIC_FORBIDDEN')
+      );
+    }
+    next();
+  },
   BiometricController.listModels
 );

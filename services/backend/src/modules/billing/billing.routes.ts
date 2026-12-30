@@ -21,6 +21,14 @@ import {
 export const billingRouter = Router();
 
 billingRouter.use(authenticate);
+billingRouter.use((req: Request, _res: Response, next: NextFunction): void => {
+  if (req.auth?.role === UserRole.MILK_BUYER) {
+    return next(
+      new ForbiddenError('Milk Buyer accounts cannot access Farmer billing endpoints.', 'FARMER_ROLE_REQUIRED')
+    );
+  }
+  next();
+});
 
 function resolveScopedAuth(req: Request): AuthContext {
   const auth = req.auth!;

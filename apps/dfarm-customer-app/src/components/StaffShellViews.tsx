@@ -45,6 +45,8 @@ export function renderStaffModuleIcon(moduleId: StaffModuleId, size = 26): React
       return <BonusIncentivesTileIcon size={size} />;
     case 'stock-inventory':
       return <StockInventoryTileIcon size={size} />;
+    case 'dairy-store':
+      return <StockInventoryTileIcon size={size} />;
     case 'retail-dispatch':
       return <RetailDispatchTileIcon size={size} />;
     case 'rate-charts':

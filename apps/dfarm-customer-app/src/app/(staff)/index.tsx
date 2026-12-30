@@ -42,6 +42,8 @@ import { evaluateRouteAccess } from '../../features/auth/unified/routeGuard';
 import { useRoleHomeData } from '../../features/dashboard/useRoleHomeData';
 import { useStaffConnectivity } from '../../features/realtime/useStaffConnectivity';
 import { useCustomerTranslation } from '../../features/i18n/useCustomerLanguage';
+import { useQuery } from '@tanstack/react-query';
+import { apiClient } from '../../services/api-client';
 
 export default function StaffHomeScreen() {
   const router = useRouter();
@@ -59,6 +61,17 @@ export default function StaffHomeScreen() {
 
   const homeVariant = resolveStaffHomeVariant(session?.role);
   const roleData = useRoleHomeData(homeVariant, Boolean(session?.token));
+  const canQueryDairyStore =
+    Boolean(session?.token) && canAccessStaffModule(session?.permissions, 'dairy-store');
+  const dairyStoreAccessQuery = useQuery({
+    queryKey: ['dairyStoreAccess', session?.dairyId],
+    queryFn: async () => {
+      const res = await apiClient.get('/dairy-store/access');
+      return res.data?.data as { hasOwnShop?: boolean; dairyStatus?: string; canRead?: boolean; canManage?: boolean };
+    },
+    enabled: canQueryDairyStore,
+    staleTime: 60000,
+  });
 
   const [switchModalOpen, setSwitchModalOpen] = useState(false);
 
@@ -105,7 +118,22 @@ export default function StaffHomeScreen() {
   };
 
   const renderOwnerCommandCenter = () => {
-    const visibleTiles = getVisibleOwnerCommandTiles(permissions);
+    const baseTiles = getVisibleOwnerCommandTiles(permissions);
+    const visibleTiles =
+      canQueryDairyStore &&
+      dairyStoreAccessQuery.data?.hasOwnShop === true &&
+      dairyStoreAccessQuery.data?.dairyStatus === 'ACTIVE'
+        ? [
+            ...baseTiles,
+            {
+              key: 'dairy-store' as const,
+              permissionModuleId: 'dairy-store' as const,
+              titleKey: 'modDairyStoreTitle' as const,
+              route: '/(staff)/module/dairy-store',
+              tone: 'forest' as const,
+            },
+          ]
+        : baseTiles;
     const connectivitySubtitle = buildConnectivitySubtitle(connectivityStatus, latencyMs, t);
     const kpiStrings = resolveDashboardKpiStrings({
       metricsAllowed: roleData.metricsAllowed,

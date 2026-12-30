@@ -11,7 +11,8 @@ import { requirePermission } from '../../middleware/authorize.js';
 import { validateRequest } from '../../middleware/validate-request.js';
 import { ApiResponse } from '../../shared/response/api-response.js';
 import { SYNTHETIC_FALLBACK_CENTER_ID } from '../../infrastructure/database/tenant-mirror.js';
-import { MilkCategory } from '@dfarm/shared-types';
+import { MilkCategory, UserRole } from '@dfarm/shared-types';
+import { ForbiddenError } from '../../shared/errors/app-error.js';
 import {
   CreateRateChartSchema,
   CreateRateVersionSchema,
@@ -24,6 +25,14 @@ import { z } from 'zod';
 export const rateRouter = Router();
 
 rateRouter.use(authenticate);
+rateRouter.use((req: Request, _res: Response, next: NextFunction): void => {
+  if (req.auth?.role === UserRole.MILK_BUYER) {
+    return next(
+      new ForbiddenError('Milk Buyer accounts cannot access dairy rate management endpoints.', 'STAFF_OR_FARMER_REQUIRED')
+    );
+  }
+  next();
+});
 
 const RateChartIdParamSchema = z.object({
   rateChartId: z.string().uuid('Rate Chart ID must be a valid UUID'),

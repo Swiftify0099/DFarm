@@ -8,6 +8,7 @@ import { authenticate } from '../../middleware/authenticate.js';
 import { requireOrganizationAccess, requireRole } from '../../middleware/authorize.js';
 import { validateRequest } from '../../middleware/validate-request.js';
 import { UserRole } from '@dfarm/shared-types';
+import { ForbiddenError } from '../../shared/errors/app-error.js';
 import { FaceEnrollmentInputSchema, FaceRevocationInputSchema, } from '@dfarm/shared-validation';
 import { z } from 'zod';
 const CustomerIdParamSchema = z.object({
@@ -32,7 +33,12 @@ customerBiometricRouter.post('/:customerId/face-enroll', authenticate, requireCu
     body: FaceEnrollmentInputSchema,
 }), BiometricController.enrollFace);
 // 2. Face Enrollment Status (Ordinary profile endpoints must never return templates)
-customerBiometricRouter.get('/:customerId/face-status', authenticate, requireCustomerBiometricOrgAccess, validateRequest({
+customerBiometricRouter.get('/:customerId/face-status', authenticate, (req, _res, next) => {
+    if (req.auth?.role === UserRole.MILK_BUYER) {
+        return next(new ForbiddenError('Milk Buyer accounts cannot access biometric endpoints.', 'BIOMETRIC_FORBIDDEN'));
+    }
+    next();
+}, requireCustomerBiometricOrgAccess, validateRequest({
     params: CustomerIdParamSchema,
 }), BiometricController.getFaceStatus);
 // 3. Face Revocation / Erasure
@@ -49,5 +55,10 @@ customerBiometricRouter.post('/:customerId/face-revoke', authenticate, requireCu
 // Router for global identity endpoints (/api/v1/identity/...)
 export const identityBiometricRouter = Router();
 // List active face models and calibration thresholds
-identityBiometricRouter.get('/face-models', authenticate, BiometricController.listModels);
+identityBiometricRouter.get('/face-models', authenticate, (req, _res, next) => {
+    if (req.auth?.role === UserRole.MILK_BUYER) {
+        return next(new ForbiddenError('Milk Buyer accounts cannot access biometric model endpoints.', 'BIOMETRIC_FORBIDDEN'));
+    }
+    next();
+}, BiometricController.listModels);
 //# sourceMappingURL=biometric.routes.js.map

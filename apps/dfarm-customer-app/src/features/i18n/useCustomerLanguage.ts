@@ -286,6 +286,58 @@ const MESSAGES: Record<string, { en: string; mr: string; kn: string }> = {
   },
   farmerContextBadge: { en: 'FARMER', mr: 'शेतकरी', kn: 'ರೈತ' },
   staffContextBadge: { en: 'DAIRY STAFF', mr: 'डेअरी कर्मचारी', kn: 'ಡೈರಿ ಸಿಬ್ಬಂದಿ' },
+  buyerContextBadge: { en: 'MILK BUYER', mr: 'दूध खरेदीदार', kn: 'ಹಾಲು ಖರೀದಿದಾರರು' },
+  roleMilkBuyerLabel: { en: 'Milk Buyer', mr: 'दूध खरेदीदार', kn: 'ಹಾಲು ಖರೀದಿದಾರರು' },
+  buyerPlaceholderTitle: {
+    en: 'Milk Buyer Account',
+    mr: 'दूध खरेदीदार खाते',
+    kn: 'ಹಾಲು ಖರೀದಿದಾರರ ಖಾತೆ',
+  },
+  buyerPlaceholderSubtitle: {
+    en: 'Your Milk Buyer identity is active and connected. Shopping features will be available in an upcoming phase.',
+    mr: 'तुमची दूध खरेदीदार ओळख सक्रिय व जोडलेली आहे. खरेदी सुविधा पुढील टप्प्यात उपलब्ध होतील.',
+    kn: 'ನಿಮ್ಮ ಹಾಲು ಖರೀದಿದಾರರ ಗುರುತು ಸಕ್ರಿಯವಾಗಿದೆ ಮತ್ತು ಸಂಪರ್ಕಗೊಂಡಿದೆ. ಶಾಪಿಂಗ್ ಸೌಲಭ್ಯಗಳು ಮುಂದಿನ ಹಂತದಲ್ಲಿ ಲಭ್ಯವಿರುತ್ತವೆ.',
+  },
+  buyerPlaceholderStatusLabel: {
+    en: 'Account Status',
+    mr: 'खाते स्थिती',
+    kn: 'ಖಾತೆ ಸ್ಥಿತಿ',
+  },
+  buyerPlaceholderDairyLabel: {
+    en: 'Connected Dairy',
+    mr: 'जोडलेली डेअरी',
+    kn: 'ಸಂಪರ್ಕಿತ ಡೈರಿ',
+  },
+  buyerPlaceholderSignOutBtn: {
+    en: 'Sign Out',
+    mr: 'लॉग आउट',
+    kn: 'ಸೈನ್ ಔಟ್',
+  },
+  buyerTabHome: {
+    en: 'Home',
+    mr: 'मुख्य',
+    kn: 'ಮುಖಪುಟ',
+  },
+  buyerTabExplore: {
+    en: 'Explore',
+    mr: 'शोध',
+    kn: 'ಹುಡುಕಿ',
+  },
+  buyerTabCart: {
+    en: 'Cart',
+    mr: 'कार्ट',
+    kn: 'ಕಾರ್ಟ್',
+  },
+  buyerTabOrders: {
+    en: 'Orders',
+    mr: 'ऑर्डर्स',
+    kn: 'ಆರ್ಡರ್‌ಗಳು',
+  },
+  buyerTabProfile: {
+    en: 'Profile',
+    mr: 'प्रोफाइल',
+    kn: 'ಪ್ರೊಫೈಲ್',
+  },
   continueWithContextBtn: {
     en: 'Continue to Selected Account',
     mr: 'निवडलेल्या खात्यात पुढे जा',
@@ -684,6 +736,16 @@ const MESSAGES: Record<string, { en: string; mr: string; kn: string }> = {
     en: 'Feed inventory, purchases & suppliers',
     mr: 'पशुखाद्य साठा, खरेदी व पुरवठादार',
     kn: 'ಮೇವು ದಾಸ್ತಾನು, ಖರೀದಿ ಮತ್ತು ಪೂರೈಕೆದಾರರು',
+  },
+  modDairyStoreTitle: {
+    en: 'Dairy Store',
+    mr: 'डेअरी स्टोअर',
+    kn: 'ಡೈರಿ ಸ್ಟೋರ್',
+  },
+  modDairyStoreDesc: {
+    en: 'Manage own shop products, prices & stock',
+    mr: 'स्वतःच्या दुकानातील उत्पादने, दर व साठा व्यवस्थापन',
+    kn: 'ಸ್ವಂತ ಅಂಗಡಿಯ ಉತ್ಪನ್ನಗಳು, ದರ ಮತ್ತು ದಾಸ್ತಾನು ನಿರ್ವಹಣೆ',
   },
   modDispatchTitle: { en: 'Retail & Dispatch', mr: 'विक्री व दूध पाठवणी', kn: 'ಚಿಲ್ಲರೆ ಮತ್ತು ರವಾನೆ' },
   modDispatchDesc: {

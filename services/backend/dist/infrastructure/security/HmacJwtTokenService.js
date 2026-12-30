@@ -110,6 +110,7 @@ export class HmacJwtTokenService {
             organizationId: payload.organizationId,
             centerId: payload.centerId,
             globalCustomerId: payload.globalCustomerId,
+            buyerMembershipId: payload.buyerMembershipId,
             personId: payload.personId,
             mobileDeviceId: payload.mobileDeviceId,
             mobileDeviceSlot: payload.mobileDeviceSlot,

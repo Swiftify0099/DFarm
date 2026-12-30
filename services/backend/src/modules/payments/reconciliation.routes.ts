@@ -4,6 +4,7 @@ import { authenticate } from '../../middleware/authenticate.js';
 import { requireRole } from '../../middleware/authorize.js';
 import { validateRequest } from '../../middleware/validate-request.js';
 import { UserRole } from '@dfarm/shared-types';
+import { ForbiddenError } from '../../shared/errors/app-error.js';
 import {
   BankStatementImportSchema,
   ResolveReconciliationSchema,
@@ -19,6 +20,14 @@ reconciliationRouter.post(
 
 // All other reconciliation endpoints require Staff Authentication
 reconciliationRouter.use(authenticate);
+reconciliationRouter.use((req, _res, next) => {
+  if (req.auth?.role === UserRole.MILK_BUYER) {
+    return next(
+      new ForbiddenError('Milk Buyer accounts cannot access reconciliation endpoints.', 'STAFF_ROLE_REQUIRED')
+    );
+  }
+  next();
+});
 
 // 1. Import Bank Statement CSV
 reconciliationRouter.post(

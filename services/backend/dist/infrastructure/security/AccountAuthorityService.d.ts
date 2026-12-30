@@ -23,7 +23,19 @@ export interface VerifiedCustomerAuthority {
     registrationStatus?: string;
     accountStatus: string;
 }
-export type VerifiedAuthorityResult = VerifiedStaffAuthority | VerifiedCustomerAuthority;
+export interface VerifiedBuyerAuthority {
+    found: true;
+    actorType: 'CUSTOMER';
+    role: 'MILK_BUYER';
+    userId: string;
+    buyerMembershipId: string;
+    globalCustomerId: string;
+    organizationId: string;
+    fullName: string;
+    phoneNumber: string;
+    membershipStatus: string;
+}
+export type VerifiedAuthorityResult = VerifiedStaffAuthority | VerifiedCustomerAuthority | VerifiedBuyerAuthority;
 /**
  * Shared authoritative identity and organization verification service.
  * Used by both `middleware/authenticate.ts` and `presentation/middleware/authenticate.ts`
@@ -44,6 +56,16 @@ export declare class AccountAuthorityService {
         allowGuestFarmer: boolean;
         strictActiveOnly: boolean;
     }): Promise<VerifiedCustomerAuthority | null>;
+    /**
+     * Authoritative control-plane verification for MILK_BUYER sessions.
+     * Never queries tenant `customers` and never converts a Buyer into a Farmer.
+     */
+    verifyBuyer(params: {
+        buyerMembershipId: string;
+        claimedOrganizationId?: string;
+        claimedGlobalCustomerId?: string;
+        strictActiveOnly?: boolean;
+    }): Promise<VerifiedBuyerAuthority | null>;
 }
 export declare const accountAuthorityService: AccountAuthorityService;
 //# sourceMappingURL=AccountAuthorityService.d.ts.map

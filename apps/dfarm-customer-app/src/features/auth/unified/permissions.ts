@@ -18,6 +18,19 @@ export const FORBIDDEN_MOBILE_ROLES = new Set(['SUPER_ADMIN', 'PLATFORM_OPERATOR
 
 export const FARMER_ROLES = new Set(['FARMER_CUSTOMER', 'GUEST_FARMER']);
 
+export const BUYER_ROLES = new Set(['MILK_BUYER']);
+
+export const BUYER_PERMISSION_KEYS = [
+  'buyer:profile:read',
+  'buyer:profile:update',
+  'buyer:catalog:read',
+  'buyer:address:manage',
+  'buyer:orders:create',
+  'buyer:orders:read',
+  'buyer:subscription:manage',
+  'buyer:support:create',
+] as const;
+
 export const KNOWN_DAIRY_STAFF_ROLES = [
   'PRIMARY_DAIRY_ADMIN',
   'DAIRY_OWNER',
@@ -124,6 +137,8 @@ const FULL_DAIRY_ADMIN_REFERENCE: readonly string[] = [
   'expenses:manage',
   'feed:manage',
   'feed:sale',
+  'dairy_store:read',
+  'dairy_store:manage',
   'devices:read',
   'devices:manage',
   'reports:dairy_read',
@@ -391,6 +406,11 @@ export function isFarmerRole(role?: string | null): boolean {
   return norm.length > 0 && FARMER_ROLES.has(norm);
 }
 
+export function isBuyerRole(role?: string | null): boolean {
+  const norm = normalizeRoleKey(role);
+  return norm.length > 0 && BUYER_ROLES.has(norm);
+}
+
 export function isKnownStaffRole(role?: string | null): boolean {
   const norm = normalizeRoleKey(role);
   return (KNOWN_DAIRY_STAFF_ROLES as readonly string[]).includes(norm);
@@ -469,6 +489,7 @@ export type StaffModuleId =
   | 'ledger'
   | 'bonus-incentives'
   | 'stock-inventory'
+  | 'dairy-store'
   | 'retail-dispatch'
   | 'reports'
   | 'rate-charts'
@@ -605,6 +626,16 @@ export const STAFF_MODULES: readonly StaffNavModuleSpec[] = [
     route: '/(staff)/module/stock-inventory',
     tone: 'teal',
     requiredAnyPermissions: ['feed:manage'],
+    phaseStatus: 'IMPLEMENTED',
+    group: 'STOCK_SALES',
+  },
+  {
+    id: 'dairy-store',
+    titleKey: 'modDairyStoreTitle',
+    subtitleKey: 'modDairyStoreDesc',
+    route: '/(staff)/module/dairy-store',
+    tone: 'forest',
+    requiredAnyPermissions: ['dairy_store:read', 'dairy_store:manage'],
     phaseStatus: 'IMPLEMENTED',
     group: 'STOCK_SALES',
   },
@@ -849,6 +880,7 @@ export type OwnerCommandTileKey =
   | 'farmers'
   | 'advances'
   | 'stock-inventory'
+  | 'dairy-store'
   | 'bonus-incentives'
   | 'support'
   | 'retail-dispatch'
@@ -985,6 +1017,8 @@ export function getRoleDisplayTranslationKey(role?: string | null): TranslationK
       return 'roleInventoryManagerLabel';
     case 'REGISTRATION_OFFICER':
       return 'roleRegistrationOfficerLabel';
+    case 'MILK_BUYER':
+      return 'roleMilkBuyerLabel';
     default:
       return 'roleCustomStaffLabel';
   }

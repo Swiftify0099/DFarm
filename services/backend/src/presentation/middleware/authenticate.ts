@@ -6,6 +6,7 @@ import { tokenRevocationService } from '../../infrastructure/security/TokenRevoc
 import { accountAuthorityService } from '../../infrastructure/security/AccountAuthorityService.js';
 import { permissionService } from '../../application/services/PermissionService.js';
 import { personalDeviceService, type MobileDeviceSlot } from '../../application/services/PersonalDeviceService.js';
+import { getDefaultPermissionsForRole } from '@dfarm/shared-types';
 
 const tokenService = new HmacJwtTokenService();
 
@@ -14,6 +15,7 @@ export interface AuthenticatedUser {
   organizationId?: string;
   centerId?: string;
   globalCustomerId?: string;
+  buyerMembershipId?: string;
   role: string;
   actorType: 'STAFF' | 'CUSTOMER';
   fullName?: string;
@@ -121,6 +123,40 @@ export async function resolveVerifiedPresentationUser(
       mobileSessionVersion: claims.mobileSessionVersion,
       tokenType: 'access',
       permissions: permSummary.effectivePermissions,
+    };
+  }
+
+  if (String(claims.role || '').trim().toUpperCase() === 'MILK_BUYER') {
+    const buyer = await accountAuthorityService.verifyBuyer({
+      buyerMembershipId: claims.buyerMembershipId || claims.userId,
+      claimedOrganizationId: claims.organizationId,
+      claimedGlobalCustomerId: claims.globalCustomerId,
+      strictActiveOnly: true,
+    });
+
+    if (!buyer) {
+      throw new UnauthorizedError('Milk Buyer membership no longer exists', 'USER_NOT_FOUND');
+    }
+
+    return {
+      ...claims,
+      userId: buyer.buyerMembershipId,
+      buyerMembershipId: buyer.buyerMembershipId,
+      organizationId: buyer.organizationId,
+      centerId: undefined,
+      centerIds: undefined,
+      globalCustomerId: buyer.globalCustomerId,
+      role: 'MILK_BUYER',
+      actorType: 'CUSTOMER',
+      fullName: buyer.fullName || claims.fullName,
+      phoneNumber: buyer.phoneNumber || claims.phoneNumber,
+      personId: claims.personId,
+      mobileDeviceId: claims.mobileDeviceId,
+      mobileDeviceSlot: claims.mobileDeviceSlot,
+      mobileSessionVersion: claims.mobileSessionVersion,
+      tokenType: 'access',
+      permissions: getDefaultPermissionsForRole('MILK_BUYER'),
+      registrationStatus: buyer.membershipStatus,
     };
   }
 

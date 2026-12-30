@@ -5,6 +5,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { DFARM_COLORS } from '../../../design-system';
 import { StaffAccessDeniedView } from '../../../components/StaffShellViews';
 import { StaffModuleShellView } from '../../../components/StaffModuleShells';
+import { DairyStoreMobileView } from '../../../components/modules/DairyStoreMobileView';
 import { useAuth } from '../../../features/auth/useAuth';
 import {
   canAccessStaffModule,
@@ -45,6 +46,14 @@ export default function StaffGuardedModuleShellScreen() {
 
   if (spec.id === 'support') {
     return <Redirect href={'/(staff)/support' as any} />;
+  }
+
+  if (spec.id === 'dairy-store') {
+    return (
+      <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
+        <DairyStoreMobileView />
+      </SafeAreaView>
+    );
   }
 
   return (

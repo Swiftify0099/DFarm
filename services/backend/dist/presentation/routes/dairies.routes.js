@@ -298,6 +298,7 @@ export function buildDairyDirectorySelect(options = true) {
     o.country,
     o.business_phone,
     o.business_email,
+    o.has_own_shop,
     ${timezoneSelect}, ${shiftHoursSelect},
     o.created_at,
     o.updated_at,
@@ -353,6 +354,7 @@ function mapOrganizationRowToDairyDto(row) {
         code: row.code,
         name: row.name,
         status: normStatus,
+        hasOwnShop: Boolean(row.has_own_shop),
         databaseName,
         provisioningStatus,
         provisioningError,
@@ -1469,7 +1471,7 @@ router.post('/:id/sync-foundation', authenticate, authorizeRoles('SUPER_ADMIN'),
 // 4. Create New Dairy with Real Coordinates & Address (Super Admin Only)
 router.post('/', authenticate, authorizeRoles('SUPER_ADMIN'), async (req, res, next) => {
     try {
-        const { name, businessPhone, businessEmail, addressLine1, district, state, pincode, latitude, longitude, formattedAddress, placeId, villageLocality, city, primaryAdminName, primaryAdminMobile, bankDetails, timezone: rawTimezone, morningShiftStartHour: rawShiftStart, morningShiftEndHour: rawShiftEnd, measurementConfig: rawMeasurementConfig, } = req.body || {};
+        const { name, businessPhone, businessEmail, addressLine1, district, state, pincode, latitude, longitude, formattedAddress, placeId, villageLocality, city, primaryAdminName, primaryAdminMobile, bankDetails, hasOwnShop: rawHasOwnShop, timezone: rawTimezone, morningShiftStartHour: rawShiftStart, morningShiftEndHour: rawShiftEnd, measurementConfig: rawMeasurementConfig, } = req.body || {};
         if (!name || typeof name !== 'string' || name.trim().length < 3) {
             res.status(400).json({ success: false, error: 'Dairy name must be at least 3 characters long.' });
             return;
@@ -1567,6 +1569,16 @@ router.post('/', authenticate, authorizeRoles('SUPER_ADMIN'), async (req, res, n
             }
             parsedMcData = parsedMc.data;
         }
+        // Validate explicit Dairy own-shop selection BEFORE opening dairy creation transaction
+        if (typeof rawHasOwnShop !== 'boolean') {
+            res.status(400).json({
+                success: false,
+                code: 'SHOP_CONFIG_REQUIRED',
+                error: 'Please explicitly select whether this Dairy has its own shop (hasOwnShop must be true or false).',
+            });
+            return;
+        }
+        const hasOwnShop = rawHasOwnShop;
         const resolvedShiftStart = rawShiftStart !== undefined && rawShiftStart !== null && rawShiftStart !== '' && Number.isInteger(Number(rawShiftStart))
             ? Number(rawShiftStart)
             : (parsedMcData.morningShiftStartHour ?? DEFAULT_DAIRY_MEASUREMENT_CONFIG.morningShiftStartHour);
@@ -1596,13 +1608,13 @@ router.post('/', authenticate, authorizeRoles('SUPER_ADMIN'), async (req, res, n
             latitude, longitude, formatted_address,
             place_id, address_line1, village_locality, city, district, state,
             postal_code, country, business_phone, business_email, timezone,
-            morning_shift_start_hour, morning_shift_end_hour, location_updated_at
+            morning_shift_start_hour, morning_shift_end_hour, has_own_shop, location_updated_at
           ) VALUES (
             $1, $2, $3, 'ACTIVE', FALSE, NULL,
             $4, $5, $6,
             $7, $8, $9, $10, $11, $12,
             $13, 'India', $14, $15, $16,
-            $17, $18, NOW()
+            $17, $18, $19, NOW()
           );`, [
                     orgId,
                     name.trim(),
@@ -1622,6 +1634,7 @@ router.post('/', authenticate, authorizeRoles('SUPER_ADMIN'), async (req, res, n
                     dairyTz,
                     resolvedShiftStart,
                     resolvedShiftEnd,
+                    hasOwnShop,
                 ]);
                 await client.query(`INSERT INTO dairy_centers (
             id, organization_id, code, name, address_line1, village_town,
@@ -1774,6 +1787,7 @@ router.post('/', authenticate, authorizeRoles('SUPER_ADMIN'), async (req, res, n
                     dairyCode: orgCode,
                     district: district || '',
                     state: state || '',
+                    hasOwnShop,
                     hasBankDetails: !!savedBankDetails,
                 },
                 ipAddress: req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '127.0.0.1',
@@ -1803,6 +1817,7 @@ router.post('/', authenticate, authorizeRoles('SUPER_ADMIN'), async (req, res, n
             code: orgCode,
             name: name.trim(),
             status: 'active',
+            hasOwnShop,
             databaseName: tenantDbMapping?.databaseName || undefined,
             provisioningStatus: tenantDbMapping?.provisioningStatus || 'PENDING',
             provisioningError: tenantDbMapping?.provisioningError || undefined,

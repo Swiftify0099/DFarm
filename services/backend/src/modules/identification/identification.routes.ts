@@ -10,6 +10,8 @@ import {
   SupervisorVerificationInputSchema,
 } from '@dfarm/shared-validation';
 import { z } from 'zod';
+import { UserRole } from '@dfarm/shared-types';
+import { ForbiddenError } from '../../shared/errors/app-error.js';
 
 const SessionIdParamSchema = z.object({
   sessionId: z.string().uuid('Session ID must be a valid UUID'),
@@ -17,6 +19,14 @@ const SessionIdParamSchema = z.object({
 
 export const identificationRouter = Router();
 identificationRouter.use(authenticate);
+identificationRouter.use((req, _res, next) => {
+  if (req.auth?.role === UserRole.MILK_BUYER) {
+    return next(
+      new ForbiddenError('Milk Buyer accounts cannot access kiosk identification endpoints.', 'STAFF_ROLE_REQUIRED')
+    );
+  }
+  next();
+});
 identificationRouter.use(createStrictTenantMiddleware({ rejectPlatformRoles: true }));
 
 // 1. Start Session

@@ -12,6 +12,8 @@ export type PlatformPermission =
   | 'alerts:manage'
   | 'reports:read'
   | 'support:access'
+  | 'central_store:read'
+  | 'central_store:manage'
   | 'platform:admin'
 
 export interface SuperAdminUser {

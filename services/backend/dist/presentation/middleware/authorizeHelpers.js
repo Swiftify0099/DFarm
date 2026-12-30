@@ -17,5 +17,9 @@ export const LEGACY_DEFAULT_ROLE_MAP_PROXY = {
     INVENTORY_MANAGER: getCombinedRoleDefaults('INVENTORY_MANAGER'),
     FARMER_CUSTOMER: getCombinedRoleDefaults('FARMER_CUSTOMER'),
     GUEST_FARMER: getCombinedRoleDefaults('GUEST_FARMER'),
+    MILK_BUYER: getCombinedRoleDefaults('MILK_BUYER'),
 };
+export function isMilkBuyerActor(user) {
+    return String(user?.role || '').trim().toUpperCase() === 'MILK_BUYER';
+}
 //# sourceMappingURL=authorizeHelpers.js.map

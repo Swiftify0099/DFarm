@@ -38,6 +38,13 @@ export function registerPgMemSqlFunctions(db: any): void {
       implementation: (str: string | null) => (str == null ? null : String(str).trim()),
     });
   }
+  const intType = db.public.getType('integer' as any);
+  db.public.registerFunction({
+    name: 'length',
+    args: [textType],
+    returns: intType,
+    implementation: (str: string | null) => (str == null ? 0 : String(str).length),
+  });
 }
 
 export class PostgresDatabase {
@@ -423,6 +430,11 @@ export class PostgresDatabase {
       '070_annual_bonus_and_incentives.sql',
       '071_dairy_support_helpdesk.sql',
       '079_rate_chart_ocr_jobs.sql',
+      '081_milk_buyer_identity_and_memberships.sql',
+      '082_dairy_has_own_shop_and_buyer_audit.sql',
+      '084_central_store_products.sql',
+      '085_buyer_delivery_addresses.sql',
+      '086_buyer_orders_payments_subscriptions.sql',
     ];
 
     const possibleDirs = [

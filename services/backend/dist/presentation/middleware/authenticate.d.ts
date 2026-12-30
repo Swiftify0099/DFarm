@@ -5,6 +5,7 @@ export interface AuthenticatedUser {
     organizationId?: string;
     centerId?: string;
     globalCustomerId?: string;
+    buyerMembershipId?: string;
     role: string;
     actorType: 'STAFF' | 'CUSTOMER';
     fullName?: string;

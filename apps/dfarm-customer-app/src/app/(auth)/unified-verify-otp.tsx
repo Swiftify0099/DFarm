@@ -79,6 +79,9 @@ export default function UnifiedVerifyOtpScreen() {
         case 'DIRECT_FARMER_DASHBOARD':
           router.replace('/(main)');
           return;
+        case 'DIRECT_BUYER_DASHBOARD':
+          router.replace('/(buyer)' as any);
+          return;
         case 'DIRECT_STAFF_DASHBOARD':
           router.replace('/(staff)' as any);
           return;

@@ -45,6 +45,8 @@ export default function AccountContextScreen() {
       });
       if (issued.actorType === 'STAFF') {
         router.replace('/(staff)' as any);
+      } else if (issued.role === 'MILK_BUYER') {
+        router.replace('/(buyer)' as any);
       } else {
         router.replace('/(main)');
       }
@@ -86,6 +88,7 @@ export default function AccountContextScreen() {
             {selectable.map((ctx) => {
               const isSelected = ctx.contextId === selectedId;
               const isStaff = ctx.contextType === 'STAFF';
+              const isBuyer = ctx.contextType === 'BUYER';
               return (
                 <Pressable
                   key={ctx.contextId}
@@ -98,8 +101,14 @@ export default function AccountContextScreen() {
                   >
                     <View style={styles.badgeRow}>
                       <ClayBadge
-                        label={isStaff ? t('staffContextBadge') : t('farmerContextBadge')}
-                        variant={isStaff ? 'orange' : 'success'}
+                        label={
+                          isStaff
+                            ? t('staffContextBadge')
+                            : isBuyer
+                              ? t('buyerContextBadge')
+                              : t('farmerContextBadge')
+                        }
+                        variant={isStaff ? 'orange' : isBuyer ? 'cow' : 'success'}
                       />
                       <Text style={styles.roleText}>
                         {t(getRoleDisplayTranslationKey(ctx.role))}

@@ -241,6 +241,7 @@ describe('Root-Cause Regression Suite: Problems 1-4 & Metrics HTTP 429', () => {
         businessEmail: `degcfg-${Date.now()}@test.local`,
         primaryAdminName: 'Admin Two',
         primaryAdminMobile: '9876500002',
+        hasOwnShop: false,
         measurementConfig: {
           fatEnabled: true,
           fatRequired: true,

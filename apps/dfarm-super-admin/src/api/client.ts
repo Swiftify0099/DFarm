@@ -1671,3 +1671,272 @@ export const apiClient = {
     return body.data
   },
 }
+
+// ==============================================================================
+// DFarm Central Store API (Platform-owned, strictly independent of Dairy stores)
+// ==============================================================================
+export const centralStoreApi = {
+  resolveMediaUrl(signedPath: string | null | undefined): string | null {
+    if (!signedPath) return null
+    if (/^https?:\/\//i.test(signedPath)) return signedPath
+    const origin = getApiRoot().replace(/\/api\/v1\/?$/, '')
+    return `${origin}${signedPath.startsWith('/') ? '' : '/'}${signedPath}`
+  },
+
+  async listProducts(params?: {
+    search?: string
+    categoryId?: string
+    availabilityStatus?: string
+    visibilityStatus?: string
+    includeInactive?: boolean
+  }): Promise<{ products: any[]; summary: any; categories: any[]; locations: any[] }> {
+    const qs = new URLSearchParams()
+    if (params?.search?.trim()) qs.set('search', params.search.trim())
+    if (params?.categoryId && params.categoryId !== 'ALL') qs.set('categoryId', params.categoryId)
+    if (params?.availabilityStatus && params.availabilityStatus !== 'ALL') {
+      qs.set('availabilityStatus', params.availabilityStatus)
+    }
+    if (params?.visibilityStatus && params.visibilityStatus !== 'ALL') {
+      qs.set('visibilityStatus', params.visibilityStatus)
+    }
+    if (params?.includeInactive === false) qs.set('includeInactive', 'false')
+    const query = qs.toString() ? `?${qs.toString()}` : ''
+    const res = await authorizedSafeFetch(`${getApiRoot()}/platform/central-store/products${query}`, {
+      headers: getAuthHeaders(),
+    })
+    const body = await res.json()
+    if (!res.ok) throw new Error(body?.error?.message || body?.error || 'Failed to fetch central products')
+    return body.data
+  },
+
+  async createCategory(payload: { name: string; description?: string | null; sortOrder?: number }) {
+    const res = await authorizedSafeFetch(`${getApiRoot()}/platform/central-store/categories`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(payload),
+    })
+    const body = await res.json()
+    if (!res.ok) throw new Error(body?.error?.message || body?.error || 'Failed to create category')
+    return body.data
+  },
+
+  async createProduct(payload: {
+    name: string
+    sku: string
+    description?: string | null
+    categoryId?: string | null
+    locationId?: string | null
+    sellingPrice: number
+    unit: string
+    packSize?: string | null
+    openingStock?: number
+    lowStockThreshold?: number
+    availabilityStatus?: string
+    visibilityStatus?: string
+    isActive?: boolean
+  }) {
+    const res = await authorizedSafeFetch(`${getApiRoot()}/platform/central-store/products`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(payload),
+    })
+    const body = await res.json()
+    if (!res.ok) throw new Error(body?.error?.message || body?.error || 'Failed to create central product')
+    return body.data
+  },
+
+  async updateProduct(
+    productId: string,
+    payload: {
+      name?: string
+      description?: string | null
+      categoryId?: string | null
+      unit?: string
+      packSize?: string | null
+      lowStockThreshold?: number
+      expectedVersion?: number
+    }
+  ) {
+    const res = await authorizedSafeFetch(
+      `${getApiRoot()}/platform/central-store/products/${encodeURIComponent(productId)}`,
+      {
+        method: 'PATCH',
+        headers: getAuthHeaders(),
+        body: JSON.stringify(payload),
+      }
+    )
+    const body = await res.json()
+    if (!res.ok) throw new Error(body?.error?.message || body?.error || 'Failed to update central product')
+    return body.data
+  },
+
+  async updatePrice(productId: string, sellingPrice: number, expectedVersion?: number) {
+    const res = await authorizedSafeFetch(
+      `${getApiRoot()}/platform/central-store/products/${encodeURIComponent(productId)}/price`,
+      {
+        method: 'PATCH',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ sellingPrice, expectedVersion }),
+      }
+    )
+    const body = await res.json()
+    if (!res.ok) throw new Error(body?.error?.message || body?.error || 'Failed to update price')
+    return body.data
+  },
+
+  async adjustStock(
+    productId: string,
+    payload: { mode: 'SET' | 'DELTA'; quantity: number; expectedVersion: number; reason?: string | null }
+  ) {
+    const res = await authorizedSafeFetch(
+      `${getApiRoot()}/platform/central-store/products/${encodeURIComponent(productId)}/stock`,
+      {
+        method: 'PATCH',
+        headers: getAuthHeaders(),
+        body: JSON.stringify(payload),
+      }
+    )
+    const body = await res.json()
+    if (!res.ok) throw new Error(body?.error?.message || body?.error || 'Failed to adjust central stock')
+    return body.data
+  },
+
+  async updateAvailability(productId: string, availabilityStatus: string) {
+    const res = await authorizedSafeFetch(
+      `${getApiRoot()}/platform/central-store/products/${encodeURIComponent(productId)}/availability`,
+      {
+        method: 'PATCH',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ availabilityStatus }),
+      }
+    )
+    const body = await res.json()
+    if (!res.ok) throw new Error(body?.error?.message || body?.error || 'Failed to update availability')
+    return body.data
+  },
+
+  async updateVisibility(productId: string, visibilityStatus: 'VISIBLE' | 'HIDDEN') {
+    const res = await authorizedSafeFetch(
+      `${getApiRoot()}/platform/central-store/products/${encodeURIComponent(productId)}/visibility`,
+      {
+        method: 'PATCH',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ visibilityStatus }),
+      }
+    )
+    const body = await res.json()
+    if (!res.ok) throw new Error(body?.error?.message || body?.error || 'Failed to update visibility')
+    return body.data
+  },
+
+  async updateStatus(productId: string, isActive: boolean) {
+    const res = await authorizedSafeFetch(
+      `${getApiRoot()}/platform/central-store/products/${encodeURIComponent(productId)}/status`,
+      {
+        method: 'PATCH',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ isActive }),
+      }
+    )
+    const body = await res.json()
+    if (!res.ok) throw new Error(body?.error?.message || body?.error || 'Failed to update active status')
+    return body.data
+  },
+
+  async uploadImage(
+    productId: string,
+    payload: { filename: string; mimeType: string; contentBase64: string }
+  ) {
+    const res = await authorizedSafeFetch(
+      `${getApiRoot()}/platform/central-store/products/${encodeURIComponent(productId)}/image`,
+      {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify(payload),
+      }
+    )
+    const body = await res.json()
+    if (!res.ok) throw new Error(body?.error?.message || body?.error || 'Failed to upload image')
+    return body.data
+  },
+
+  async listMovements(productId: string): Promise<any[]> {
+    const res = await authorizedSafeFetch(
+      `${getApiRoot()}/platform/central-store/products/${encodeURIComponent(productId)}/movements`,
+      { headers: getAuthHeaders() }
+    )
+    const body = await res.json()
+    if (!res.ok) throw new Error(body?.error?.message || body?.error || 'Failed to fetch stock movements')
+    return Array.isArray(body.data) ? body.data : []
+  },
+}
+
+// ==============================================================================
+// DFarm Central Store Orders & Delivery Policy API (Prompt 5)
+// ==============================================================================
+export const centralOrdersApi = {
+  async getPolicy(): Promise<any> {
+    const res = await authorizedSafeFetch(`${getApiRoot()}/platform/central-store/delivery-policy`, {
+      headers: getAuthHeaders(),
+    })
+    const body = await res.json()
+    if (!res.ok) throw new Error(body?.error?.message || body?.error || 'Failed to fetch policy')
+    return body.data
+  },
+  async savePolicy(payload: any): Promise<any> {
+    const res = await authorizedSafeFetch(`${getApiRoot()}/platform/central-store/delivery-policy`, {
+      method: 'PUT',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(payload),
+    })
+    const body = await res.json()
+    if (!res.ok) throw new Error(body?.error?.message || body?.error || 'Failed to save policy')
+    return body.data
+  },
+  async listOrders(status?: string): Promise<any[]> {
+    const qs = status && status !== 'ALL' ? `?status=${encodeURIComponent(status)}` : ''
+    const res = await authorizedSafeFetch(`${getApiRoot()}/platform/central-store/orders${qs}`, {
+      headers: getAuthHeaders(),
+    })
+    const body = await res.json()
+    if (!res.ok) throw new Error(body?.error?.message || body?.error || 'Failed to fetch orders')
+    return Array.isArray(body.data) ? body.data : []
+  },
+  async transitionStatus(orderId: string, payload: { status: string; reason?: string | null }) {
+    const res = await authorizedSafeFetch(
+      `${getApiRoot()}/platform/central-store/orders/${encodeURIComponent(orderId)}/status`,
+      { method: 'POST', headers: getAuthHeaders(), body: JSON.stringify(payload) }
+    )
+    const body = await res.json()
+    if (!res.ok) throw new Error(body?.error?.message || body?.error || 'Failed to update status')
+    return body.data
+  },
+  async confirmCodCollected(orderId: string) {
+    const res = await authorizedSafeFetch(
+      `${getApiRoot()}/platform/central-store/orders/${encodeURIComponent(orderId)}/cod-collected`,
+      { method: 'POST', headers: getAuthHeaders() }
+    )
+    const body = await res.json()
+    if (!res.ok) throw new Error(body?.error?.message || body?.error || 'Failed to confirm COD')
+    return body.data
+  },
+  async runSubscriptions(date?: string) {
+    const res = await authorizedSafeFetch(`${getApiRoot()}/platform/central-store/scheduler/run-subscriptions`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(date ? { date } : {}),
+    })
+    const body = await res.json()
+    if (!res.ok) throw new Error(body?.error?.message || body?.error || 'Scheduler failed')
+    return body.data
+  },
+  async releaseExpired() {
+    const res = await authorizedSafeFetch(`${getApiRoot()}/platform/central-store/scheduler/release-expired`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+    })
+    const body = await res.json()
+    if (!res.ok) throw new Error(body?.error?.message || body?.error || 'Expiry sweep failed')
+    return body.data
+  },
+}

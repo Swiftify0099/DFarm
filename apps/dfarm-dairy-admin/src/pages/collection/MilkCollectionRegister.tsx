@@ -18,6 +18,22 @@ import {
 import { CowVisual, BuffaloVisual, MilkCanVisual } from '@/assets/illustrations'
 import { Droplet, Search, Filter, Edit3, Shield, Receipt, Download, Clock, ShoppingBag } from 'lucide-react'
 
+const formatNumber = (value: number | null | undefined, decimals: number): string | null => {
+  if (value === null || value === undefined || value === ('' as unknown)) return null
+  const num = Number(value)
+  return Number.isFinite(num) ? num.toFixed(decimals) : null
+}
+
+const formatMetric = (value: number | null | undefined, decimals: number, suffix = ''): string => {
+  const formatted = formatNumber(value, decimals)
+  return formatted !== null ? `${formatted}${suffix}` : '—'
+}
+
+const formatCurrency = (value: number | null | undefined, suffix = ''): string => {
+  const formatted = formatNumber(value, 2)
+  return formatted !== null ? `₹${formatted}${suffix}` : '—'
+}
+
 export const MilkCollectionRegister: React.FC = () => {
   const queryClient = useQueryClient()
   const { user } = useAuth()
@@ -70,10 +86,11 @@ export const MilkCollectionRegister: React.FC = () => {
   })
 
   const filteredTransactions = transactions.filter((t) => {
+    const query = searchCustomer.toLowerCase()
     const matchesSearch =
-      t.customerName.toLowerCase().includes(searchCustomer.toLowerCase()) ||
-      t.customerCode.toLowerCase().includes(searchCustomer.toLowerCase()) ||
-      t.transactionId.toLowerCase().includes(searchCustomer.toLowerCase())
+      (t.customerName || '').toLowerCase().includes(query) ||
+      (t.customerCode || '').toLowerCase().includes(query) ||
+      (t.transactionId || '').toLowerCase().includes(query)
 
     const matchesCat = categoryFilter === 'ALL' || t.milkCategory === categoryFilter
     const matchesShift = shiftFilter === 'ALL' || t.shift === shiftFilter
@@ -121,30 +138,33 @@ export const MilkCollectionRegister: React.FC = () => {
     {
       key: 'weightLiters',
       header: 'Weight / Quality',
-      render: (r) => (
-        <div>
-          <span className="font-black text-xs text-[#211B18]">{r.weightLiters.toFixed(2)} L</span>
-          <p className="text-[10px] text-[#817A75] mt-0.5">
-            Fat: <span className="font-semibold text-[#211B18]">{r.fatPercentage.toFixed(1)}%</span> • SNF:{' '}
-            <span className="font-semibold text-[#211B18]">{r.snfPercentage.toFixed(1)}%</span>
-            {r.clrDensity != null ? ` • CLR: ${Number(r.clrDensity).toFixed(1)}` : ''}
-          </p>
-          {(r.weightSource || r.fatSource || r.snfSource) && (
-            <p className="text-[9px] font-mono text-[#817A75]">
-              Src: {r.weightSource || 'M'}/{r.fatSource || 'M'}/{r.snfSource || 'M'}
+      render: (r) => {
+        const clrFormatted = formatNumber(r.clrDensity, 1)
+        return (
+          <div>
+            <span className="font-black text-xs text-[#211B18]">{formatMetric(r.weightLiters, 2, ' L')}</span>
+            <p className="text-[10px] text-[#817A75] mt-0.5">
+              Fat: <span className="font-semibold text-[#211B18]">{formatMetric(r.fatPercentage, 1, '%')}</span> • SNF:{' '}
+              <span className="font-semibold text-[#211B18]">{formatMetric(r.snfPercentage, 1, '%')}</span>
+              {clrFormatted !== null ? ` • CLR: ${clrFormatted}` : ''}
             </p>
-          )}
-        </div>
-      ),
+            {(r.weightSource || r.fatSource || r.snfSource) && (
+              <p className="text-[9px] font-mono text-[#817A75]">
+                Src: {r.weightSource || 'M'}/{r.fatSource || 'M'}/{r.snfSource || 'M'}
+              </p>
+            )}
+          </div>
+        )
+      },
     },
     {
       key: 'totalAmount',
       header: 'Rate / Amount',
       render: (r) => (
         <div>
-          <span className="font-black text-xs text-[#FF6A00]">₹{r.totalAmount.toFixed(2)}</span>
+          <span className="font-black text-xs text-[#FF6A00]">{formatCurrency(r.totalAmount)}</span>
           <p className="text-[10px] text-[#817A75] mt-0.5">
-            @ ₹{r.appliedRatePerLiter.toFixed(2)}/L (v{r.rateChartVersion})
+            @ {formatCurrency(r.appliedRatePerLiter, '/L')} (v{r.rateChartVersion})
           </p>
         </div>
       ),
@@ -179,7 +199,7 @@ export const MilkCollectionRegister: React.FC = () => {
             size="sm"
             onClick={() => {
               setSelectedTxn(r)
-              setNewWeightInput(r.weightLiters.toString())
+              setNewWeightInput(r.weightLiters != null ? String(r.weightLiters) : '')
               setShowAdjustModal(true)
             }}
             leftIcon={<Edit3 size={12} />}
@@ -222,24 +242,28 @@ export const MilkCollectionRegister: React.FC = () => {
     {
       key: 'milkCategory',
       header: 'Category / Qty',
-      render: (s) => (
-        <div className="text-xs">
-          <span className="font-bold">{s.milkCategory}</span> • {Number(s.quantityLiters).toFixed(2)} L
-          {s.fatPercentage != null && (
-            <p className="text-[10px] text-[#817A75]">
-              Fat {Number(s.fatPercentage).toFixed(1)}% {s.snfPercentage != null ? `/ SNF ${Number(s.snfPercentage).toFixed(1)}%` : ''}
-            </p>
-          )}
-        </div>
-      ),
+      render: (s) => {
+        const fatFormatted = formatNumber(s.fatPercentage, 1)
+        const snfFormatted = formatNumber(s.snfPercentage, 1)
+        return (
+          <div className="text-xs">
+            <span className="font-bold">{s.milkCategory}</span> • {formatMetric(s.quantityLiters, 2, ' L')}
+            {fatFormatted !== null && (
+              <p className="text-[10px] text-[#817A75]">
+                Fat {fatFormatted}% {snfFormatted !== null ? `/ SNF ${snfFormatted}%` : ''}
+              </p>
+            )}
+          </div>
+        )
+      },
     },
     {
       key: 'totalAmount',
       header: 'Sale Rate / Debit Value',
       render: (s) => (
         <div>
-          <span className="font-black text-xs text-rose-600">₹{Number(s.totalAmount).toFixed(2)}</span>
-          <p className="text-[10px] text-[#817A75]">@ ₹{Number(s.appliedRatePerLiter).toFixed(2)}/L</p>
+          <span className="font-black text-xs text-rose-600">{formatCurrency(s.totalAmount)}</span>
+          <p className="text-[10px] text-[#817A75]">@ {formatCurrency(s.appliedRatePerLiter, '/L')}</p>
         </div>
       ),
     },
@@ -388,21 +412,25 @@ export const MilkCollectionRegister: React.FC = () => {
                 <div>
                   <span className="text-[#817A75]">Quantity Taken:</span>
                   <p className="font-extrabold text-[#211B18] text-base mt-0.5">
-                    {selectedTxn.weightLiters.toFixed(1)} L
+                    {formatMetric(selectedTxn.weightLiters, 1, ' L')}
                   </p>
                 </div>
                 <div>
                   <span className="text-[#817A75]">Fat / SNF / CLR:</span>
                   <p className="font-bold text-[#211B18] mt-0.5">
-                    {selectedTxn.fatPercentage.toFixed(1)}% / {selectedTxn.snfPercentage.toFixed(1)}%
-                    {selectedTxn.clrDensity != null ? ` / CLR ${Number(selectedTxn.clrDensity).toFixed(1)}` : ''}
-                    {selectedTxn.temperatureCelsius != null ? ` (${Number(selectedTxn.temperatureCelsius).toFixed(1)}°C)` : ''}
+                    {formatMetric(selectedTxn.fatPercentage, 1, '%')} / {formatMetric(selectedTxn.snfPercentage, 1, '%')}
+                    {formatNumber(selectedTxn.clrDensity, 1) !== null
+                      ? ` / CLR ${formatNumber(selectedTxn.clrDensity, 1)}`
+                      : ''}
+                    {formatNumber(selectedTxn.temperatureCelsius, 1) !== null
+                      ? ` (${formatNumber(selectedTxn.temperatureCelsius, 1)}°C)`
+                      : ''}
                   </p>
                 </div>
                 <div>
                   <span className="text-[#817A75]">Applied Rate:</span>
                   <p className="font-bold text-[#211B18] mt-0.5">
-                    ₹{selectedTxn.appliedRatePerLiter.toFixed(2)}/L
+                    {formatCurrency(selectedTxn.appliedRatePerLiter, '/L')}
                   </p>
                 </div>
                 <div className="col-span-2 grid grid-cols-2 gap-2 pt-2 border-t border-[#F1E7E0]/60 text-[11px]">
@@ -428,7 +456,7 @@ export const MilkCollectionRegister: React.FC = () => {
                 <div className="col-span-2 pt-2 border-t border-[#F1E7E0]/60 flex items-center justify-between">
                   <span className="font-bold text-sm text-[#211B18]">Total Value Credited:</span>
                   <span className="font-black text-lg text-[#FF6A00]">
-                    ₹{selectedTxn.totalAmount.toFixed(2)}
+                    {formatCurrency(selectedTxn.totalAmount)}
                   </span>
                 </div>
               </div>

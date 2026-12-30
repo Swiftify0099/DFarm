@@ -394,6 +394,7 @@ export function buildDairyDirectorySelect(
     o.country,
     o.business_phone,
     o.business_email,
+    o.has_own_shop,
     ${timezoneSelect}, ${shiftHoursSelect},
     o.created_at,
     o.updated_at,
@@ -464,6 +465,7 @@ function mapOrganizationRowToDairyDto(row: any): Record<string, any> {
     code: row.code,
     name: row.name,
     status: normStatus,
+    hasOwnShop: Boolean(row.has_own_shop),
     databaseName,
     provisioningStatus,
     provisioningError,
@@ -1755,6 +1757,7 @@ router.post('/', authenticate, authorizeRoles('SUPER_ADMIN'), async (req: Reques
       primaryAdminName,
       primaryAdminMobile,
       bankDetails,
+      hasOwnShop: rawHasOwnShop,
       timezone: rawTimezone,
       morningShiftStartHour: rawShiftStart,
       morningShiftEndHour: rawShiftEnd,
@@ -1874,6 +1877,17 @@ router.post('/', authenticate, authorizeRoles('SUPER_ADMIN'), async (req: Reques
       parsedMcData = parsedMc.data;
     }
 
+    // Validate explicit Dairy own-shop selection BEFORE opening dairy creation transaction
+    if (typeof rawHasOwnShop !== 'boolean') {
+      res.status(400).json({
+        success: false,
+        code: 'SHOP_CONFIG_REQUIRED',
+        error: 'Please explicitly select whether this Dairy has its own shop (hasOwnShop must be true or false).',
+      });
+      return;
+    }
+    const hasOwnShop = rawHasOwnShop;
+
     const resolvedShiftStart =
       rawShiftStart !== undefined && rawShiftStart !== null && rawShiftStart !== '' && Number.isInteger(Number(rawShiftStart))
         ? Number(rawShiftStart)
@@ -1909,13 +1923,13 @@ router.post('/', authenticate, authorizeRoles('SUPER_ADMIN'), async (req: Reques
             latitude, longitude, formatted_address,
             place_id, address_line1, village_locality, city, district, state,
             postal_code, country, business_phone, business_email, timezone,
-            morning_shift_start_hour, morning_shift_end_hour, location_updated_at
+            morning_shift_start_hour, morning_shift_end_hour, has_own_shop, location_updated_at
           ) VALUES (
             $1, $2, $3, 'ACTIVE', FALSE, NULL,
             $4, $5, $6,
             $7, $8, $9, $10, $11, $12,
             $13, 'India', $14, $15, $16,
-            $17, $18, NOW()
+            $17, $18, $19, NOW()
           );`,
           [
             orgId,
@@ -1936,6 +1950,7 @@ router.post('/', authenticate, authorizeRoles('SUPER_ADMIN'), async (req: Reques
             dairyTz,
             resolvedShiftStart,
             resolvedShiftEnd,
+            hasOwnShop,
           ]
         );
 
@@ -2129,6 +2144,7 @@ router.post('/', authenticate, authorizeRoles('SUPER_ADMIN'), async (req: Reques
           dairyCode: orgCode,
           district: district || '',
           state: state || '',
+          hasOwnShop,
           hasBankDetails: !!savedBankDetails,
         },
         ipAddress: (req.headers['x-forwarded-for'] as string) || req.socket?.remoteAddress || '127.0.0.1',
@@ -2159,6 +2175,7 @@ router.post('/', authenticate, authorizeRoles('SUPER_ADMIN'), async (req: Reques
       code: orgCode,
       name: name.trim(),
       status: 'active',
+      hasOwnShop,
       databaseName: tenantDbMapping?.databaseName || undefined,
       provisioningStatus: tenantDbMapping?.provisioningStatus || 'PENDING',
       provisioningError: tenantDbMapping?.provisioningError || undefined,

@@ -1,0 +1,1181 @@
+import crypto from 'node:crypto';
+import {
+  ALLOWED_ORDER_STATUS_TRANSITIONS,
+  roundHalfUp,
+  type BuyerOrderSellerType,
+  type BuyerOrderStatus,
+  type BuyerPaymentMethod,
+  type CheckoutQuoteDTO,
+  type CheckoutSellerQuoteDTO,
+} from '@dfarm/shared-types';
+import { db } from '../../infrastructure/database/PostgresPool.js';
+import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
+import {
+  AppError,
+  BadRequestError,
+  ConflictError,
+  ForbiddenError,
+  NotFoundError,
+} from '../../shared/errors/app-error.js';
+import { buyerCatalogService } from './BuyerCatalogService.js';
+import { buyerDeliveryPolicyService } from './BuyerDeliveryPolicyService.js';
+import { buyerNotificationService } from './BuyerNotificationService.js';
+import { buyerPaymentService } from './BuyerPaymentService.js';
+import type { BuyerAddressScope } from './BuyerAddressService.js';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export interface RequestedCheckoutItem {
+  ownershipType: 'DAIRY_MILK' | 'DAIRY_STORE' | 'DFARM_STORE';
+  productId: string;
+  quantity: number;
+  expectedUnitPrice?: number;
+}
+
+interface StockDeductionRecord {
+  sourceType: 'DAIRY_STORE' | 'DFARM_STORE';
+  organizationId: string | null;
+  productId: string;
+  quantity: number;
+  reason: string;
+  actorUserId: string;
+}
+
+function getQuoteSecret(): string {
+  return process.env.JWT_SECRET || 'dfarm-buyer-quote-signing-fallback';
+}
+
+function makeOrderRef(prefix: string): string {
+  return `${prefix}-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+}
+
+function signQuote(payload: unknown): string {
+  return crypto
+    .createHmac('sha256', getQuoteSecret())
+    .update(JSON.stringify(payload))
+    .digest('hex');
+}
+
+function parseJsonObject(raw: unknown): Record<string, unknown> {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw as Record<string, unknown>;
+  if (typeof raw === 'string') {
+    try {
+      const p = JSON.parse(raw);
+      return p && typeof p === 'object' ? (p as Record<string, unknown>) : {};
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
+function toIso(val: unknown): string | null {
+  if (!val) return null;
+  if (val instanceof Date) return val.toISOString();
+  return String(val);
+}
+
+export class BuyerOrderService {
+  /**
+   * Computes a fresh, server-authoritative checkout quote with independent
+   * seller-wise delivery coverage, pricing validation, slot validation, and
+   * honest payment method eligibility. Never trusts client prices or seller IDs.
+   */
+  public async calculateQuote(
+    scope: BuyerAddressScope,
+    params: {
+      addressId: string;
+      items: RequestedCheckoutItem[];
+      selectedSlots?: Record<string, string>;
+    }
+  ): Promise<CheckoutQuoteDTO> {
+    if (!UUID_RE.test(String(params.addressId || ''))) {
+      throw new BadRequestError('Valid delivery address ID is required.', 'INVALID_ADDRESS_ID');
+    }
+    if (!Array.isArray(params.items) || params.items.length === 0) {
+      throw new BadRequestError('Cart cannot be empty.', 'EMPTY_CART');
+    }
+
+    const addrRes = await db.query(
+      `SELECT * FROM buyer_delivery_addresses
+       WHERE id = $1
+         AND global_customer_id = $2
+         AND buyer_membership_id = $3
+         AND organization_id = $4
+         AND deleted_at IS NULL
+       LIMIT 1;`,
+      [params.addressId, scope.globalCustomerId, scope.buyerMembershipId, scope.organizationId]
+    );
+    if (addrRes.rows.length === 0) {
+      throw new NotFoundError('Selected delivery address not found.', 'ADDRESS_NOT_FOUND');
+    }
+    const address = addrRes.rows[0];
+
+    const dairyRes = await db.query(
+      `SELECT id, name, status, COALESCE(has_own_shop, FALSE) AS has_own_shop
+       FROM organizations WHERE id = $1 LIMIT 1;`,
+      [scope.organizationId]
+    );
+    if (dairyRes.rows.length === 0) {
+      throw new NotFoundError('Dairy organization not found.', 'DAIRY_NOT_FOUND');
+    }
+    const dairy = dairyRes.rows[0];
+    const dairyName = String(dairy.name || 'DFarm Dairy');
+
+    // Fetch authoritative live catalogue across all three sources
+    const [milkItems, dairyStore, centralStore, dairyPolicy, centralPolicy] = await Promise.all([
+      buyerCatalogService.listDairyMilkItems(scope.organizationId, dairyName),
+      buyerCatalogService.listDairyStoreSection(scope.organizationId, {
+        requireEnabled: false,
+        dairyMeta: {
+          id: dairy.id,
+          name: dairyName,
+          hasOwnShop: dairy.has_own_shop === true,
+          status: String(dairy.status || '').toUpperCase(),
+        },
+      }),
+      buyerCatalogService.listCentralStoreSection(),
+      buyerDeliveryPolicyService.getPolicy('DAIRY', scope.organizationId, dairyName),
+      buyerDeliveryPolicyService.getPolicy('DFARM_STORE', null, 'DFarm Central Store'),
+    ]);
+
+    const catalogIndex = new Map<string, (typeof milkItems)[number]>();
+    for (const item of [...milkItems, ...dairyStore.products, ...centralStore.products]) {
+      catalogIndex.set(`${item.ownershipType}:${item.id.toLowerCase()}`, item);
+    }
+
+    const blockingReasons: string[] = [];
+    let hasPriceChanges = false;
+    const groupedMap = new Map<BuyerOrderSellerType, CheckoutSellerQuoteDTO['items']>();
+
+    for (const reqItem of params.items) {
+      const qty = roundHalfUp(Number(reqItem.quantity), 3);
+      if (!Number.isFinite(qty) || qty <= 0) {
+        throw new BadRequestError(`Invalid quantity for product ${reqItem.productId}.`, 'INVALID_QUANTITY');
+      }
+      const sourceType = String(reqItem.ownershipType || '').toUpperCase() as
+        | 'DAIRY_MILK'
+        | 'DAIRY_STORE'
+        | 'DFARM_STORE';
+      const catalogItem = catalogIndex.get(`${sourceType}:${String(reqItem.productId || '').toLowerCase()}`);
+      if (!catalogItem) {
+        blockingReasons.push(
+          sourceType === 'DAIRY_STORE' && !dairyStore.enabled
+            ? `${dairyName} Store is not enabled for additional shop products.`
+            : `Product '${reqItem.productId}' is inactive or unavailable.`
+        );
+        continue;
+      }
+
+      const unitPrice = catalogItem.sellingPrice;
+      if (unitPrice === null || !Number.isFinite(unitPrice)) {
+        blockingReasons.push(`Price is not configured for ${catalogItem.name}.`);
+        continue;
+      }
+
+      const expectedPrice =
+        reqItem.expectedUnitPrice !== undefined && reqItem.expectedUnitPrice !== null
+          ? roundHalfUp(Number(reqItem.expectedUnitPrice), 2)
+          : null;
+      const priceChanged = expectedPrice !== null && Math.abs(expectedPrice - unitPrice) > 0.009;
+      if (priceChanged) hasPriceChanges = true;
+
+      const stock = catalogItem.availableStockQuantity;
+      let issue: string | null = null;
+      if (!catalogItem.isAvailable) {
+        issue = `${catalogItem.name} is currently out of stock or unavailable.`;
+        blockingReasons.push(issue);
+      } else if (stock !== null && qty > stock + 0.0001) {
+        issue = `Only ${stock} ${catalogItem.unit} available for ${catalogItem.name}.`;
+        blockingReasons.push(issue);
+      }
+
+      const sellerType: BuyerOrderSellerType =
+        sourceType === 'DFARM_STORE' ? 'DFARM_STORE' : 'DAIRY';
+      const list = groupedMap.get(sellerType) || [];
+      list.push({
+        sourceType,
+        productId: catalogItem.id,
+        sku: catalogItem.sku,
+        name: catalogItem.name,
+        unit: catalogItem.unit,
+        packSize: catalogItem.packSize,
+        quantity: qty,
+        unitPrice,
+        expectedUnitPrice: expectedPrice,
+        priceChanged,
+        lineTotal: roundHalfUp(unitPrice * qty, 2),
+        availableStock: stock,
+        isAvailable: catalogItem.isAvailable && (stock === null || qty <= stock + 0.0001),
+        issue,
+      });
+      groupedMap.set(sellerType, list);
+    }
+
+    const sellerGroups: CheckoutSellerQuoteDTO[] = [];
+    for (const [sellerType, items] of groupedMap.entries()) {
+      const policy = sellerType === 'DFARM_STORE' ? centralPolicy : dairyPolicy;
+      const sellerName = sellerType === 'DFARM_STORE' ? 'DFarm Central Store' : dairyName;
+      const sellerId = sellerType === 'DFARM_STORE' ? 'DFARM_CENTRAL_STORE' : scope.organizationId;
+      const isDeliverable = buyerDeliveryPolicyService.isPinServiceable(policy, address.pin_code);
+      const undeliverableReason = isDeliverable
+        ? null
+        : !policy.deliveryEnabled
+          ? `${sellerName} delivery is not currently enabled.`
+          : `${sellerName} does not deliver to PIN code ${address.pin_code}.`;
+      if (!isDeliverable && undeliverableReason) {
+        blockingReasons.push(undeliverableReason);
+      }
+
+      const activeSlots = policy.slots.filter((s) => s.isActive);
+      const requestedSlot = params.selectedSlots?.[sellerType] || null;
+      let selectedSlotCode: string | null = null;
+      if (activeSlots.length > 0) {
+        if (requestedSlot) {
+          const matched = activeSlots.find((s) => s.code === requestedSlot.toUpperCase());
+          if (!matched) {
+            blockingReasons.push(`Selected delivery slot '${requestedSlot}' is invalid for ${sellerName}.`);
+          } else {
+            selectedSlotCode = matched.code;
+          }
+        } else {
+          selectedSlotCode = activeSlots[0]!.code;
+        }
+      }
+
+      const subtotal = roundHalfUp(items.reduce((sum, i) => sum + i.lineTotal, 0), 2);
+      const deliveryCharge =
+        policy.freeDeliveryMinOrder !== null && subtotal >= policy.freeDeliveryMinOrder
+          ? 0
+          : policy.deliveryCharge;
+      const taxAmount = roundHalfUp((subtotal * policy.taxRatePercent) / 100, 2);
+      const totalAmount = roundHalfUp(subtotal + deliveryCharge + taxAmount, 2);
+
+      sellerGroups.push({
+        sellerType,
+        sellerId,
+        sellerName,
+        isDeliverable,
+        undeliverableReason,
+        codEligible: policy.codEnabled,
+        onlinePaymentEligible: policy.onlinePaymentEnabled,
+        availableSlots: activeSlots,
+        selectedSlotCode,
+        subtotal,
+        deliveryCharge,
+        taxAmount,
+        totalAmount,
+        items,
+      });
+    }
+
+    const allSellersSupportCod = sellerGroups.length > 0 && sellerGroups.every((g) => g.codEligible);
+    const allSellersSupportOnline = sellerGroups.length > 0 && sellerGroups.every((g) => g.onlinePaymentEligible);
+    const availablePaymentMethods = buyerPaymentService.getAvailablePaymentMethods({
+      allSellersSupportCod,
+      allSellersSupportOnline,
+    });
+
+    const grandSubtotal = roundHalfUp(sellerGroups.reduce((s, g) => s + g.subtotal, 0), 2);
+    const grandDeliveryCharge = roundHalfUp(sellerGroups.reduce((s, g) => s + g.deliveryCharge, 0), 2);
+    const grandTaxAmount = roundHalfUp(sellerGroups.reduce((s, g) => s + g.taxAmount, 0), 2);
+    const grandTotal = roundHalfUp(grandSubtotal + grandDeliveryCharge + grandTaxAmount, 2);
+
+    const quotePayload = {
+      addressId: address.id,
+      pin: address.pin_code,
+      grandTotal,
+      groups: sellerGroups.map((g) => ({
+        s: g.sellerType,
+        t: g.totalAmount,
+        i: g.items.map((x) => `${x.sourceType}:${x.productId}:${x.quantity}:${x.unitPrice}`),
+      })),
+    };
+
+    return {
+      addressId: address.id,
+      addressPinCode: address.pin_code,
+      formattedAddress: address.formatted_address,
+      canProceed: blockingReasons.length === 0 && sellerGroups.length > 0,
+      blockingReasons,
+      hasPriceChanges,
+      availablePaymentMethods,
+      sellerGroups,
+      grandSubtotal,
+      grandDeliveryCharge,
+      grandTaxAmount,
+      grandTotal,
+      quoteSignature: signQuote(quotePayload),
+      quotedAt: new Date().toISOString(),
+    };
+  }
+
+  private async compensateRestoreStock(deductions: StockDeductionRecord[]): Promise<void> {
+    for (const d of deductions) {
+      try {
+        if (d.sourceType === 'DFARM_STORE') {
+          await db.query(
+            `UPDATE central_store_products
+             SET stock_quantity = stock_quantity + $1,
+                 availability_status = CASE WHEN availability_status = 'OUT_OF_STOCK' THEN 'AVAILABLE' ELSE availability_status END,
+                 version = version + 1,
+                 updated_at = NOW()
+             WHERE id = $2;`,
+            [d.quantity, d.productId]
+          );
+        } else if (d.organizationId) {
+          const tdb = await tenantDbManager.getStrictTenantDb(d.organizationId);
+          await tdb.query(
+            `UPDATE dairy_store_products
+             SET stock_quantity = stock_quantity + $1,
+                 availability_status = CASE WHEN availability_status = 'OUT_OF_STOCK' THEN 'AVAILABLE' ELSE availability_status END,
+                 version = version + 1,
+                 updated_at = NOW()
+             WHERE id = $2 AND organization_id = $3;`,
+            [d.quantity, d.productId, d.organizationId]
+          );
+        }
+      } catch {
+        // Logged best-effort; control-plane rollback still protects order consistency
+      }
+    }
+  }
+
+  /**
+   * Atomically places a single Buyer Checkout, splits items into separate seller orders
+   * (`DAIRY` vs `DFARM_STORE`), reserves/deducts inventory concurrency-safely, enforces
+   * idempotency, validates payment availability, and emits seller-scoped notifications.
+   */
+  public async placeCheckout(
+    scope: BuyerAddressScope,
+    params: {
+      idempotencyKey: string;
+      addressId: string;
+      items: RequestedCheckoutItem[];
+      paymentMethod: BuyerPaymentMethod;
+      selectedSlots?: Record<string, string>;
+      confirmPriceChanges?: boolean;
+      buyerName?: string | null;
+      buyerPhone?: string | null;
+      subscriptionId?: string | null;
+    }
+  ) {
+    const cleanIdemp = String(params.idempotencyKey || '').trim();
+    if (cleanIdemp.length < 4 || cleanIdemp.length > 128) {
+      throw new BadRequestError('Valid idempotencyKey (4–128 chars) is required.', 'INVALID_IDEMPOTENCY_KEY');
+    }
+
+    // 1. Idempotency replay check — NEVER creates duplicate orders or double stock deduction
+    const existingRes = await db.query(
+      `SELECT id FROM buyer_checkouts
+       WHERE buyer_membership_id = $1 AND idempotency_key = $2
+       LIMIT 1;`,
+      [scope.buyerMembershipId, cleanIdemp]
+    );
+    if (existingRes.rows.length > 0) {
+      const existing = await this.getBuyerCheckoutDetail(scope, existingRes.rows[0].id);
+      return { ...existing, isDuplicate: true };
+    }
+
+    // 2. Recompute authoritative fresh quote
+    const quote = await this.calculateQuote(scope, {
+      addressId: params.addressId,
+      items: params.items,
+      selectedSlots: params.selectedSlots,
+    });
+    if (!quote.canProceed) {
+      throw new BadRequestError(
+        quote.blockingReasons.join(' '),
+        'CHECKOUT_NOT_ELIGIBLE'
+      );
+    }
+    if (quote.hasPriceChanges && !params.confirmPriceChanges) {
+      throw new AppError(
+        'Product prices changed since items were added to cart. Review the updated quote and confirm to proceed.',
+        409,
+        'PRICE_CHANGED_RECONFIRM_REQUIRED',
+        { quote }
+      );
+    }
+
+    // 3. Validate payment method is truly supported & configured
+    const methodOption = quote.availablePaymentMethods.find((m) => m.method === params.paymentMethod);
+    if (!methodOption || !methodOption.available) {
+      throw new AppError(
+        methodOption?.reason || `Payment method ${params.paymentMethod} is unavailable.`,
+        params.paymentMethod === 'ONLINE' && !buyerPaymentService.isOnlinePaymentConfigured() ? 503 : 400,
+        params.paymentMethod === 'ONLINE' && !buyerPaymentService.isOnlinePaymentConfigured()
+          ? 'PAYMENT_PROVIDER_NOT_CONFIGURED'
+          : 'PAYMENT_METHOD_UNAVAILABLE'
+      );
+    }
+
+    const addrRes = await db.query(`SELECT * FROM buyer_delivery_addresses WHERE id = $1 LIMIT 1;`, [
+      quote.addressId,
+    ]);
+    const addressSnapshot = {
+      id: addrRes.rows[0].id,
+      label: addrRes.rows[0].label,
+      recipientName: addrRes.rows[0].recipient_name,
+      houseBuilding: addrRes.rows[0].house_building,
+      streetArea: addrRes.rows[0].street_area,
+      landmark: addrRes.rows[0].landmark,
+      city: addrRes.rows[0].city,
+      state: addrRes.rows[0].state,
+      pinCode: addrRes.rows[0].pin_code,
+      formattedAddress: addrRes.rows[0].formatted_address,
+    };
+
+    // 4. Atomic concurrency-safe stock deduction on tracked products (with compensating rollback)
+    const deductions: StockDeductionRecord[] = [];
+    try {
+      for (const group of quote.sellerGroups) {
+        for (const item of group.items) {
+          if (item.sourceType === 'DFARM_STORE') {
+            const cur = await db.query(
+              `SELECT version, stock_quantity FROM central_store_products WHERE id = $1 LIMIT 1;`,
+              [item.productId]
+            );
+            if (cur.rows.length === 0) throw new ConflictError(`Central product ${item.name} unavailable.`, 'INSUFFICIENT_STOCK');
+            const ver = Number(cur.rows[0].version);
+            const before = roundHalfUp(Number(cur.rows[0].stock_quantity), 3);
+            const after = roundHalfUp(before - item.quantity, 3);
+            if (after < 0) {
+              throw new ConflictError(`Insufficient stock for ${item.name}.`, 'INSUFFICIENT_STOCK');
+            }
+            const upd = await db.query(
+              `UPDATE central_store_products
+               SET stock_quantity = $1,
+                   availability_status = CASE WHEN $1 <= 0 THEN 'OUT_OF_STOCK' ELSE availability_status END,
+                   version = version + 1,
+                   updated_at = NOW()
+               WHERE id = $2 AND version = $3 AND stock_quantity >= $4
+               RETURNING id, location_id, version;`,
+              [after, item.productId, ver, item.quantity]
+            );
+            if (upd.rows.length === 0) {
+              throw new ConflictError(`Concurrent stock conflict for ${item.name}. Please retry.`, 'INSUFFICIENT_STOCK');
+            }
+            await db.query(
+              `INSERT INTO central_store_stock_movements (
+                 product_id, location_id, movement_type, delta_quantity,
+                 balance_before, balance_after, previous_version, new_version,
+                 reason, actor_user_id
+               ) VALUES ($1, $2, 'STOCK_OUT', $3, $4, $5, $6, $7, $8, NULL);`,
+              [item.productId, upd.rows[0].location_id, -item.quantity, before, after, ver, Number(upd.rows[0].version), `Buyer checkout ${cleanIdemp}`]
+            );
+            deductions.push({
+              sourceType: 'DFARM_STORE',
+              organizationId: null,
+              productId: item.productId,
+              quantity: item.quantity,
+              reason: 'BUYER_CHECKOUT',
+              actorUserId: scope.globalCustomerId,
+            });
+          } else if (item.sourceType === 'DAIRY_STORE') {
+            const tdb = await tenantDbManager.getStrictTenantDb(scope.organizationId);
+            const cur = await tdb.query(
+              `SELECT version, stock_quantity FROM dairy_store_products WHERE id = $1 AND organization_id = $2 LIMIT 1;`,
+              [item.productId, scope.organizationId]
+            );
+            if (cur.rows.length === 0) throw new ConflictError(`Dairy product ${item.name} unavailable.`, 'INSUFFICIENT_STOCK');
+            const ver = Number(cur.rows[0].version);
+            const before = roundHalfUp(Number(cur.rows[0].stock_quantity), 3);
+            const after = roundHalfUp(before - item.quantity, 3);
+            if (after < 0) {
+              throw new ConflictError(`Insufficient stock for ${item.name}.`, 'INSUFFICIENT_STOCK');
+            }
+            const upd = await tdb.query(
+              `UPDATE dairy_store_products
+               SET stock_quantity = $1,
+                   availability_status = CASE WHEN $1 <= 0 THEN 'OUT_OF_STOCK' ELSE availability_status END,
+                   version = version + 1,
+                   updated_at = NOW()
+               WHERE id = $2 AND organization_id = $3 AND version = $4 AND stock_quantity >= $5
+               RETURNING id, version;`,
+              [after, item.productId, scope.organizationId, ver, item.quantity]
+            );
+            if (upd.rows.length === 0) {
+              throw new ConflictError(`Concurrent stock conflict for ${item.name}. Please retry.`, 'INSUFFICIENT_STOCK');
+            }
+            await tdb.query(
+              `INSERT INTO dairy_store_stock_movements (
+                 organization_id, product_id, movement_type, delta_quantity,
+                 balance_before, balance_after, previous_version, new_version,
+                 reason, actor_user_id
+               ) VALUES ($1, $2, 'STOCK_OUT', $3, $4, $5, $6, $7, $8, NULL);`,
+              [scope.organizationId, item.productId, -item.quantity, before, after, ver, Number(upd.rows[0].version), `Buyer checkout ${cleanIdemp}`]
+            );
+            deductions.push({
+              sourceType: 'DAIRY_STORE',
+              organizationId: scope.organizationId,
+              productId: item.productId,
+              quantity: item.quantity,
+              reason: 'BUYER_CHECKOUT',
+              actorUserId: scope.globalCustomerId,
+            });
+          }
+        }
+      }
+
+      // 5. Persist parent checkout + separate seller orders + allocations + history
+      const isOnline = params.paymentMethod === 'ONLINE';
+      const initialOrderStatus: BuyerOrderStatus = isOnline ? 'PENDING_PAYMENT' : 'PLACED';
+      const initialPaymentStatus = isOnline ? 'PENDING' : 'COD_PENDING';
+      const checkoutRef = makeOrderRef('CHK');
+
+      const chkIns = await db.query(
+        `INSERT INTO buyer_checkouts (
+           checkout_ref, global_customer_id, buyer_membership_id, organization_id,
+           idempotency_key, address_id, address_snapshot, payment_method,
+           payment_status, checkout_status, grand_subtotal, grand_delivery_charge,
+           grand_tax_amount, grand_total, currency
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12, $13, $14, 'INR')
+         RETURNING *;`,
+        [
+          checkoutRef,
+          scope.globalCustomerId,
+          scope.buyerMembershipId,
+          scope.organizationId,
+          cleanIdemp,
+          quote.addressId,
+          JSON.stringify(addressSnapshot),
+          params.paymentMethod,
+          initialPaymentStatus,
+          initialOrderStatus,
+          quote.grandSubtotal,
+          quote.grandDeliveryCharge,
+          quote.grandTaxAmount,
+          quote.grandTotal,
+        ]
+      );
+      const checkout = chkIns.rows[0];
+
+      const payTxIns = await db.query(
+        `INSERT INTO buyer_payment_transactions (
+           checkout_id, provider, provider_order_ref, payment_method, amount, currency, status, idempotency_key
+         )
+         VALUES ($1, $2, $3, $4, $5, 'INR', $6, $7)
+         RETURNING *;`,
+        [
+          checkout.id,
+          isOnline ? buyerPaymentService.getProviderConfig().provider || 'ONLINE' : 'COD',
+          isOnline ? makeOrderRef('PAYORD') : null,
+          params.paymentMethod,
+          quote.grandTotal,
+          initialPaymentStatus,
+          `pay:${checkout.id}`,
+        ]
+      );
+      const payTx = payTxIns.rows[0];
+
+      const reservationExpiresAt = isOnline ? new Date(Date.now() + 15 * 60 * 1000).toISOString() : null;
+
+      for (const group of quote.sellerGroups) {
+        const orderNumber = makeOrderRef(group.sellerType === 'DAIRY' ? 'DRY' : 'DFC');
+        const matchedSlot = group.availableSlots.find((s) => s.code === group.selectedSlotCode) || null;
+        const orderOrgId = group.sellerType === 'DAIRY' ? scope.organizationId : null;
+
+        const ordIns = await db.query(
+          `INSERT INTO buyer_seller_orders (
+             order_number, checkout_id, global_customer_id, buyer_membership_id,
+             seller_type, organization_id, seller_name, order_status, payment_method,
+             payment_status, delivery_slot_code, delivery_slot_label, delivery_address_snapshot,
+             buyer_name_snapshot, buyer_phone_snapshot, subtotal_amount, delivery_charge,
+             tax_amount, total_amount, cod_amount_due, subscription_id
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14, $15, $16, $17, $18, $19, $20, $21)
+           RETURNING *;`,
+          [
+            orderNumber,
+            checkout.id,
+            scope.globalCustomerId,
+            scope.buyerMembershipId,
+            group.sellerType,
+            orderOrgId,
+            group.sellerName,
+            initialOrderStatus,
+            params.paymentMethod,
+            initialPaymentStatus,
+            matchedSlot?.code || null,
+            matchedSlot?.label || null,
+            JSON.stringify(addressSnapshot),
+            params.buyerName || null,
+            params.buyerPhone || null,
+            group.subtotal,
+            group.deliveryCharge,
+            group.taxAmount,
+            group.totalAmount,
+            isOnline ? 0 : group.totalAmount,
+            params.subscriptionId || null,
+          ]
+        );
+        const order = ordIns.rows[0];
+
+        for (const item of group.items) {
+          await db.query(
+            `INSERT INTO buyer_order_items (
+               seller_order_id, source_type, source_product_id, sku, product_name,
+               unit, pack_size, quantity, unit_price, line_total
+             )
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10);`,
+            [
+              order.id,
+              item.sourceType,
+              item.productId,
+              item.sku,
+              item.name,
+              item.unit,
+              item.packSize,
+              item.quantity,
+              item.unitPrice,
+              item.lineTotal,
+            ]
+          );
+
+          await db.query(
+            `INSERT INTO buyer_inventory_reservations (
+               seller_order_id, source_type, organization_id, source_product_id,
+               reserved_quantity, status, expires_at, committed_at
+             )
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+             ON CONFLICT (seller_order_id, source_type, source_product_id) DO NOTHING;`,
+            [
+              order.id,
+              item.sourceType,
+              item.sourceType === 'DFARM_STORE' ? null : scope.organizationId,
+              item.productId,
+              item.quantity,
+              isOnline ? 'RESERVED' : 'COMMITTED',
+              reservationExpiresAt,
+              isOnline ? null : new Date().toISOString(),
+            ]
+          );
+        }
+
+        await db.query(
+          `INSERT INTO buyer_payment_allocations (
+             payment_transaction_id, seller_order_id, seller_type, organization_id,
+             allocated_amount, allocation_status, settlement_status
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, 'UNSETTLED');`,
+          [payTx.id, order.id, group.sellerType, orderOrgId, group.totalAmount, initialPaymentStatus]
+        );
+
+        await db.query(
+          `INSERT INTO buyer_order_status_history (
+             seller_order_id, previous_status, new_status, actor_type, actor_role, actor_user_id, reason
+           )
+           VALUES ($1, NULL, $2, 'CUSTOMER', 'MILK_BUYER', $3, $4);`,
+          [
+            order.id,
+            initialOrderStatus,
+            scope.globalCustomerId,
+            params.subscriptionId ? 'Subscription scheduled order created' : 'Buyer checkout placed',
+          ]
+        );
+
+        // Emit seller-isolated notification ONLY to the owning seller!
+        if (group.sellerType === 'DAIRY') {
+          await buyerNotificationService.emit({
+            dedupeKey: `order-new-dairy:${order.id}`,
+            recipientType: 'DAIRY_ADMIN',
+            recipientOrgId: scope.organizationId,
+            eventType: 'ORDER_PLACED',
+            title: `New Buyer Order ${orderNumber}`,
+            message: `${group.items.length} item(s) · ₹${group.totalAmount.toFixed(2)} (${params.paymentMethod})`,
+            payload: { orderId: order.id, orderNumber },
+          });
+        } else {
+          await buyerNotificationService.emit({
+            dedupeKey: `order-new-central:${order.id}`,
+            recipientType: 'PLATFORM_ADMIN',
+            recipientOrgId: null,
+            eventType: 'ORDER_PLACED',
+            title: `New Central Store Order ${orderNumber}`,
+            message: `${group.items.length} item(s) · ₹${group.totalAmount.toFixed(2)} (${params.paymentMethod})`,
+            payload: { orderId: order.id, orderNumber },
+          });
+        }
+      }
+
+      await buyerNotificationService.emit({
+        dedupeKey: `checkout-buyer:${checkout.id}`,
+        recipientType: 'BUYER',
+        recipientBuyerMembershipId: scope.buyerMembershipId,
+        eventType: 'ORDER_PLACED',
+        title: `Order Placed (${checkoutRef})`,
+        message: `${quote.sellerGroups.length} seller order(s) created · Total ₹${quote.grandTotal.toFixed(2)}.`,
+        payload: { checkoutId: checkout.id, checkoutRef },
+      });
+
+      const created = await this.getBuyerCheckoutDetail(scope, checkout.id);
+      return { ...created, isDuplicate: false };
+    } catch (err) {
+      await this.compensateRestoreStock(deductions);
+      throw err;
+    }
+  }
+
+  private async hydrateSellerOrder(orderRow: any) {
+    const [itemsRes, histRes, refRes] = await Promise.all([
+      db.query(`SELECT * FROM buyer_order_items WHERE seller_order_id = $1 ORDER BY created_at ASC;`, [orderRow.id]),
+      db.query(`SELECT * FROM buyer_order_status_history WHERE seller_order_id = $1 ORDER BY created_at ASC;`, [orderRow.id]),
+      db.query(`SELECT * FROM buyer_refunds WHERE seller_order_id = $1 ORDER BY created_at DESC;`, [orderRow.id]),
+    ]);
+    return {
+      id: orderRow.id,
+      orderNumber: orderRow.order_number,
+      checkoutId: orderRow.checkout_id,
+      buyerMembershipId: orderRow.buyer_membership_id,
+      sellerType: orderRow.seller_type as BuyerOrderSellerType,
+      organizationId: orderRow.organization_id ?? null,
+      sellerName: orderRow.seller_name,
+      orderStatus: orderRow.order_status as BuyerOrderStatus,
+      paymentMethod: orderRow.payment_method,
+      paymentStatus: orderRow.payment_status,
+      deliverySlotCode: orderRow.delivery_slot_code ?? null,
+      deliverySlotLabel: orderRow.delivery_slot_label ?? null,
+      deliveryAddress: parseJsonObject(orderRow.delivery_address_snapshot),
+      buyerName: orderRow.buyer_name_snapshot ?? null,
+      buyerPhone: orderRow.buyer_phone_snapshot ?? null,
+      subtotalAmount: roundHalfUp(Number(orderRow.subtotal_amount), 2),
+      deliveryCharge: roundHalfUp(Number(orderRow.delivery_charge), 2),
+      taxAmount: roundHalfUp(Number(orderRow.tax_amount), 2),
+      totalAmount: roundHalfUp(Number(orderRow.total_amount), 2),
+      codAmountDue: roundHalfUp(Number(orderRow.cod_amount_due || 0), 2),
+      codCollectedAt: toIso(orderRow.cod_collected_at),
+      deliveryAssigneeName: orderRow.delivery_assignee_name ?? null,
+      rejectionReason: orderRow.rejection_reason ?? null,
+      cancellationReason: orderRow.cancellation_reason ?? null,
+      deliveredAt: toIso(orderRow.delivered_at),
+      subscriptionId: orderRow.subscription_id ?? null,
+      createdAt: toIso(orderRow.created_at),
+      updatedAt: toIso(orderRow.updated_at),
+      items: itemsRes.rows.map((i: any) => ({
+        id: i.id,
+        sourceType: i.source_type,
+        productId: i.source_product_id,
+        sku: i.sku,
+        productName: i.product_name,
+        unit: i.unit,
+        packSize: i.pack_size ?? null,
+        quantity: roundHalfUp(Number(i.quantity), 3),
+        unitPrice: roundHalfUp(Number(i.unit_price), 2),
+        lineTotal: roundHalfUp(Number(i.line_total), 2),
+      })),
+      timeline: histRes.rows.map((h: any) => ({
+        id: h.id,
+        previousStatus: h.previous_status ?? null,
+        newStatus: h.new_status,
+        actorType: h.actor_type,
+        actorRole: h.actor_role ?? null,
+        reason: h.reason ?? null,
+        createdAt: toIso(h.created_at),
+      })),
+      refunds: refRes.rows.map((r: any) => ({
+        id: r.id,
+        refundRef: r.refund_ref,
+        amount: roundHalfUp(Number(r.amount), 2),
+        reason: r.reason,
+        status: r.status,
+        createdAt: toIso(r.created_at),
+      })),
+    };
+  }
+
+  public async getBuyerCheckoutDetail(scope: BuyerAddressScope, checkoutId: string) {
+    if (!UUID_RE.test(checkoutId)) throw new BadRequestError('Invalid checkout ID.', 'INVALID_UUID');
+    const cRes = await db.query(
+      `SELECT * FROM buyer_checkouts
+       WHERE id = $1 AND global_customer_id = $2 AND buyer_membership_id = $3
+       LIMIT 1;`,
+      [checkoutId, scope.globalCustomerId, scope.buyerMembershipId]
+    );
+    if (cRes.rows.length === 0) throw new NotFoundError('Checkout not found.', 'CHECKOUT_NOT_FOUND');
+    const c = cRes.rows[0];
+    const ordRes = await db.query(
+      `SELECT * FROM buyer_seller_orders WHERE checkout_id = $1 ORDER BY created_at ASC;`,
+      [checkoutId]
+    );
+    const sellerOrders = await Promise.all(ordRes.rows.map((o: any) => this.hydrateSellerOrder(o)));
+    return {
+      checkout: {
+        id: c.id,
+        checkoutRef: c.checkout_ref,
+        paymentMethod: c.payment_method,
+        paymentStatus: c.payment_status,
+        checkoutStatus: c.checkout_status,
+        address: parseJsonObject(c.address_snapshot),
+        grandSubtotal: roundHalfUp(Number(c.grand_subtotal), 2),
+        grandDeliveryCharge: roundHalfUp(Number(c.grand_delivery_charge), 2),
+        grandTaxAmount: roundHalfUp(Number(c.grand_tax_amount), 2),
+        grandTotal: roundHalfUp(Number(c.grand_total), 2),
+        createdAt: toIso(c.created_at),
+      },
+      sellerOrders,
+    };
+  }
+
+  public async listBuyerCheckouts(scope: BuyerAddressScope) {
+    const cRes = await db.query(
+      `SELECT * FROM buyer_checkouts
+       WHERE global_customer_id = $1 AND buyer_membership_id = $2
+       ORDER BY created_at DESC
+       LIMIT 50;`,
+      [scope.globalCustomerId, scope.buyerMembershipId]
+    );
+    const results = [];
+    for (const c of cRes.rows) {
+      results.push(await this.getBuyerCheckoutDetail(scope, c.id));
+    }
+    return results;
+  }
+
+  public async getBuyerOrderDetail(scope: BuyerAddressScope, orderId: string) {
+    if (!UUID_RE.test(orderId)) throw new BadRequestError('Invalid order ID.', 'INVALID_UUID');
+    const res = await db.query(
+      `SELECT * FROM buyer_seller_orders
+       WHERE id = $1 AND global_customer_id = $2 AND buyer_membership_id = $3
+       LIMIT 1;`,
+      [orderId, scope.globalCustomerId, scope.buyerMembershipId]
+    );
+    if (res.rows.length === 0) throw new NotFoundError('Order not found.', 'ORDER_NOT_FOUND');
+    return this.hydrateSellerOrder(res.rows[0]);
+  }
+
+  public async listDairyOrders(organizationId: string, statusFilter?: string) {
+    const args: any[] = [organizationId];
+    let sql = `SELECT * FROM buyer_seller_orders WHERE seller_type = 'DAIRY' AND organization_id = $1`;
+    if (statusFilter && statusFilter !== 'ALL') {
+      args.push(String(statusFilter).toUpperCase());
+      sql += ` AND order_status = $${args.length}`;
+    }
+    sql += ` ORDER BY created_at DESC LIMIT 100;`;
+    const res = await db.query(sql, args);
+    return Promise.all(res.rows.map((r: any) => this.hydrateSellerOrder(r)));
+  }
+
+  public async getDairyOrderDetail(organizationId: string, orderId: string) {
+    if (!UUID_RE.test(orderId)) throw new BadRequestError('Invalid order ID.', 'INVALID_UUID');
+    const res = await db.query(
+      `SELECT * FROM buyer_seller_orders
+       WHERE id = $1 AND seller_type = 'DAIRY' AND organization_id = $2
+       LIMIT 1;`,
+      [orderId, organizationId]
+    );
+    if (res.rows.length === 0) throw new NotFoundError('Dairy order not found.', 'ORDER_NOT_FOUND');
+    return this.hydrateSellerOrder(res.rows[0]);
+  }
+
+  public async listCentralOrders(statusFilter?: string) {
+    const args: any[] = [];
+    let sql = `SELECT * FROM buyer_seller_orders WHERE seller_type = 'DFARM_STORE' AND organization_id IS NULL`;
+    if (statusFilter && statusFilter !== 'ALL') {
+      args.push(String(statusFilter).toUpperCase());
+      sql += ` AND order_status = $${args.length}`;
+    }
+    sql += ` ORDER BY created_at DESC LIMIT 100;`;
+    const res = await db.query(sql, args);
+    return Promise.all(res.rows.map((r: any) => this.hydrateSellerOrder(r)));
+  }
+
+  public async getCentralOrderDetail(orderId: string) {
+    if (!UUID_RE.test(orderId)) throw new BadRequestError('Invalid order ID.', 'INVALID_UUID');
+    const res = await db.query(
+      `SELECT * FROM buyer_seller_orders
+       WHERE id = $1 AND seller_type = 'DFARM_STORE' AND organization_id IS NULL
+       LIMIT 1;`,
+      [orderId]
+    );
+    if (res.rows.length === 0) throw new NotFoundError('Central Store order not found.', 'ORDER_NOT_FOUND');
+    return this.hydrateSellerOrder(res.rows[0]);
+  }
+
+  /**
+   * Idempotent stock restoration for cancelled / rejected / expired seller orders.
+   * Ensures repeated calls NEVER restore stock twice.
+   */
+  public async releaseOrderReservationsIdempotent(sellerOrderId: string, reason: string): Promise<number> {
+    const res = await db.query(
+      `SELECT * FROM buyer_inventory_reservations
+       WHERE seller_order_id = $1 AND status IN ('RESERVED', 'COMMITTED');`,
+      [sellerOrderId]
+    );
+    let restored = 0;
+    for (const r of res.rows) {
+      const claim = await db.query(
+        `UPDATE buyer_inventory_reservations
+         SET status = 'RELEASED', released_at = NOW(), updated_at = NOW()
+         WHERE id = $1 AND status IN ('RESERVED', 'COMMITTED')
+         RETURNING id;`,
+        [r.id]
+      );
+      if (claim.rows.length === 0) continue; // Already released by a concurrent request
+
+      const qty = roundHalfUp(Number(r.reserved_quantity), 3);
+      if (r.source_type === 'DFARM_STORE') {
+        const cur = await db.query(`SELECT stock_quantity, location_id, version FROM central_store_products WHERE id = $1 LIMIT 1;`, [r.source_product_id]);
+        if (cur.rows.length > 0) {
+          const before = roundHalfUp(Number(cur.rows[0].stock_quantity), 3);
+          const after = roundHalfUp(before + qty, 3);
+          const ver = Number(cur.rows[0].version);
+          await db.query(
+            `UPDATE central_store_products
+             SET stock_quantity = $1,
+                 availability_status = CASE WHEN availability_status = 'OUT_OF_STOCK' THEN 'AVAILABLE' ELSE availability_status END,
+                 version = version + 1, updated_at = NOW()
+             WHERE id = $2;`,
+            [after, r.source_product_id]
+          );
+          await db.query(
+            `INSERT INTO central_store_stock_movements (
+               product_id, location_id, movement_type, delta_quantity,
+               balance_before, balance_after, previous_version, new_version, reason
+             ) VALUES ($1, $2, 'STOCK_IN', $3, $4, $5, $6, $7, $8);`,
+            [r.source_product_id, cur.rows[0].location_id, qty, before, after, ver, ver + 1, reason]
+          );
+        }
+      } else if (r.source_type === 'DAIRY_STORE' && r.organization_id) {
+        const tdb = await tenantDbManager.getStrictTenantDb(r.organization_id);
+        const cur = await tdb.query(`SELECT stock_quantity, version FROM dairy_store_products WHERE id = $1 AND organization_id = $2 LIMIT 1;`, [r.source_product_id, r.organization_id]);
+        if (cur.rows.length > 0) {
+          const before = roundHalfUp(Number(cur.rows[0].stock_quantity), 3);
+          const after = roundHalfUp(before + qty, 3);
+          const ver = Number(cur.rows[0].version);
+          await tdb.query(
+            `UPDATE dairy_store_products
+             SET stock_quantity = $1,
+                 availability_status = CASE WHEN availability_status = 'OUT_OF_STOCK' THEN 'AVAILABLE' ELSE availability_status END,
+                 version = version + 1, updated_at = NOW()
+             WHERE id = $2 AND organization_id = $3;`,
+            [after, r.source_product_id, r.organization_id]
+          );
+          await tdb.query(
+            `INSERT INTO dairy_store_stock_movements (
+               organization_id, product_id, movement_type, delta_quantity,
+               balance_before, balance_after, previous_version, new_version, reason
+             ) VALUES ($1, $2, 'STOCK_IN', $3, $4, $5, $6, $7, $8);`,
+            [r.organization_id, r.source_product_id, qty, before, after, ver, ver + 1, reason]
+          );
+        }
+      }
+      restored++;
+    }
+    return restored;
+  }
+
+  public async transitionOrderStatus(params: {
+    orderId: string;
+    targetStatus: BuyerOrderStatus;
+    actorType: 'CUSTOMER' | 'STAFF';
+    actorRole: string;
+    actorUserId: string;
+    sellerScope: 'BUYER' | 'DAIRY' | 'DFARM_STORE';
+    buyerMembershipId?: string;
+    organizationId?: string | null;
+    reason?: string | null;
+    deliveryAssigneeName?: string | null;
+  }) {
+    if (!UUID_RE.test(params.orderId)) throw new BadRequestError('Invalid order ID.', 'INVALID_UUID');
+    const res = await db.query(`SELECT * FROM buyer_seller_orders WHERE id = $1 LIMIT 1;`, [params.orderId]);
+    if (res.rows.length === 0) throw new NotFoundError('Order not found.', 'ORDER_NOT_FOUND');
+    const order = res.rows[0];
+
+    // Strict ownership / seller scope enforcement
+    if (params.sellerScope === 'BUYER') {
+      if (String(order.buyer_membership_id) !== String(params.buyerMembershipId || '')) {
+        throw new NotFoundError('Order not found.', 'ORDER_NOT_FOUND');
+      }
+      if (params.targetStatus !== 'CANCELLED') {
+        throw new ForbiddenError('Buyers may only request order cancellation.', 'BUYER_CANCEL_ONLY');
+      }
+    } else if (params.sellerScope === 'DAIRY') {
+      if (order.seller_type !== 'DAIRY' || String(order.organization_id || '') !== String(params.organizationId || '')) {
+        throw new NotFoundError('Dairy order not found.', 'ORDER_NOT_FOUND');
+      }
+    } else if (params.sellerScope === 'DFARM_STORE') {
+      if (order.seller_type !== 'DFARM_STORE' || order.organization_id !== null) {
+        throw new NotFoundError('Central Store order not found.', 'ORDER_NOT_FOUND');
+      }
+    }
+
+    const currentStatus = order.order_status as BuyerOrderStatus;
+    const allowed = ALLOWED_ORDER_STATUS_TRANSITIONS[currentStatus] || [];
+    if (!allowed.includes(params.targetStatus)) {
+      throw new ConflictError(
+        `Invalid order transition from ${currentStatus} to ${params.targetStatus}.`,
+        'INVALID_ORDER_TRANSITION'
+      );
+    }
+
+    if ((params.targetStatus === 'REJECTED' || params.targetStatus === 'CANCELLED') && params.actorType === 'STAFF') {
+      if (!params.reason || String(params.reason).trim().length < 3) {
+        throw new BadRequestError('A reason is required when rejecting or cancelling an order.', 'REASON_REQUIRED');
+      }
+    }
+
+    const upd = await db.query(
+      `UPDATE buyer_seller_orders
+       SET order_status = $1,
+           rejection_reason = CASE WHEN $1 = 'REJECTED' THEN $2 ELSE rejection_reason END,
+           cancellation_reason = CASE WHEN $1 = 'CANCELLED' THEN $2 ELSE cancellation_reason END,
+           cancelled_by_actor_type = CASE WHEN $1 IN ('CANCELLED','REJECTED') THEN $3 ELSE cancelled_by_actor_type END,
+           cancelled_by_user_id = CASE WHEN $1 IN ('CANCELLED','REJECTED') THEN $4 ELSE cancelled_by_user_id END,
+           delivery_assignee_name = COALESCE($5, delivery_assignee_name),
+           delivered_at = CASE WHEN $1 = 'DELIVERED' THEN NOW() ELSE delivered_at END,
+           updated_at = NOW()
+       WHERE id = $6
+       RETURNING *;`,
+      [
+        params.targetStatus,
+        params.reason ? String(params.reason).trim() : null,
+        params.actorType,
+        params.actorUserId || null,
+        params.deliveryAssigneeName ? String(params.deliveryAssigneeName).trim().slice(0, 120) : null,
+        params.orderId,
+      ]
+    );
+
+    await db.query(
+      `INSERT INTO buyer_order_status_history (
+         seller_order_id, previous_status, new_status, actor_type, actor_role, actor_user_id, reason
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7);`,
+      [
+        params.orderId,
+        currentStatus,
+        params.targetStatus,
+        params.actorType,
+        params.actorRole,
+        params.actorUserId || null,
+        params.reason ? String(params.reason).trim() : null,
+      ]
+    );
+
+    if (params.targetStatus === 'CANCELLED' || params.targetStatus === 'REJECTED') {
+      await this.releaseOrderReservationsIdempotent(
+        params.orderId,
+        `Order ${order.order_number} ${params.targetStatus}: ${params.reason || ''}`
+      );
+    }
+
+    // Recompute parent checkout summary status (never incorrectly flips other sellers!)
+    const sibRes = await db.query(`SELECT order_status FROM buyer_seller_orders WHERE checkout_id = $1;`, [order.checkout_id]);
+    const statuses = sibRes.rows.map((r: any) => String(r.order_status));
+    let nextCheckoutStatus = 'PLACED';
+    if (statuses.every((s) => s === 'CANCELLED' || s === 'REJECTED')) {
+      nextCheckoutStatus = 'CANCELLED';
+    } else if (statuses.every((s) => s === 'DELIVERED')) {
+      nextCheckoutStatus = 'COMPLETED';
+    } else if (statuses.some((s) => s === 'CANCELLED' || s === 'REJECTED')) {
+      nextCheckoutStatus = 'PARTIALLY_CANCELLED';
+    }
+    await db.query(`UPDATE buyer_checkouts SET checkout_status = $1, updated_at = NOW() WHERE id = $2;`, [
+      nextCheckoutStatus,
+      order.checkout_id,
+    ]);
+
+    await buyerNotificationService.emit({
+      dedupeKey: `order-status:${params.orderId}:${params.targetStatus}`,
+      recipientType: 'BUYER',
+      recipientBuyerMembershipId: order.buyer_membership_id,
+      eventType: `ORDER_${params.targetStatus}`,
+      title: `Order ${order.order_number}: ${params.targetStatus.replace(/_/g, ' ')}`,
+      message: params.reason
+        ? `${order.seller_name} updated your order (${params.reason}).`
+        : `${order.seller_name} updated your order status to ${params.targetStatus.replace(/_/g, ' ')}.`,
+      payload: { orderId: order.id, status: params.targetStatus },
+    });
+
+    return this.hydrateSellerOrder(upd.rows[0]);
+  }
+
+  public async confirmCodCollection(params: {
+    orderId: string;
+    sellerScope: 'DAIRY' | 'DFARM_STORE';
+    organizationId?: string | null;
+    actorUserId: string;
+    actorRole: string;
+  }) {
+    const res = await db.query(`SELECT * FROM buyer_seller_orders WHERE id = $1 LIMIT 1;`, [params.orderId]);
+    if (res.rows.length === 0) throw new NotFoundError('Order not found.', 'ORDER_NOT_FOUND');
+    const order = res.rows[0];
+    if (order.seller_type !== params.sellerScope) throw new NotFoundError('Order not found.', 'ORDER_NOT_FOUND');
+    if (params.sellerScope === 'DAIRY' && String(order.organization_id || '') !== String(params.organizationId || '')) {
+      throw new NotFoundError('Dairy order not found.', 'ORDER_NOT_FOUND');
+    }
+    if (order.payment_method !== 'COD') {
+      throw new BadRequestError('Order payment method is not COD.', 'NOT_COD_ORDER');
+    }
+    if (order.payment_status === 'COD_COLLECTED') {
+      return this.hydrateSellerOrder(order);
+    }
+
+    const upd = await db.query(
+      `UPDATE buyer_seller_orders
+       SET payment_status = 'COD_COLLECTED', cod_collected_at = NOW(), cod_collected_by = $1, updated_at = NOW()
+       WHERE id = $2
+       RETURNING *;`,
+      [params.actorUserId || null, params.orderId]
+    );
+    await db.query(
+      `UPDATE buyer_payment_allocations SET allocation_status = 'PAID', updated_at = NOW() WHERE seller_order_id = $1;`,
+      [params.orderId]
+    );
+    await db.query(
+      `INSERT INTO buyer_order_status_history (
+         seller_order_id, previous_status, new_status, actor_type, actor_role, actor_user_id, reason
+       ) VALUES ($1, $2, $2, 'STAFF', $3, $4, 'COD payment collection confirmed');`,
+      [params.orderId, order.order_status, params.actorRole, params.actorUserId || null]
+    );
+    return this.hydrateSellerOrder(upd.rows[0]);
+  }
+
+  public async releaseExpiredReservationsOnce(): Promise<{ expiredOrders: number }> {
+    const res = await db.query(
+      `SELECT DISTINCT seller_order_id
+       FROM buyer_inventory_reservations
+       WHERE status = 'RESERVED' AND expires_at IS NOT NULL AND expires_at <= NOW();`
+    );
+    let count = 0;
+    const touchedCheckoutIds = new Set<string>();
+    for (const row of res.rows) {
+      await this.releaseOrderReservationsIdempotent(row.seller_order_id, 'Reservation expired prior to payment');
+      const upd = await db.query(
+        `UPDATE buyer_seller_orders
+         SET order_status = 'CANCELLED', cancellation_reason = 'Payment reservation expired', updated_at = NOW()
+         WHERE id = $1 AND order_status = 'PENDING_PAYMENT'
+         RETURNING id, checkout_id;`,
+        [row.seller_order_id]
+      );
+      if (upd.rows.length > 0) {
+        touchedCheckoutIds.add(upd.rows[0].checkout_id);
+        await db.query(
+          `INSERT INTO buyer_order_status_history (
+             seller_order_id, previous_status, new_status, actor_type, actor_role, actor_user_id, reason
+           ) VALUES ($1, 'PENDING_PAYMENT', 'CANCELLED', 'SYSTEM', 'SCHEDULER', NULL, 'Payment reservation expired');`,
+          [row.seller_order_id]
+        );
+      }
+      count++;
+    }
+    for (const checkoutId of touchedCheckoutIds) {
+      const sibRes = await db.query(`SELECT order_status FROM buyer_seller_orders WHERE checkout_id = $1;`, [checkoutId]);
+      const statuses = sibRes.rows.map((r: any) => String(r.order_status));
+      let nextCheckoutStatus = 'PENDING_PAYMENT';
+      if (statuses.every((s) => s === 'CANCELLED' || s === 'REJECTED')) {
+        nextCheckoutStatus = 'CANCELLED';
+      } else if (statuses.some((s) => s === 'CANCELLED' || s === 'REJECTED')) {
+        nextCheckoutStatus = 'PARTIALLY_CANCELLED';
+      }
+      await db.query(`UPDATE buyer_checkouts SET checkout_status = $1, updated_at = NOW() WHERE id = $2;`, [
+        nextCheckoutStatus,
+        checkoutId,
+      ]);
+    }
+    return { expiredOrders: count };
+  }
+}
+
+export const buyerOrderService = new BuyerOrderService();

@@ -4,6 +4,7 @@ export interface TokenClaims {
     organizationId?: string;
     centerId?: string;
     globalCustomerId?: string;
+    buyerMembershipId?: string;
     personId?: string;
     mobileDeviceId?: string;
     mobileDeviceSlot?: 'PRIMARY' | 'SECONDARY';

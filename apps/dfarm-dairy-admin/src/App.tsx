@@ -28,6 +28,9 @@ const PendingApprovals = lazy(() =>
 const CustomerDirectory = lazy(() =>
   import('@/pages/customers/CustomerDirectory').then((m) => ({ default: m.CustomerDirectory }))
 )
+const BuyerManagement = lazy(() =>
+  import('@/pages/customers/BuyerManagement').then((m) => ({ default: m.BuyerManagement }))
+)
 const CustomerDetail = lazy(() =>
   import('@/pages/customers/CustomerDetail').then((m) => ({ default: m.CustomerDetail }))
 )
@@ -59,6 +62,12 @@ const BillingManagement = lazy(() =>
 )
 const FeedInventory = lazy(() =>
   import('@/pages/feed/FeedInventory').then((m) => ({ default: m.FeedInventory }))
+)
+const DairyStoreProducts = lazy(() =>
+  import('@/pages/store/DairyStoreProducts').then((m) => ({ default: m.DairyStoreProducts }))
+)
+const DairyOrdersPage = lazy(() =>
+  import('@/pages/store/DairyOrdersPage').then((m) => ({ default: m.DairyOrdersPage }))
 )
 const PaymentRegister = lazy(() =>
   import('@/pages/payments/PaymentRegister').then((m) => ({ default: m.PaymentRegister }))
@@ -260,6 +269,7 @@ export function App() {
                 <Route path="dashboard" element={<StaffOnlyRoute><Dashboard /></StaffOnlyRoute>} />
                 <Route path="customers/approvals" element={<StaffOnlyRoute requiredAnyPermissions={['customers:approve', 'customers:reconcile', 'APPROVE_REGISTRATIONS']}><PendingApprovals /></StaffOnlyRoute>} />
                 <Route path="customers/directory" element={<StaffOnlyRoute requiredAnyPermissions={['customers:read']}><CustomerDirectory /></StaffOnlyRoute>} />
+                <Route path="customers/buyers" element={<StaffOnlyRoute requiredAnyPermissions={['customers:buyer_read', 'customers:buyer_manage']}><BuyerManagement /></StaffOnlyRoute>} />
                 <Route path="customers/detail/:id" element={<StaffOnlyRoute requiredAnyPermissions={['customers:read']}><CustomerDetail /></StaffOnlyRoute>} />
                 <Route path="biometrics/face-enrollment" element={<StaffOnlyRoute requiredAnyPermissions={['biometrics:manage', 'customers:identify_face', 'MANAGE_FACE_ENROLLMENT']}><FaceEnrollmentList /></StaffOnlyRoute>} />
                 <Route path="rfid/cards" element={<StaffOnlyRoute requiredAnyPermissions={['rfid:manage', 'rfid:manage_dairy_debit_cards', 'MANAGE_RFID']}><RfidManagement /></StaffOnlyRoute>} />
@@ -277,6 +287,8 @@ export function App() {
                 <Route path="cash-bank-book" element={<StaffOnlyRoute requiredAnyPermissions={['accounts:cashbook_read', 'reports:dairy_read', 'billing:read']}><CashBankBook /></StaffOnlyRoute>} />
                 <Route path="feed/inventory" element={<StaffOnlyRoute requiredAnyPermissions={['feed:manage', 'feed:sale', 'feed:read', 'MANAGE_FEED_INVENTORY']}><FeedInventory /></StaffOnlyRoute>} />
                 <Route path="feed/sales" element={<StaffOnlyRoute requiredAnyPermissions={['feed:sale', 'feed:manage', 'feed:sell', 'RECORD_FEED_SALES']}><FeedInventory /></StaffOnlyRoute>} />
+                <Route path="dairy-store/products" element={<StaffOnlyRoute requiredAnyPermissions={['dairy_store:read', 'dairy_store:manage']}><DairyStoreProducts /></StaffOnlyRoute>} />
+                <Route path="dairy-store/orders" element={<StaffOnlyRoute requiredAnyPermissions={['dairy_orders:read', 'dairy_orders:manage']}><DairyOrdersPage /></StaffOnlyRoute>} />
                 <Route path="devices" element={<StaffOnlyRoute requiredAnyPermissions={['devices:read', 'devices:manage', 'collections:intake', 'MANAGE_DEVICES']}><DeviceManagement /></StaffOnlyRoute>} />
                 <Route path="reports" element={<StaffOnlyRoute requiredAnyPermissions={['reports:dairy_read', 'reports:read', 'VIEW_REPORTS']}><ReportsHub /></StaffOnlyRoute>} />
                 <Route path="staff" element={<StaffOnlyRoute requiredAnyPermissions={['dairy:read_staff', 'dairy:manage_staff', 'MANAGE_STAFF']}><StaffManagement /></StaffOnlyRoute>} />

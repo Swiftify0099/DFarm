@@ -40,6 +40,8 @@ export default function StaffDairySelectScreen() {
       const session = await selectContext({ contextId: selectedId, proofToken });
       if (session.actorType === 'STAFF') {
         router.replace('/(staff)' as any);
+      } else if (session.role === 'MILK_BUYER') {
+        router.replace('/(buyer)' as any);
       } else {
         router.replace('/(main)');
       }

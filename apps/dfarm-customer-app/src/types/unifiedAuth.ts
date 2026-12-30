@@ -4,6 +4,7 @@ export type MobileDeviceStatus = 'ACTIVE' | 'REVOKED';
 
 export type UnifiedRoutingDecision =
   | 'DIRECT_FARMER_DASHBOARD'
+  | 'DIRECT_BUYER_DASHBOARD'
   | 'CUSTOMER_SELECT_DAIRY'
   | 'CUSTOMER_PENDING_APPROVAL'
   | 'CUSTOMER_MEMBERSHIP_BLOCKED'
@@ -53,7 +54,7 @@ export interface MobileSecurityAlert {
 
 export interface UnifiedAccountContext {
   contextId: string;
-  contextType: 'FARMER' | 'STAFF';
+  contextType: 'FARMER' | 'STAFF' | 'BUYER';
   actorType: UnifiedActorType;
   role: string;
   displayName: string;
@@ -66,6 +67,7 @@ export interface UnifiedAccountContext {
   centerCode?: string | null;
   centerIds?: string[];
   tenantCustomerId?: string;
+  buyerMembershipId?: string;
   globalCustomerId?: string;
   farmerCode?: string | null;
   staffUserId?: string;
@@ -84,12 +86,14 @@ export interface UnifiedSessionPayload {
   isRegistered: boolean;
   personId: string;
   globalCustomerId?: string | null;
+  buyerMembershipId?: string | null;
   mobileDeviceId: string;
   mobileDeviceSlot: MobileDeviceSlot;
   selectedContext: UnifiedAccountContext;
   memberships?: any[];
   user: Record<string, any>;
   customer?: Record<string, any>;
+  buyer?: Record<string, any>;
   staff?: Record<string, any>;
   device?: MaskedMobileDevice;
   activeDevices?: MaskedMobileDevice[];
@@ -115,6 +119,7 @@ export interface UnifiedOtpVerifyResponse extends Partial<UnifiedSessionPayload>
   memberships?: any[];
   membershipStatus?: string;
   blockedFarmerContexts?: UnifiedAccountContext[];
+  blockedBuyerContexts?: UnifiedAccountContext[];
   device?: MaskedMobileDevice;
   activeDevices?: MaskedMobileDevice[];
   unreadAlertsCount?: number;

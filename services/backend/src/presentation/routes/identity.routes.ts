@@ -1,7 +1,7 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { GetFaceTemplatesUseCase } from '../../application/use-cases/index.js';
 import { authenticate } from '../middleware/authenticate.js';
-import { authorizePermission } from '../middleware/authorize.js';
+import { authorizePermission, isMilkBuyerActor } from '../middleware/authorize.js';
 import { Aes256GcmBiometricEncryptor } from '../../infrastructure/security/Aes256GcmBiometricEncryptor.js';
 import { PostgresCustomerRepository } from '../../infrastructure/repositories/PostgresCustomerRepository.js';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
@@ -160,6 +160,14 @@ router.get('/face/readiness', authenticate, async (_req: Request, res: Response)
 // 2. Real Neural Inference Endpoint for Mobile & Kiosk (OpenCV YuNet + SFace INT8)
 router.post('/face/detect-and-embed', authenticate, async (req: Request, res: Response, _next: NextFunction): Promise<void> => {
   try {
+    if (isMilkBuyerActor(req.user)) {
+      res.status(403).json({
+        success: false,
+        code: 'BIOMETRIC_FORBIDDEN',
+        error: 'Milk Buyer accounts cannot access face biometric endpoints.',
+      });
+      return;
+    }
     const { imageBase64 } = req.body;
     if (!imageBase64 || typeof imageBase64 !== 'string') {
       res.status(400).json({
@@ -404,6 +412,14 @@ router.post(
     let resolvedTargetCustomer: any = null;
 
     let effectiveTargetId = targetCustomerId;
+    if (isMilkBuyerActor(req.user)) {
+      res.status(403).json({
+        success: false,
+        code: 'BIOMETRIC_FORBIDDEN',
+        error: 'Milk Buyer accounts cannot access face verification endpoints.',
+      });
+      return;
+    }
     if (req.user?.actorType === 'CUSTOMER' || req.user?.role === 'FARMER_CUSTOMER') {
       if (
         targetCustomerId &&

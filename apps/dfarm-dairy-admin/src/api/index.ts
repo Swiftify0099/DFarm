@@ -4697,4 +4697,270 @@ export const api = {
       return res.data
     },
   },
+
+  // Milk Buyer Management (Independent of Farmer Directory / Collection)
+  buyers: {
+    list: async (params?: { search?: string; status?: string }) => {
+      const qs = new URLSearchParams()
+      if (params?.search?.trim()) qs.set('search', params.search.trim())
+      if (params?.status && params.status !== 'ALL') qs.set('status', params.status)
+      const query = qs.toString() ? `?${qs.toString()}` : ''
+      const res = await apiRequest<{ success: boolean; count: number; data: any[] }>(
+        `/customers/buyers${query}`
+      )
+      return Array.isArray(res.data) ? res.data : []
+    },
+    getById: async (buyerMembershipId: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/customers/buyers/${encodeURIComponent(buyerMembershipId)}`
+      )
+      return res.data
+    },
+    create: async (payload: { fullName: string; mobileNumber: string }) => {
+      return apiRequest<{
+        success: boolean
+        isDuplicate: boolean
+        message: string
+        data: any
+      }>('/customers/buyers', {
+        method: 'POST',
+        body: JSON.stringify({
+          fullName: payload.fullName.trim(),
+          mobileNumber: payload.mobileNumber.trim(),
+        }),
+      })
+    },
+    suspend: async (buyerMembershipId: string, reason?: string) => {
+      return apiRequest<{ success: boolean; message: string; data: any }>(
+        `/customers/buyers/${encodeURIComponent(buyerMembershipId)}/suspend`,
+        {
+          method: 'POST',
+          body: JSON.stringify(reason ? { reason } : {}),
+        }
+      )
+    },
+    reactivate: async (buyerMembershipId: string, reason?: string) => {
+      return apiRequest<{ success: boolean; message: string; data: any }>(
+        `/customers/buyers/${encodeURIComponent(buyerMembershipId)}/reactivate`,
+        {
+          method: 'POST',
+          body: JSON.stringify(reason ? { reason } : {}),
+        }
+      )
+    },
+  },
+
+  // Dairy Store Product Management (strictly enabled when Dairy hasOwnShop = true)
+  dairyStore: {
+    resolveMediaUrl: (signedPath: string | null | undefined): string | null => {
+      if (!signedPath) return null
+      if (/^https?:\/\//i.test(signedPath)) return signedPath
+      const origin = getApiBaseUrl().replace(/\/api\/v1\/?$/, '')
+      return `${origin}${signedPath.startsWith('/') ? '' : '/'}${signedPath}`
+    },
+    getAccess: async () => {
+      const res = await apiRequest<{
+        success: boolean
+        data: {
+          organizationId: string
+          hasOwnShop: boolean
+          canRead: boolean
+          canManage: boolean
+          dairyStatus: string
+        }
+      }>('/dairy-store/access')
+      return res.data
+    },
+    listMilkOfferings: async () => {
+      const res = await apiRequest<{ success: boolean; data: any[] }>('/dairy-store/milk-offerings')
+      return Array.isArray(res.data) ? res.data : []
+    },
+    listCategories: async () => {
+      const res = await apiRequest<{ success: boolean; data: any[] }>('/dairy-store/categories')
+      return Array.isArray(res.data) ? res.data : []
+    },
+    createCategory: async (payload: { name: string; description?: string | null; sortOrder?: number }) => {
+      const res = await apiRequest<{ success: boolean; data: any }>('/dairy-store/categories', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+      return res.data
+    },
+    listProducts: async (params?: {
+      search?: string
+      categoryId?: string
+      availabilityStatus?: string
+      includeInactive?: boolean
+    }) => {
+      const qs = new URLSearchParams()
+      if (params?.search?.trim()) qs.set('search', params.search.trim())
+      if (params?.categoryId && params.categoryId !== 'ALL') qs.set('categoryId', params.categoryId)
+      if (params?.availabilityStatus && params.availabilityStatus !== 'ALL') {
+        qs.set('availabilityStatus', params.availabilityStatus)
+      }
+      if (params?.includeInactive === false) qs.set('includeInactive', 'false')
+      const query = qs.toString() ? `?${qs.toString()}` : ''
+      const res = await apiRequest<{
+        success: boolean
+        data: { products: any[]; summary: any; categories: any[] }
+      }>(`/dairy-store/products${query}`)
+      return res.data
+    },
+    createProduct: async (payload: {
+      name: string
+      sku: string
+      description?: string | null
+      categoryId?: string | null
+      sellingPrice: number
+      unit: string
+      packSize?: string | null
+      openingStock?: number
+      lowStockThreshold?: number
+      availabilityStatus?: string
+      isActive?: boolean
+    }) => {
+      const res = await apiRequest<{ success: boolean; data: any }>('/dairy-store/products', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+      return res.data
+    },
+    updateProduct: async (
+      productId: string,
+      payload: {
+        name?: string
+        description?: string | null
+        categoryId?: string | null
+        unit?: string
+        packSize?: string | null
+        lowStockThreshold?: number
+        expectedVersion?: number
+      }
+    ) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/dairy-store/products/${encodeURIComponent(productId)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        }
+      )
+      return res.data
+    },
+    updatePrice: async (productId: string, sellingPrice: number, expectedVersion?: number) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/dairy-store/products/${encodeURIComponent(productId)}/price`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ sellingPrice, expectedVersion }),
+        }
+      )
+      return res.data
+    },
+    adjustStock: async (
+      productId: string,
+      payload: { mode: 'SET' | 'DELTA'; quantity: number; expectedVersion: number; reason?: string | null }
+    ) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/dairy-store/products/${encodeURIComponent(productId)}/stock`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        }
+      )
+      return res.data
+    },
+    updateAvailability: async (productId: string, availabilityStatus: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/dairy-store/products/${encodeURIComponent(productId)}/availability`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ availabilityStatus }),
+        }
+      )
+      return res.data
+    },
+    updateStatus: async (productId: string, isActive: boolean) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/dairy-store/products/${encodeURIComponent(productId)}/status`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ isActive }),
+        }
+      )
+      return res.data
+    },
+    uploadImage: async (
+      productId: string,
+      payload: { filename: string; mimeType: string; contentBase64: string }
+    ) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/dairy-store/products/${encodeURIComponent(productId)}/image`,
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }
+      )
+      return res.data
+    },
+    listMovements: async (productId: string) => {
+      const res = await apiRequest<{ success: boolean; data: any[] }>(
+        `/dairy-store/products/${encodeURIComponent(productId)}/movements`
+      )
+      return Array.isArray(res.data) ? res.data : []
+    },
+  },
+
+  // Buyer Order Management & Delivery Policy (Prompt 5 — available for BOTH YES and NO dairies)
+  dairyOrders: {
+    getPolicy: async () => {
+      const res = await apiRequest<{ success: boolean; data: any }>('/dairy-store/delivery-policy')
+      return res.data
+    },
+    savePolicy: async (payload: any) => {
+      const res = await apiRequest<{ success: boolean; data: any }>('/dairy-store/delivery-policy', {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      })
+      return res.data
+    },
+    listOrders: async (status?: string) => {
+      const qs = status && status !== 'ALL' ? `?status=${encodeURIComponent(status)}` : ''
+      const res = await apiRequest<{ success: boolean; data: any[] }>(`/dairy-store/orders${qs}`)
+      return Array.isArray(res.data) ? res.data : []
+    },
+    transitionStatus: async (
+      orderId: string,
+      payload: { status: string; reason?: string | null; deliveryAssigneeName?: string | null }
+    ) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/dairy-store/orders/${encodeURIComponent(orderId)}/status`,
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }
+      )
+      return res.data
+    },
+    confirmCodCollected: async (orderId: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/dairy-store/orders/${encodeURIComponent(orderId)}/cod-collected`,
+        { method: 'POST' }
+      )
+      return res.data
+    },
+    initiateRefund: async (
+      orderId: string,
+      payload: { amount: number; reason: string; idempotencyKey: string }
+    ) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/dairy-store/orders/${encodeURIComponent(orderId)}/refund`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      )
+      return res.data
+    },
+    listNotifications: async () => {
+      const res = await apiRequest<{ success: boolean; data: any[] }>('/dairy-store/notifications')
+      return Array.isArray(res.data) ? res.data : []
+    },
+  },
 }

@@ -15,11 +15,43 @@ export const RATE_CHART_PERMISSIONS = [
 
 export type RateChartPermission = (typeof RATE_CHART_PERMISSIONS)[number];
 
+export const BUYER_PERMISSIONS = [
+  'buyer:profile:read',
+  'buyer:profile:update',
+  'buyer:catalog:read',
+  'buyer:address:manage',
+  'buyer:orders:create',
+  'buyer:orders:read',
+  'buyer:subscription:manage',
+  'buyer:support:create',
+] as const;
+
+export type BuyerPermission = (typeof BUYER_PERMISSIONS)[number];
+
+export const STORE_PERMISSIONS = [
+  'dairy_store:read',
+  'dairy_store:manage',
+  'dairy_orders:read',
+  'dairy_orders:manage',
+  'central_store:read',
+  'central_store:manage',
+  'central_orders:read',
+  'central_orders:manage',
+] as const;
+
+export type StorePermission = (typeof STORE_PERMISSIONS)[number];
+
 export const CORE_DAIRY_PERMISSIONS = [
   // Rate Charts (canonical granular + backward-compatible backend aliases)
   ...RATE_CHART_PERMISSIONS,
   'rate_charts:read',
   'rate_charts:manage',
+
+  // Milk Buyer self-service permissions (strictly isolated from Farmer & Staff defaults)
+  ...BUYER_PERMISSIONS,
+
+  // Store & Product Catalogue permissions (strictly isolated between Dairy Store and Central Store)
+  ...STORE_PERMISSIONS,
 
   // Staff & Permission Governance
   'dairy:read_staff',
@@ -43,6 +75,8 @@ export const CORE_DAIRY_PERMISSIONS = [
 
   // Customers & Offline Onboarding
   'customers:read',
+  'customers:buyer_read',
+  'customers:buyer_manage',
   'customers:register_provisional',
   'customers:reconcile',
   'customers:approve',
@@ -232,6 +266,48 @@ export const DAIRY_STAFF_PERMISSION_CATALOG: readonly PermissionCatalogItem[] = 
     assignableToDairyStaff: true,
   },
   {
+    key: 'customers:buyer_read',
+    label: 'View Milk Buyers',
+    description: 'View the dairy Milk Buyer directory and buyer membership status.',
+    category: 'CUSTOMERS',
+    assignableToDairyStaff: true,
+  },
+  {
+    key: 'customers:buyer_manage',
+    label: 'Manage Milk Buyers',
+    description: 'Register, suspend, and reactivate Milk Buyer memberships for this dairy.',
+    category: 'CUSTOMERS',
+    assignableToDairyStaff: true,
+  },
+  {
+    key: 'dairy_store:read',
+    label: 'View Dairy Store Products',
+    description: 'View additional non-milk Dairy Store products and stock when the dairy has its own shop.',
+    category: 'ACCOUNTS',
+    assignableToDairyStaff: true,
+  },
+  {
+    key: 'dairy_store:manage',
+    label: 'Manage Dairy Store Products',
+    description: 'Create, edit, price, upload images, and adjust stock for Dairy Store products when hasOwnShop is enabled.',
+    category: 'ACCOUNTS',
+    assignableToDairyStaff: true,
+  },
+  {
+    key: 'dairy_orders:read',
+    label: 'View Dairy Buyer Orders',
+    description: 'View incoming Milk Buyer orders assigned strictly to this dairy.',
+    category: 'ACCOUNTS',
+    assignableToDairyStaff: true,
+  },
+  {
+    key: 'dairy_orders:manage',
+    label: 'Manage Dairy Buyer Orders & Fulfilment',
+    description: 'Accept, reject, prepare, dispatch, deliver, cancel, confirm COD collection, and configure delivery coverage for this dairy.',
+    category: 'ACCOUNTS',
+    assignableToDairyStaff: true,
+  },
+  {
     key: 'rfid:manage',
     label: 'Manage Farmer RFID Cards',
     description: 'Assign, unassign, and mark farmer RFID cards lost/blocked/revoked.',
@@ -402,6 +478,8 @@ const FULL_DAIRY_ADMIN_DEFAULTS: string[] = [
   'dispatch:manage',
   'dispatch:settle',
   'customers:read',
+  'customers:buyer_read',
+  'customers:buyer_manage',
   'customers:register_provisional',
   'customers:reconcile',
   'customers:approve',
@@ -433,6 +511,10 @@ const FULL_DAIRY_ADMIN_DEFAULTS: string[] = [
   'expenses:manage',
   'feed:manage',
   'feed:sale',
+  'dairy_store:read',
+  'dairy_store:manage',
+  'dairy_orders:read',
+  'dairy_orders:manage',
   'devices:read',
   'devices:manage',
   'reports:dairy_read',
@@ -447,6 +529,10 @@ export const UNIFIED_ROLE_DEFAULT_PERMISSIONS: Record<string, readonly string[]>
   SUPER_ADMIN: [
     ...FULL_DAIRY_ADMIN_DEFAULTS,
     'platform:admin',
+    'central_store:read',
+    'central_store:manage',
+    'central_orders:read',
+    'central_orders:manage',
     'dairies:read',
     'dairies:manage',
     'admins:manage',
@@ -464,6 +550,8 @@ export const UNIFIED_ROLE_DEFAULT_PERMISSIONS: Record<string, readonly string[]>
   ],
   PLATFORM_OPERATOR: [
     'platform:admin',
+    'central_store:read',
+    'central_orders:read',
     'system:monitor',
     'monitoring:read',
     'dairies:read',
@@ -653,6 +741,7 @@ export const UNIFIED_ROLE_DEFAULT_PERMISSIONS: Record<string, readonly string[]>
     'helpdesk:create',
   ],
   GUEST_FARMER: [],
+  MILK_BUYER: [...BUYER_PERMISSIONS],
 };
 
 export interface StaffPermissionOverride {

@@ -77,6 +77,16 @@ const TenantDatabaseManagerPage = lazy(() =>
     default: m.TenantDatabaseManagerPage,
   }))
 )
+const CentralStoreProductsPage = lazy(() =>
+  import('@/features/central-store/CentralStoreProductsPage').then((m) => ({
+    default: m.CentralStoreProductsPage,
+  }))
+)
+const CentralOrdersPage = lazy(() =>
+  import('@/features/central-store/CentralOrdersPage').then((m) => ({
+    default: m.CentralOrdersPage,
+  }))
+)
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -130,6 +140,8 @@ export const App: React.FC = () => {
                 <Route path="dairies/:dairyId" element={<DairyDetailPage />} />
                 <Route path="dairies/:dairyId/database" element={<TenantDatabaseManagerPage />} />
                 <Route path="databases" element={<TenantDatabaseManagerPage />} />
+                <Route path="central-store/products" element={<CentralStoreProductsPage />} />
+                <Route path="central-store/orders" element={<CentralOrdersPage />} />
                 <Route path="admins" element={<AdminListPage />} />
                 <Route path="locations" element={<DairyLocationsPage />} />
                 <Route path="policies/rate" element={<GlobalRatePoliciesPage />} />

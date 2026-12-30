@@ -25,6 +25,10 @@ export interface AuthContext {
         customerId: string;
         farmerCode: string;
     };
+    buyerProfile?: {
+        buyerMembershipId: string;
+        globalCustomerId: string;
+    };
     token: string;
     userSupabaseClient: SupabaseClient;
 }

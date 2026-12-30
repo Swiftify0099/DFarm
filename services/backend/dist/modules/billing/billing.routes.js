@@ -10,6 +10,12 @@ import { UserRole } from '@dfarm/shared-types';
 import { CreateBillingPeriodSchema, GenerateBillsSchema, AdjustBillSchema, SubmitReviewSchema, ApproveBillSchema, FinalizeBillSchema, ListBillingPeriodsQuerySchema, BillingSchedulerRunSchema, } from '@dfarm/shared-validation';
 export const billingRouter = Router();
 billingRouter.use(authenticate);
+billingRouter.use((req, _res, next) => {
+    if (req.auth?.role === UserRole.MILK_BUYER) {
+        return next(new ForbiddenError('Milk Buyer accounts cannot access Farmer billing endpoints.', 'FARMER_ROLE_REQUIRED'));
+    }
+    next();
+});
 function resolveScopedAuth(req) {
     const auth = req.auth;
     const explicitOrgRaw = req.headers['x-dairy-tenant-id'] ||

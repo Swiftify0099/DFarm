@@ -1,0 +1,982 @@
+import React, { useMemo, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { centralStoreApi } from '@/api/client'
+import { queryKeys } from '@/api/queryKeys'
+import { useAuth } from '@/context/AuthContext'
+import { ClayBadge } from '@/components/ui/ClayBadge'
+import { ClayButton } from '@/components/ui/ClayButton'
+import { ClayInput } from '@/components/ui/ClayInput'
+import { ClayModal } from '@/components/ui/ClayModal'
+import { ClaySelect } from '@/components/ui/ClaySelect'
+import {
+  AlertTriangle,
+  Archive,
+  CheckCircle2,
+  Edit3,
+  Eye,
+  EyeOff,
+  History,
+  ImagePlus,
+  IndianRupee,
+  Package,
+  Plus,
+  RefreshCw,
+  Search,
+  ShoppingBag,
+  Warehouse,
+} from 'lucide-react'
+
+const UNIT_OPTIONS = [
+  { value: 'PACK', label: 'Pack (PACK)' },
+  { value: 'PIECE', label: 'Piece (PIECE)' },
+  { value: 'LITRE', label: 'Litre (LITRE)' },
+  { value: 'ML', label: 'Millilitre (ML)' },
+  { value: 'KG', label: 'Kilogram (KG)' },
+  { value: 'GRAM', label: 'Gram (GRAM)' },
+  { value: 'JAR', label: 'Jar (JAR)' },
+  { value: 'BOTTLE', label: 'Bottle (BOTTLE)' },
+]
+
+const AVAILABILITY_OPTIONS = [
+  { value: 'AVAILABLE', label: 'Available' },
+  { value: 'OUT_OF_STOCK', label: 'Out of Stock' },
+  { value: 'UNAVAILABLE', label: 'Temporarily Unavailable' },
+]
+
+const VISIBILITY_OPTIONS = [
+  { value: 'VISIBLE', label: 'Visible to Buyers' },
+  { value: 'HIDDEN', label: 'Hidden from Buyers' },
+]
+
+const STOCK_MODE_OPTIONS = [
+  { value: 'DELTA_ADD', label: 'Add Stock (+)' },
+  { value: 'DELTA_SUB', label: 'Reduce Stock (-)' },
+  { value: 'SET', label: 'Set Exact Stock' },
+]
+
+interface CentralFormState {
+  name: string
+  sku: string
+  description: string
+  categoryId: string
+  locationId: string
+  sellingPrice: string
+  unit: string
+  packSize: string
+  openingStock: string
+  lowStockThreshold: string
+  availabilityStatus: string
+  visibilityStatus: 'VISIBLE' | 'HIDDEN'
+  isActive: boolean
+}
+
+const EMPTY_FORM: CentralFormState = {
+  name: '',
+  sku: '',
+  description: '',
+  categoryId: '',
+  locationId: '',
+  sellingPrice: '',
+  unit: 'JAR',
+  packSize: '',
+  openingStock: '0',
+  lowStockThreshold: '10',
+  availabilityStatus: 'AVAILABLE',
+  visibilityStatus: 'VISIBLE',
+  isActive: true,
+}
+
+function readFileAsBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => {
+      const result = String(reader.result || '')
+      const commaIdx = result.indexOf(',')
+      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result)
+    }
+    reader.onerror = () => reject(new Error('Failed to read selected image file.'))
+    reader.readAsDataURL(file)
+  })
+}
+
+export const CentralStoreProductsPage: React.FC = () => {
+  const { user } = useAuth()
+  const qc = useQueryClient()
+  const isSuperAdmin = Boolean(
+    user?.permissions?.includes('central_store:manage') ||
+      user?.permissions?.includes('dairies:manage') ||
+      user?.permissions?.includes('admins:manage')
+  )
+
+  const [search, setSearch] = useState('')
+  const [categoryFilter, setCategoryFilter] = useState('ALL')
+  const [visibilityFilter, setVisibilityFilter] = useState('ALL')
+  const [availabilityFilter, setAvailabilityFilter] = useState('ALL')
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null)
+
+  const [formOpen, setFormOpen] = useState(false)
+  const [editing, setEditing] = useState<any | null>(null)
+  const [form, setForm] = useState<CentralFormState>(EMPTY_FORM)
+  const [pendingFile, setPendingFile] = useState<File | null>(null)
+
+  const [priceTarget, setPriceTarget] = useState<any | null>(null)
+  const [newPrice, setNewPrice] = useState('')
+
+  const [stockTarget, setStockTarget] = useState<any | null>(null)
+  const [stockMode, setStockMode] = useState<'DELTA_ADD' | 'DELTA_SUB' | 'SET'>('DELTA_ADD')
+  const [stockQty, setStockQty] = useState('')
+  const [stockReason, setStockReason] = useState('')
+
+  const [imageTarget, setImageTarget] = useState<any | null>(null)
+  const [uploadFile, setUploadFile] = useState<File | null>(null)
+
+  const [movementsTarget, setMovementsTarget] = useState<any | null>(null)
+
+  const filters = useMemo(
+    () => ({
+      search: search || undefined,
+      categoryId: categoryFilter !== 'ALL' ? categoryFilter : undefined,
+      visibilityStatus: visibilityFilter !== 'ALL' ? visibilityFilter : undefined,
+      availabilityStatus: availabilityFilter !== 'ALL' ? availabilityFilter : undefined,
+    }),
+    [search, categoryFilter, visibilityFilter, availabilityFilter]
+  )
+
+  const productsQuery = useQuery({
+    queryKey: queryKeys.centralStore.products(filters),
+    queryFn: () => centralStoreApi.listProducts(filters),
+  })
+
+  const movementsQuery = useQuery({
+    queryKey: queryKeys.centralStore.movements(movementsTarget?.id || ''),
+    queryFn: () => centralStoreApi.listMovements(movementsTarget.id),
+    enabled: Boolean(movementsTarget?.id),
+  })
+
+  const invalidate = () => qc.invalidateQueries({ queryKey: queryKeys.centralStore.all })
+
+  const saveMutation = useMutation({
+    mutationFn: async () => {
+      if (editing) {
+        const updated = await centralStoreApi.updateProduct(editing.id, {
+          name: form.name.trim(),
+          description: form.description.trim() || null,
+          categoryId: form.categoryId || null,
+          unit: form.unit,
+          packSize: form.packSize.trim() || null,
+          lowStockThreshold: Number(form.lowStockThreshold || 0),
+          expectedVersion: editing.version,
+        })
+        if (pendingFile) {
+          const contentBase64 = await readFileAsBase64(pendingFile)
+          await centralStoreApi.uploadImage(editing.id, {
+            filename: pendingFile.name,
+            mimeType: pendingFile.type,
+            contentBase64,
+          })
+        }
+        return updated
+      }
+      const priceNum = Number(form.sellingPrice)
+      if (!Number.isFinite(priceNum) || priceNum < 0) {
+        throw new Error('Selling price must be a non-negative number.')
+      }
+      const created = await centralStoreApi.createProduct({
+        name: form.name.trim(),
+        sku: form.sku.trim().toUpperCase(),
+        description: form.description.trim() || null,
+        categoryId: form.categoryId || null,
+        locationId: form.locationId || null,
+        sellingPrice: priceNum,
+        unit: form.unit,
+        packSize: form.packSize.trim() || null,
+        openingStock: Number(form.openingStock || 0),
+        lowStockThreshold: Number(form.lowStockThreshold || 0),
+        availabilityStatus: form.availabilityStatus,
+        visibilityStatus: form.visibilityStatus,
+        isActive: form.isActive,
+      })
+      if (pendingFile && created?.id) {
+        const contentBase64 = await readFileAsBase64(pendingFile)
+        await centralStoreApi.uploadImage(created.id, {
+          filename: pendingFile.name,
+          mimeType: pendingFile.type,
+          contentBase64,
+        })
+      }
+      return created
+    },
+    onSuccess: () => {
+      invalidate()
+      setFormOpen(false)
+      setEditing(null)
+      setPendingFile(null)
+      setForm(EMPTY_FORM)
+      setFeedback({
+        type: 'success',
+        message: editing
+          ? 'Central Store product updated.'
+          : 'Central Store product added to DFarm central warehouse.',
+      })
+    },
+    onError: (err: any) => setFeedback({ type: 'error', message: err?.message || 'Save failed.' }),
+  })
+
+  const priceMutation = useMutation({
+    mutationFn: () =>
+      centralStoreApi.updatePrice(priceTarget.id, Number(newPrice), priceTarget.version),
+    onSuccess: () => {
+      invalidate()
+      setPriceTarget(null)
+      setFeedback({ type: 'success', message: 'Central Store selling price updated.' })
+    },
+    onError: (err: any) => setFeedback({ type: 'error', message: err?.message || 'Price update failed.' }),
+  })
+
+  const stockMutation = useMutation({
+    mutationFn: () => {
+      const qtyNum = Number(stockQty)
+      if (!Number.isFinite(qtyNum) || qtyNum < 0) throw new Error('Enter a valid non-negative quantity.')
+      const mode: 'SET' | 'DELTA' = stockMode === 'SET' ? 'SET' : 'DELTA'
+      const quantity = stockMode === 'DELTA_SUB' ? -qtyNum : qtyNum
+      return centralStoreApi.adjustStock(stockTarget.id, {
+        mode,
+        quantity,
+        expectedVersion: stockTarget.version,
+        reason: stockReason.trim() || null,
+      })
+    },
+    onSuccess: () => {
+      invalidate()
+      setStockTarget(null)
+      setStockQty('')
+      setStockReason('')
+      setFeedback({ type: 'success', message: 'Central warehouse stock adjusted atomically.' })
+    },
+    onError: (err: any) => setFeedback({ type: 'error', message: err?.message || 'Stock adjustment failed.' }),
+  })
+
+  const visibilityMutation = useMutation({
+    mutationFn: ({ id, visibility }: { id: string; visibility: 'VISIBLE' | 'HIDDEN' }) =>
+      centralStoreApi.updateVisibility(id, visibility),
+    onSuccess: () => {
+      invalidate()
+      setFeedback({ type: 'success', message: 'Buyer catalogue visibility updated.' })
+    },
+    onError: (err: any) => setFeedback({ type: 'error', message: err?.message || 'Visibility update failed.' }),
+  })
+
+  const availabilityMutation = useMutation({
+    mutationFn: ({ id, status }: { id: string; status: string }) =>
+      centralStoreApi.updateAvailability(id, status),
+    onSuccess: () => {
+      invalidate()
+      setFeedback({ type: 'success', message: 'Product availability updated.' })
+    },
+    onError: (err: any) => setFeedback({ type: 'error', message: err?.message || 'Availability update failed.' }),
+  })
+
+  const statusMutation = useMutation({
+    mutationFn: ({ id, isActive }: { id: string; isActive: boolean }) =>
+      centralStoreApi.updateStatus(id, isActive),
+    onSuccess: (_data, vars) => {
+      invalidate()
+      setFeedback({
+        type: 'success',
+        message: vars.isActive ? 'Central product activated.' : 'Central product deactivated (archived).',
+      })
+    },
+    onError: (err: any) => setFeedback({ type: 'error', message: err?.message || 'Status update failed.' }),
+  })
+
+  const imageMutation = useMutation({
+    mutationFn: async () => {
+      if (!imageTarget || !uploadFile) throw new Error('Choose a JPEG, PNG, or WEBP image.')
+      if (!['image/jpeg', 'image/png', 'image/webp'].includes(uploadFile.type)) {
+        throw new Error('Only JPEG, PNG, and WEBP images are permitted.')
+      }
+      if (uploadFile.size > 5 * 1024 * 1024) throw new Error('Image must be 5 MB or smaller.')
+      const contentBase64 = await readFileAsBase64(uploadFile)
+      return centralStoreApi.uploadImage(imageTarget.id, {
+        filename: uploadFile.name,
+        mimeType: uploadFile.type,
+        contentBase64,
+      })
+    },
+    onSuccess: () => {
+      invalidate()
+      setImageTarget(null)
+      setUploadFile(null)
+      setFeedback({ type: 'success', message: 'Central product image uploaded.' })
+    },
+    onError: (err: any) => setFeedback({ type: 'error', message: err?.message || 'Image upload failed.' }),
+  })
+
+  const categories = productsQuery.data?.categories || []
+  const locations = productsQuery.data?.locations || []
+  const products = productsQuery.data?.products || []
+  const summary = productsQuery.data?.summary || {
+    totalProducts: 0,
+    activeProducts: 0,
+    inactiveProducts: 0,
+    lowStockProducts: 0,
+    outOfStockProducts: 0,
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div>
+          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#FF6A00] mb-1">
+            <Warehouse className="w-3.5 h-3.5" />
+            DFarm Commerce · Central Control Plane
+          </div>
+          <h1 className="text-2xl font-black text-[#211B18] flex items-center gap-2">
+            <ShoppingBag className="w-6 h-6 text-[#FF6A00]" />
+            Central Store Products
+          </h1>
+          <p className="text-sm text-[#817A75] mt-1">
+            Platform-owned products fulfilled by DFarm (strictly separate from tenant Dairy Stores and Dairy Milk sales).
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <ClayButton
+            variant="outline"
+            leftIcon={<RefreshCw className="w-4 h-4" />}
+            onClick={() => productsQuery.refetch()}
+          >
+            Refresh
+          </ClayButton>
+          {isSuperAdmin && (
+            <ClayButton
+              variant="primary"
+              leftIcon={<Plus className="w-4 h-4" />}
+              onClick={() => {
+                setEditing(null)
+                setForm({
+                  ...EMPTY_FORM,
+                  locationId: locations.find((l: any) => l.isDefault)?.id || '',
+                })
+                setPendingFile(null)
+                setFormOpen(true)
+              }}
+            >
+              Add Central Product
+            </ClayButton>
+          )}
+        </div>
+      </div>
+
+      {!isSuperAdmin && (
+        <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-800">
+          Read-only access: Platform Operators can inspect DFarm Central Store products, but only Super Admin can create or modify central inventory.
+        </div>
+      )}
+
+      {feedback && (
+        <div
+          className={`p-3.5 rounded-xl border text-xs font-semibold flex items-center justify-between ${
+            feedback.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-rose-50 border-rose-200 text-rose-800'
+          }`}
+        >
+          <span>{feedback.message}</span>
+          <button
+            type="button"
+            className="underline font-bold cursor-pointer"
+            onClick={() => setFeedback(null)}
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* KPI Row */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="p-4 rounded-2xl bg-white border border-[#F1E7E0] shadow-xs">
+          <div className="text-xs font-bold uppercase text-[#817A75]">Total Central SKUs</div>
+          <div className="mt-2 flex items-center justify-between">
+            <span className="text-2xl font-black text-[#211B18]">{summary.totalProducts}</span>
+            <Package className="w-5 h-5 text-[#FF6A00]" />
+          </div>
+        </div>
+        <div className="p-4 rounded-2xl bg-white border border-[#F1E7E0] shadow-xs">
+          <div className="text-xs font-bold uppercase text-[#817A75]">Active</div>
+          <div className="mt-2 flex items-center justify-between">
+            <span className="text-2xl font-black text-emerald-700">{summary.activeProducts}</span>
+            <CheckCircle2 className="w-5 h-5 text-emerald-600" />
+          </div>
+        </div>
+        <div className="p-4 rounded-2xl bg-white border border-[#F1E7E0] shadow-xs">
+          <div className="text-xs font-bold uppercase text-[#817A75]">Low Stock</div>
+          <div className="mt-2 flex items-center justify-between">
+            <span className="text-2xl font-black text-amber-700">{summary.lowStockProducts}</span>
+            <AlertTriangle className="w-5 h-5 text-amber-600" />
+          </div>
+        </div>
+        <div className="p-4 rounded-2xl bg-white border border-[#F1E7E0] shadow-xs">
+          <div className="text-xs font-bold uppercase text-[#817A75]">Out of Stock</div>
+          <div className="mt-2 flex items-center justify-between">
+            <span className="text-2xl font-black text-rose-700">{summary.outOfStockProducts}</span>
+            <Archive className="w-5 h-5 text-rose-600" />
+          </div>
+        </div>
+      </div>
+
+      {/* Filters */}
+      <div className="p-4 rounded-2xl bg-white border border-[#F1E7E0] grid grid-cols-1 md:grid-cols-4 gap-3">
+        <ClayInput
+          label="Search"
+          placeholder="Name, SKU, or category..."
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          leftIcon={<Search className="w-4 h-4" />}
+        />
+        <ClaySelect
+          label="Category"
+          value={categoryFilter}
+          onChange={(e) => setCategoryFilter(e.target.value)}
+          options={[
+            { value: 'ALL', label: 'All Categories' },
+            ...categories.map((c: any) => ({ value: c.id, label: c.name })),
+          ]}
+        />
+        <ClaySelect
+          label="Availability"
+          value={availabilityFilter}
+          onChange={(e) => setAvailabilityFilter(e.target.value)}
+          options={[
+            { value: 'ALL', label: 'All Availability' },
+            ...AVAILABILITY_OPTIONS,
+          ]}
+        />
+        <ClaySelect
+          label="Visibility"
+          value={visibilityFilter}
+          onChange={(e) => setVisibilityFilter(e.target.value)}
+          options={[
+            { value: 'ALL', label: 'All Visibility' },
+            ...VISIBILITY_OPTIONS,
+          ]}
+        />
+      </div>
+
+      {/* Table */}
+      <div className="rounded-2xl bg-white border border-[#F1E7E0] overflow-hidden">
+        {productsQuery.isLoading ? (
+          <div className="p-8 text-center text-sm text-[#817A75]">Loading central products...</div>
+        ) : products.length === 0 ? (
+          <div className="p-10 text-center space-y-2">
+            <ShoppingBag className="w-8 h-8 mx-auto text-[#817A75]/50" />
+            <div className="text-sm font-bold text-[#211B18]">No DFarm Central Store products yet</div>
+            <p className="text-xs text-[#817A75]">
+              Add central ghee, butter, paneer, or allied products managed from DFarm Central Warehouse.
+            </p>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="bg-[#FAF6F3] border-b border-[#F1E7E0] text-[11px] font-extrabold uppercase tracking-wider text-[#817A75]">
+                  <th className="py-3 px-4">Product</th>
+                  <th className="py-3 px-4">Category</th>
+                  <th className="py-3 px-4">Price</th>
+                  <th className="py-3 px-4">Unit / Pack</th>
+                  <th className="py-3 px-4">Central Stock</th>
+                  <th className="py-3 px-4">Availability</th>
+                  <th className="py-3 px-4">Visibility</th>
+                  <th className="py-3 px-4">Status</th>
+                  <th className="py-3 px-4 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#F1E7E0] text-sm">
+                {products.map((product: any) => {
+                  const imgSrc = centralStoreApi.resolveMediaUrl(product.imageUrl)
+                  return (
+                    <tr key={product.id} className="hover:bg-[#FFF5EE]/40">
+                      <td className="py-3 px-4">
+                        <div className="flex items-center gap-3">
+                          <div className="w-10 h-10 rounded-lg bg-[#FAF6F3] border border-[#F1E7E0] flex items-center justify-center overflow-hidden shrink-0">
+                            {imgSrc ? (
+                              <img src={imgSrc} alt={product.name} className="w-full h-full object-cover" />
+                            ) : (
+                              <Package className="w-4 h-4 text-[#817A75]" />
+                            )}
+                          </div>
+                          <div>
+                            <div className="font-bold text-[#211B18]">{product.name}</div>
+                            <div className="text-[11px] font-mono text-[#817A75]">
+                              {product.sku} · {product.locationCode || 'CENTRAL'} · v{product.version}
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 text-xs text-[#817A75]">
+                        {product.categoryName || 'Uncategorized'}
+                      </td>
+                      <td className="py-3 px-4 font-bold text-[#211B18]">
+                        ₹{Number(product.sellingPrice).toFixed(2)}
+                      </td>
+                      <td className="py-3 px-4 text-xs text-[#817A75]">
+                        {product.packSize ? `${product.packSize} · ` : ''}
+                        {product.unit}
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="font-bold text-[#211B18]">{Number(product.stockQuantity)}</div>
+                        {product.isOutOfStock ? (
+                          <ClayBadge variant="critical" label="Out of Stock" showIcon={false} />
+                        ) : product.isLowStock ? (
+                          <ClayBadge variant="warning" label="Low Stock" showIcon={false} />
+                        ) : null}
+                      </td>
+                      <td className="py-3 px-4">
+                        {isSuperAdmin ? (
+                          <ClaySelect
+                            aria-label={`Availability for ${product.name}`}
+                            value={product.availabilityStatus}
+                            onChange={(e) =>
+                              availabilityMutation.mutate({ id: product.id, status: e.target.value })
+                            }
+                            options={AVAILABILITY_OPTIONS}
+                          />
+                        ) : (
+                          <ClayBadge
+                            variant={product.availabilityStatus === 'AVAILABLE' ? 'active' : 'warning'}
+                            label={product.availabilityStatus}
+                            showIcon={false}
+                          />
+                        )}
+                      </td>
+                      <td className="py-3 px-4">
+                        {isSuperAdmin ? (
+                          <ClayButton
+                            size="sm"
+                            variant="outline"
+                            onClick={() =>
+                              visibilityMutation.mutate({
+                                id: product.id,
+                                visibility: product.visibilityStatus === 'VISIBLE' ? 'HIDDEN' : 'VISIBLE',
+                              })
+                            }
+                            leftIcon={
+                              product.visibilityStatus === 'VISIBLE' ? (
+                                <Eye className="w-3.5 h-3.5" />
+                              ) : (
+                                <EyeOff className="w-3.5 h-3.5" />
+                              )
+                            }
+                          >
+                            {product.visibilityStatus}
+                          </ClayButton>
+                        ) : (
+                          <ClayBadge
+                            variant={product.visibilityStatus === 'VISIBLE' ? 'info' : 'neutral'}
+                            label={product.visibilityStatus}
+                            showIcon={false}
+                          />
+                        )}
+                      </td>
+                      <td className="py-3 px-4">
+                        <ClayBadge
+                          variant={product.isActive ? 'active' : 'disabled'}
+                          label={product.isActive ? 'Active' : 'Inactive'}
+                          showIcon={false}
+                        />
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                          {isSuperAdmin && (
+                            <>
+                              <ClayButton
+                                size="sm"
+                                variant="ghost"
+                                title="Edit Product"
+                                onClick={() => {
+                                  setEditing(product)
+                                  setForm({
+                                    name: product.name || '',
+                                    sku: product.sku || '',
+                                    description: product.description || '',
+                                    categoryId: product.categoryId || '',
+                                    locationId: product.locationId || '',
+                                    sellingPrice: String(product.sellingPrice ?? 0),
+                                    unit: product.unit || 'JAR',
+                                    packSize: product.packSize || '',
+                                    openingStock: String(product.stockQuantity ?? 0),
+                                    lowStockThreshold: String(product.lowStockThreshold ?? 10),
+                                    availabilityStatus: product.availabilityStatus || 'AVAILABLE',
+                                    visibilityStatus: product.visibilityStatus || 'VISIBLE',
+                                    isActive: Boolean(product.isActive),
+                                  })
+                                  setPendingFile(null)
+                                  setFormOpen(true)
+                                }}
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                              </ClayButton>
+                              <ClayButton
+                                size="sm"
+                                variant="ghost"
+                                title="Update Price"
+                                onClick={() => {
+                                  setPriceTarget(product)
+                                  setNewPrice(String(product.sellingPrice))
+                                }}
+                              >
+                                <IndianRupee className="w-3.5 h-3.5" />
+                              </ClayButton>
+                              <ClayButton
+                                size="sm"
+                                variant="ghost"
+                                title="Adjust Stock"
+                                onClick={() => {
+                                  setStockTarget(product)
+                                  setStockMode('DELTA_ADD')
+                                  setStockQty('')
+                                  setStockReason('')
+                                }}
+                              >
+                                <Package className="w-3.5 h-3.5" />
+                              </ClayButton>
+                              <ClayButton
+                                size="sm"
+                                variant="ghost"
+                                title="Upload Image"
+                                onClick={() => {
+                                  setImageTarget(product)
+                                  setUploadFile(null)
+                                }}
+                              >
+                                <ImagePlus className="w-3.5 h-3.5" />
+                              </ClayButton>
+                              <ClayButton
+                                size="sm"
+                                variant={product.isActive ? 'danger' : 'secondary'}
+                                onClick={() =>
+                                  statusMutation.mutate({ id: product.id, isActive: !product.isActive })
+                                }
+                              >
+                                {product.isActive ? 'Deactivate' : 'Activate'}
+                              </ClayButton>
+                            </>
+                          )}
+                          <ClayButton
+                            size="sm"
+                            variant="outline"
+                            title="Stock History"
+                            onClick={() => setMovementsTarget(product)}
+                          >
+                            <History className="w-3.5 h-3.5" />
+                          </ClayButton>
+                        </div>
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Add / Edit Modal */}
+      <ClayModal
+        isOpen={formOpen}
+        onClose={() => setFormOpen(false)}
+        title={editing ? `Edit Central Product: ${editing.name}` : 'Add DFarm Central Store Product'}
+        subtitle="Stored strictly in the central control-plane database (DFARM_STORE)."
+        maxWidth="lg"
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            saveMutation.mutate()
+          }}
+          className="space-y-4"
+        >
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <ClayInput
+              label="Product Name"
+              required
+              value={form.name}
+              onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
+              placeholder="e.g., DFarm Pure Cow Ghee"
+            />
+            <ClayInput
+              label="Central SKU"
+              required
+              disabled={Boolean(editing)}
+              value={form.sku}
+              onChange={(e) => setForm((f) => ({ ...f, sku: e.target.value.toUpperCase() }))}
+              placeholder="e.g., DFARM-GHEE-500ML"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <ClaySelect
+              label="Category"
+              value={form.categoryId}
+              onChange={(e) => setForm((f) => ({ ...f, categoryId: e.target.value }))}
+              options={[
+                { value: '', label: 'Select Category (Optional)' },
+                ...categories.map((c: any) => ({ value: c.id, label: c.name })),
+              ]}
+            />
+            <ClaySelect
+              label="Unit"
+              value={form.unit}
+              onChange={(e) => setForm((f) => ({ ...f, unit: e.target.value }))}
+              options={UNIT_OPTIONS}
+            />
+          </div>
+
+          {!editing && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <ClaySelect
+                label="Central Warehouse Location"
+                value={form.locationId}
+                onChange={(e) => setForm((f) => ({ ...f, locationId: e.target.value }))}
+                options={locations.map((l: any) => ({ value: l.id, label: `${l.name} (${l.code})` }))}
+              />
+              <ClaySelect
+                label="Buyer Visibility"
+                value={form.visibilityStatus}
+                onChange={(e) =>
+                  setForm((f) => ({ ...f, visibilityStatus: e.target.value as 'VISIBLE' | 'HIDDEN' }))
+                }
+                options={VISIBILITY_OPTIONS}
+              />
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            {!editing && (
+              <ClayInput
+                label="Selling Price (₹)"
+                type="number"
+                step="0.01"
+                min="0"
+                required
+                value={form.sellingPrice}
+                onChange={(e) => setForm((f) => ({ ...f, sellingPrice: e.target.value }))}
+              />
+            )}
+            <ClayInput
+              label="Pack Size (Optional)"
+              value={form.packSize}
+              onChange={(e) => setForm((f) => ({ ...f, packSize: e.target.value }))}
+              placeholder="e.g., 500 ml / 1 kg"
+            />
+            <ClayInput
+              label="Low Stock Alert"
+              type="number"
+              step="0.001"
+              min="0"
+              value={form.lowStockThreshold}
+              onChange={(e) => setForm((f) => ({ ...f, lowStockThreshold: e.target.value }))}
+            />
+          </div>
+
+          {!editing && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <ClayInput
+                label="Opening Stock"
+                type="number"
+                step="0.001"
+                min="0"
+                value={form.openingStock}
+                onChange={(e) => setForm((f) => ({ ...f, openingStock: e.target.value }))}
+              />
+              <ClaySelect
+                label="Availability"
+                value={form.availabilityStatus}
+                onChange={(e) => setForm((f) => ({ ...f, availabilityStatus: e.target.value }))}
+                options={AVAILABILITY_OPTIONS}
+              />
+            </div>
+          )}
+
+          <ClayInput
+            label="Description (Optional)"
+            value={form.description}
+            onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
+          />
+
+          <div>
+            <label className="block text-xs font-semibold text-[#211B18] mb-1">
+              Product Image (JPEG, PNG, WEBP · Max 5 MB)
+            </label>
+            <input
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              onChange={(e) => setPendingFile(e.target.files?.[0] || null)}
+              className="text-xs text-[#817A75]"
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <ClayButton variant="outline" type="button" onClick={() => setFormOpen(false)}>
+              Cancel
+            </ClayButton>
+            <ClayButton variant="primary" type="submit" isLoading={saveMutation.isPending}>
+              {editing ? 'Save Changes' : 'Create Central Product'}
+            </ClayButton>
+          </div>
+        </form>
+      </ClayModal>
+
+      {/* Price Modal */}
+      <ClayModal
+        isOpen={Boolean(priceTarget)}
+        onClose={() => setPriceTarget(null)}
+        title={`Update Central Price: ${priceTarget?.name || ''}`}
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            priceMutation.mutate()
+          }}
+          className="space-y-4"
+        >
+          <ClayInput
+            label="New Selling Price (₹)"
+            type="number"
+            step="0.01"
+            min="0"
+            required
+            value={newPrice}
+            onChange={(e) => setNewPrice(e.target.value)}
+          />
+          <div className="flex justify-end gap-2">
+            <ClayButton variant="outline" type="button" onClick={() => setPriceTarget(null)}>
+              Cancel
+            </ClayButton>
+            <ClayButton variant="primary" type="submit" isLoading={priceMutation.isPending}>
+              Update Price
+            </ClayButton>
+          </div>
+        </form>
+      </ClayModal>
+
+      {/* Stock Modal */}
+      <ClayModal
+        isOpen={Boolean(stockTarget)}
+        onClose={() => setStockTarget(null)}
+        title={`Adjust Central Stock: ${stockTarget?.name || ''}`}
+        subtitle={`Current: ${stockTarget?.stockQuantity ?? 0} ${stockTarget?.unit || ''} (v${stockTarget?.version ?? 1})`}
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            stockMutation.mutate()
+          }}
+          className="space-y-4"
+        >
+          <ClaySelect
+            label="Adjustment Mode"
+            value={stockMode}
+            onChange={(e) => setStockMode(e.target.value as any)}
+            options={STOCK_MODE_OPTIONS}
+          />
+          <ClayInput
+            label="Quantity"
+            type="number"
+            step="0.001"
+            min="0"
+            required
+            value={stockQty}
+            onChange={(e) => setStockQty(e.target.value)}
+          />
+          <ClayInput
+            label="Reason"
+            value={stockReason}
+            onChange={(e) => setStockReason(e.target.value)}
+            placeholder="e.g., Central warehouse inward batch"
+          />
+          <div className="flex justify-end gap-2">
+            <ClayButton variant="outline" type="button" onClick={() => setStockTarget(null)}>
+              Cancel
+            </ClayButton>
+            <ClayButton variant="primary" type="submit" isLoading={stockMutation.isPending}>
+              Apply Stock Change
+            </ClayButton>
+          </div>
+        </form>
+      </ClayModal>
+
+      {/* Image Modal */}
+      <ClayModal
+        isOpen={Boolean(imageTarget)}
+        onClose={() => setImageTarget(null)}
+        title={`Upload Image: ${imageTarget?.name || ''}`}
+      >
+        <div className="space-y-4">
+          <input
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            onChange={(e) => setUploadFile(e.target.files?.[0] || null)}
+            className="text-xs text-[#817A75]"
+          />
+          <div className="flex justify-end gap-2">
+            <ClayButton variant="outline" onClick={() => setImageTarget(null)}>
+              Cancel
+            </ClayButton>
+            <ClayButton
+              variant="primary"
+              disabled={!uploadFile}
+              isLoading={imageMutation.isPending}
+              onClick={() => imageMutation.mutate()}
+            >
+              Upload Image
+            </ClayButton>
+          </div>
+        </div>
+      </ClayModal>
+
+      {/* Stock Movement History */}
+      <ClayModal
+        isOpen={Boolean(movementsTarget)}
+        onClose={() => setMovementsTarget(null)}
+        title={`Central Stock Movements: ${movementsTarget?.name || ''}`}
+        maxWidth="lg"
+      >
+        {movementsQuery.isLoading ? (
+          <div className="py-6 text-center text-sm text-[#817A75]">Loading...</div>
+        ) : (movementsQuery.data || []).length === 0 ? (
+          <div className="py-6 text-center text-sm text-[#817A75]">No movements yet.</div>
+        ) : (
+          <div className="overflow-x-auto max-h-80">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-[#FAF6F3] border-b border-[#F1E7E0]">
+                <tr>
+                  <th className="py-2 px-3">Type</th>
+                  <th className="py-2 px-3">Delta</th>
+                  <th className="py-2 px-3">Before → After</th>
+                  <th className="py-2 px-3">Version</th>
+                  <th className="py-2 px-3">Reason</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#F1E7E0]">
+                {(movementsQuery.data || []).map((m: any) => (
+                  <tr key={m.id}>
+                    <td className="py-2 px-3 font-bold">{m.movementType}</td>
+                    <td className="py-2 px-3">{Number(m.deltaQuantity) > 0 ? `+${m.deltaQuantity}` : m.deltaQuantity}</td>
+                    <td className="py-2 px-3">
+                      {m.balanceBefore} → {m.balanceAfter}
+                    </td>
+                    <td className="py-2 px-3 font-mono">
+                      v{m.previousVersion}→v{m.newVersion}
+                    </td>
+                    <td className="py-2 px-3 text-[#817A75]">{m.reason || '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </ClayModal>
+    </div>
+  )
+}

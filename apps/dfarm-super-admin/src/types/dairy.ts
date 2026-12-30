@@ -123,6 +123,7 @@ export interface DairyTenant {
   syncHealth: DairySyncHealth
   configuration: DairyConfig & DairyConfigExtendedFields
   measurementConfig?: MeasurementConfigFields
+  hasOwnShop: boolean
 }
 
 export interface CreateDairyPayload {
@@ -140,6 +141,7 @@ export interface CreateDairyPayload {
   villageLocality?: string
   primaryAdminName: string
   primaryAdminMobile: string
+  hasOwnShop: boolean
   timezone?: string
   morningShiftStartHour?: number
   morningShiftEndHour?: number

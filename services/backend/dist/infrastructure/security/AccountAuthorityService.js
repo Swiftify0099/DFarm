@@ -96,6 +96,10 @@ export class AccountAuthorityService {
     async verifyCustomer(params) {
         const controlDb = tenantDbManager.getControlPlaneDb();
         const claimedRoleUpper = String(params.claimedRole || '').trim().toUpperCase();
+        // Defense in depth: MILK_BUYER identities must NEVER resolve through Farmer customer verification.
+        if (claimedRoleUpper === 'MILK_BUYER') {
+            return null;
+        }
         const isGuestSubject = params.userId.startsWith('unregistered:');
         if (claimedRoleUpper === 'GUEST_FARMER' || isGuestSubject) {
             if (!params.allowGuestFarmer) {
@@ -290,6 +294,76 @@ export class AccountAuthorityService {
             farmerCode: customerRow.farmer_code || membershipRow.farmer_code || undefined,
             registrationStatus: regStatus || undefined,
             accountStatus: custStatus || memStatus || 'ACTIVE',
+        };
+    }
+    /**
+     * Authoritative control-plane verification for MILK_BUYER sessions.
+     * Never queries tenant `customers` and never converts a Buyer into a Farmer.
+     */
+    async verifyBuyer(params) {
+        const controlDb = tenantDbManager.getControlPlaneDb();
+        let row = null;
+        try {
+            const res = await controlDb.query(`SELECT bm.id, bm.global_customer_id, bm.organization_id, bm.display_name,
+                bm.membership_status, bm.revoked_at,
+                g.normalized_mobile_number, g.phone_verified_at,
+                o.status AS org_status
+         FROM customer_buyer_memberships bm
+         JOIN global_customer_identities g ON g.id = bm.global_customer_id
+         LEFT JOIN organizations o ON o.id = bm.organization_id
+         WHERE bm.id::text = $1
+         LIMIT 1;`, [params.buyerMembershipId]);
+            if (res.rows.length > 0) {
+                row = res.rows[0];
+            }
+        }
+        catch (err) {
+            if (err instanceof DomainError)
+                throw err;
+            this.throwUnavailable('verifyBuyer.lookup', err);
+        }
+        if (!row) {
+            return null;
+        }
+        if (!row.phone_verified_at) {
+            throw new ForbiddenError('Mobile number must be verified via OTP before using a Milk Buyer session.', 'PHONE_NOT_VERIFIED');
+        }
+        const authoritativeOrgId = String(row.organization_id || '').trim();
+        if (!authoritativeOrgId) {
+            throw new ForbiddenError('Buyer membership is missing an authoritative dairy organization.', 'ORG_MISSING');
+        }
+        if (params.claimedOrganizationId &&
+            params.claimedOrganizationId.trim().toLowerCase() !== authoritativeOrgId.toLowerCase()) {
+            throw new ForbiddenError('Buyer token organization context does not match authoritative buyer membership.', 'TENANT_CONTEXT_MISMATCH');
+        }
+        const authoritativeGlobalId = String(row.global_customer_id || '').trim();
+        if (params.claimedGlobalCustomerId &&
+            authoritativeGlobalId &&
+            params.claimedGlobalCustomerId.trim().toLowerCase() !== authoritativeGlobalId.toLowerCase()) {
+            throw new ForbiddenError('Global identity mismatch between JWT claim and buyer membership.', 'GLOBAL_IDENTITY_MISMATCH');
+        }
+        const orgStatus = String(row.org_status || '').trim().toUpperCase();
+        if (orgStatus !== 'ACTIVE') {
+            throw new ForbiddenError('Buyer dairy cooperative is currently inactive or suspended.', 'ORG_SUSPENDED');
+        }
+        const memStatus = String(row.membership_status || '').trim().toUpperCase();
+        if (memStatus === 'SUSPENDED' || memStatus === 'REVOKED' || row.revoked_at != null) {
+            throw new ForbiddenError('Your Milk Buyer membership has been suspended or revoked.', 'BUYER_MEMBERSHIP_BLOCKED');
+        }
+        if ((params.strictActiveOnly ?? true) && memStatus !== 'ACTIVE') {
+            throw new ForbiddenError('Your Milk Buyer membership is not active.', 'BUYER_MEMBERSHIP_INACTIVE');
+        }
+        return {
+            found: true,
+            actorType: 'CUSTOMER',
+            role: 'MILK_BUYER',
+            userId: String(row.id),
+            buyerMembershipId: String(row.id),
+            globalCustomerId: authoritativeGlobalId,
+            organizationId: authoritativeOrgId,
+            fullName: String(row.display_name || 'Milk Buyer'),
+            phoneNumber: String(row.normalized_mobile_number || ''),
+            membershipStatus: memStatus,
         };
     }
 }

@@ -181,6 +181,7 @@ router.post('/otp/verify', unifiedOtpVerifyLimiter, async (req: Request, res: Re
     const singleAutoDecisions = new Set([
       'DIRECT_FARMER_DASHBOARD',
       'DIRECT_STAFF_DASHBOARD',
+      'DIRECT_BUYER_DASHBOARD',
       'CUSTOMER_PENDING_APPROVAL',
       'CUSTOMER_DAIRY_DISCOVERY',
     ]);
@@ -222,8 +223,12 @@ router.post('/otp/verify', unifiedOtpVerifyLimiter, async (req: Request, res: Re
       memberships: resolution.allMemberships,
       ...(isBlockedCustomer
         ? {
-            membershipStatus: resolution.blockedFarmerContexts[0]?.membershipStatus || 'REJECTED',
+            membershipStatus:
+              resolution.blockedFarmerContexts[0]?.membershipStatus ||
+              resolution.blockedBuyerContexts[0]?.membershipStatus ||
+              'REJECTED',
             blockedFarmerContexts: resolution.blockedFarmerContexts,
+            blockedBuyerContexts: resolution.blockedBuyerContexts,
           }
         : {}),
       ...(deviceRegistration

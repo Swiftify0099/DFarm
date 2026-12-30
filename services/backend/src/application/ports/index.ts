@@ -145,6 +145,7 @@ export interface TokenPayloadInput {
   organizationId?: string;
   centerId?: string;
   globalCustomerId?: string;
+  buyerMembershipId?: string;
   personId?: string;
   mobileDeviceId?: string;
   mobileDeviceSlot?: 'PRIMARY' | 'SECONDARY';
@@ -164,6 +165,7 @@ export interface VerifiedTokenClaims {
   organizationId?: string;
   centerId?: string;
   globalCustomerId?: string;
+  buyerMembershipId?: string;
   personId?: string;
   mobileDeviceId?: string;
   mobileDeviceSlot?: 'PRIMARY' | 'SECONDARY';

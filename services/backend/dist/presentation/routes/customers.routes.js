@@ -5,7 +5,7 @@ import { PostgresCustomerRepository, PostgresCustomerMembershipRepository, Aes25
 import { tenantDbManager, TenantDatabaseUnavailableError } from '../../infrastructure/database/TenantDatabaseManager.js';
 import { repairTenantCentersForRegistration, syncTenantFoundationData, TenantFoundationSyncError, } from '../../application/services/TenantFoundationSyncService.js';
 import { authenticate, authenticateCustomerSseStream, optionalAuthenticate } from '../middleware/authenticate.js';
-import { authorizePermission, hasPermission, requirePermission } from '../middleware/authorize.js';
+import { authorizePermission, hasPermission, isMilkBuyerActor, requirePermission } from '../middleware/authorize.js';
 import { buildSqlInClause, hasEffectiveStaffPermission, resolveStaffCenterScope, } from '../middleware/centerScope.js';
 import { sseTicketService } from '../../infrastructure/security/SseTicketService.js';
 import { realtimePublisher } from '../../infrastructure/realtime/RealtimeEventPublisher.js';
@@ -189,6 +189,14 @@ router.get('/', authenticate, authorizePermission('customers:read', 'customers:i
 // 2. Authenticated Customer Profile (Farmer App)
 router.get('/me', authenticate, async (req, res, next) => {
     try {
+        if (isMilkBuyerActor(req.user)) {
+            res.status(403).json({
+                success: false,
+                code: 'FARMER_ROLE_REQUIRED',
+                error: 'Milk Buyer accounts cannot access Farmer profile endpoints. Use /api/v1/buyer/me.',
+            });
+            return;
+        }
         const customerId = req.user.userId;
         const data = await getCustomerByIdUseCase.execute(customerId, req.user?.organizationId);
         // Safely mask bank account number without slicing encrypted ciphertext
@@ -460,6 +468,14 @@ router.get('/events', authenticateCustomerSseStream, async (req, res) => {
 // 2b. Multi-Dairy Customer Memberships Discovery
 router.get('/memberships', authenticate, async (req, res, next) => {
     try {
+        if (isMilkBuyerActor(req.user)) {
+            res.status(403).json({
+                success: false,
+                code: 'FARMER_ROLE_REQUIRED',
+                error: 'Milk Buyer accounts cannot access Farmer dairy memberships.',
+            });
+            return;
+        }
         const isStaff = req.user?.actorType === 'STAFF';
         const tokenPhone = req.user?.userId?.startsWith('unregistered:')
             ? req.user.userId.replace('unregistered:', '')
@@ -520,6 +536,14 @@ router.get('/memberships', authenticate, async (req, res, next) => {
 // 2c. Dairy Switching (Issue tenant-isolated session)
 router.post('/switch-dairy', authenticate, async (req, res, next) => {
     try {
+        if (isMilkBuyerActor(req.user)) {
+            res.status(403).json({
+                success: false,
+                code: 'FARMER_ROLE_REQUIRED',
+                error: 'Milk Buyer accounts must use /api/v1/auth/unified/context/select to switch dairy contexts.',
+            });
+            return;
+        }
         const dairyId = req.body.dairyId || req.body.organizationId;
         if (!dairyId) {
             res.status(400).json({ success: false, error: 'dairyId (or organizationId) is required to switch dairy.' });
@@ -602,6 +626,14 @@ router.post('/register', registrationLimiter, optionalAuthenticate, async (req, 
                 success: false,
                 code: 'INVALID_ORGANIZATION_ID',
                 error: 'Invalid dairy organization identifier.',
+            });
+            return;
+        }
+        if (isMilkBuyerActor(req.user)) {
+            res.status(403).json({
+                success: false,
+                code: 'FARMER_ROLE_REQUIRED',
+                error: 'Milk Buyer sessions cannot register Farmer profiles directly.',
             });
             return;
         }
@@ -1197,6 +1229,14 @@ router.get('/pending', authenticate, authorizePermission('customers:read', 'cust
 // 5. Get Customer Registration Status
 router.get('/:id/status', authenticate, async (req, res, next) => {
     try {
+        if (isMilkBuyerActor(req.user)) {
+            res.status(403).json({
+                success: false,
+                code: 'FARMER_ROLE_REQUIRED',
+                error: 'Milk Buyer accounts cannot access Farmer registration status endpoints.',
+            });
+            return;
+        }
         const id = req.params.id;
         let customerId = (Array.isArray(id) ? id[0] : id) || '';
         if (customerId === 'me') {
@@ -1607,6 +1647,14 @@ const handleBiometricsUpdate = async (req, res, next) => {
                     code: 'UNAUTHORIZED',
                     message: 'Authentication is required to update biometrics.',
                 },
+            });
+            return;
+        }
+        if (isMilkBuyerActor(req.user)) {
+            res.status(403).json({
+                success: false,
+                code: 'BIOMETRIC_FORBIDDEN',
+                error: 'Milk Buyer accounts cannot enroll or update face biometrics.',
             });
             return;
         }
@@ -2070,6 +2118,14 @@ router.post('/reconciliations/:id/resolve', authenticate, requirePermission('cus
 // 11. Get Customer By ID
 router.get('/:id', authenticate, async (req, res, next) => {
     try {
+        if (isMilkBuyerActor(req.user)) {
+            res.status(403).json({
+                success: false,
+                code: 'FARMER_ROLE_REQUIRED',
+                error: 'Milk Buyer accounts cannot access Farmer profile endpoints.',
+            });
+            return;
+        }
         const id = req.params.id;
         let customerId = (Array.isArray(id) ? id[0] : id) || '';
         // If "me" is requested, resolve from authenticated user context
@@ -2182,6 +2238,14 @@ router.get('/:id', authenticate, async (req, res, next) => {
 // 12. Update Bank Beneficiary Details (Customer App & Dairy Admin)
 router.put('/:id/bank-details', authenticate, async (req, res, next) => {
     try {
+        if (isMilkBuyerActor(req.user)) {
+            res.status(403).json({
+                success: false,
+                code: 'FARMER_ROLE_REQUIRED',
+                error: 'Milk Buyer accounts cannot access or modify Farmer bank details.',
+            });
+            return;
+        }
         const rawId = req.params.id;
         let customerId = (Array.isArray(rawId) ? rawId[0] : rawId) || '';
         if (customerId === 'me' || !customerId) {

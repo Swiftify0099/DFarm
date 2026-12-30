@@ -2,6 +2,8 @@ import type { UnifiedRoutingDecision } from '../../../types/unifiedAuth';
 import {
   canAccessStaffModule,
   canAccessStaffTab,
+  hasEffectivePermission,
+  isBuyerRole,
   isFarmerRole,
   isForbiddenMobileRole,
   normalizeRoleKey,
@@ -50,6 +52,15 @@ export function isGuestFarmerIdentity(
   return actor === 'CUSTOMER' && role === 'GUEST_FARMER';
 }
 
+export function isMilkBuyerIdentity(
+  session: SessionRoutingSnapshot | null | undefined
+): boolean {
+  if (!session?.token) return false;
+  const actor = normalizeActorType(session.actorType);
+  const role = normalizeRoleKey(session.role);
+  return actor === 'CUSTOMER' && isBuyerRole(role);
+}
+
 export function isValidStaffIdentity(
   session: SessionRoutingSnapshot | null | undefined
 ): boolean {
@@ -58,7 +69,7 @@ export function isValidStaffIdentity(
   if (actor !== 'STAFF') return false;
   const role = normalizeRoleKey(session.role);
   if (!role) return false;
-  if (isForbiddenMobileRole(role) || isFarmerRole(role)) return false;
+  if (isForbiddenMobileRole(role) || isFarmerRole(role) || isBuyerRole(role)) return false;
   return CUSTOM_OR_KNOWN_STAFF_ROLE_PATTERN.test(role);
 }
 
@@ -72,10 +83,18 @@ export function hasConsistentActorAndRole(
   if (isForbiddenMobileRole(normRole)) return false;
 
   if (actor === 'CUSTOMER') {
-    return normRole === 'FARMER_CUSTOMER' || normRole === 'GUEST_FARMER';
+    return (
+      normRole === 'FARMER_CUSTOMER' ||
+      normRole === 'GUEST_FARMER' ||
+      normRole === 'MILK_BUYER'
+    );
   }
-  // STAFF cannot carry farmer roles and must have a well-formed staff role key
-  return !isFarmerRole(normRole) && CUSTOM_OR_KNOWN_STAFF_ROLE_PATTERN.test(normRole);
+  // STAFF cannot carry farmer or buyer roles and must have a well-formed staff role key
+  return (
+    !isFarmerRole(normRole) &&
+    !isBuyerRole(normRole) &&
+    CUSTOM_OR_KNOWN_STAFF_ROLE_PATTERN.test(normRole)
+  );
 }
 
 /**
@@ -202,7 +221,15 @@ export function resolveHydratedSessionIdentity(params: {
   return { actorType: null, role: null, identityEstablished: false };
 }
 
-export type RouteGroupKind = '(auth)' | '(main)' | '(staff)' | '(onboarding)' | '(legal)' | 'root' | 'unknown';
+export type RouteGroupKind =
+  | '(auth)'
+  | '(main)'
+  | '(staff)'
+  | '(buyer)'
+  | '(onboarding)'
+  | '(legal)'
+  | 'root'
+  | 'unknown';
 
 export interface ParsedRouteTarget {
   raw: string;
@@ -299,6 +326,19 @@ export function resolveInitialAuthDestination(
   }
 
   // CUSTOMER role routing
+  if (role === 'MILK_BUYER') {
+    if (
+      upperStatus === 'PENDING_APPROVAL' ||
+      upperStatus === 'REJECTED' ||
+      upperStatus === 'SUSPENDED' ||
+      upperStatus === 'REVOKED' ||
+      upperStatus === 'INACTIVE'
+    ) {
+      return '/(auth)/unified-login';
+    }
+    return '/(buyer)';
+  }
+
   if (role === 'GUEST_FARMER') {
     if (upperStatus === 'PENDING_APPROVAL') {
       return '/(onboarding)/pending-approval';
@@ -326,6 +366,8 @@ export function resolvePostOtpRoute(routingDecision: UnifiedRoutingDecision): st
   switch (routingDecision) {
     case 'DIRECT_FARMER_DASHBOARD':
       return '/(main)';
+    case 'DIRECT_BUYER_DASHBOARD':
+      return '/(buyer)';
     case 'DIRECT_STAFF_DASHBOARD':
       return '/(staff)';
     case 'STAFF_DAIRY_SELECT':
@@ -345,7 +387,7 @@ export function resolvePostOtpRoute(routingDecision: UnifiedRoutingDecision): st
 
 export function canAccessRouteGroup(
   session: SessionRoutingSnapshot | null | undefined,
-  group: '(main)' | '(staff)'
+  group: '(main)' | '(staff)' | '(buyer)'
 ): boolean {
   if (!session?.token) return false;
   const actor = normalizeActorType(session.actorType);
@@ -360,6 +402,23 @@ export function canAccessRouteGroup(
       return false;
     }
     return isValidStaffIdentity(session);
+  }
+
+  if (group === '(buyer)') {
+    if (!isMilkBuyerIdentity(session)) {
+      return false;
+    }
+    if (
+      upperStatus === 'PENDING_APPROVAL' ||
+      upperStatus === 'UNREGISTERED' ||
+      upperStatus === 'REJECTED' ||
+      upperStatus === 'SUSPENDED' ||
+      upperStatus === 'REVOKED' ||
+      upperStatus === 'INACTIVE'
+    ) {
+      return false;
+    }
+    return hasEffectivePermission(session.permissions, 'buyer:profile:read');
   }
 
   // `(main)` Farmer Portal strictly requires authenticated CUSTOMER + approved FARMER_CUSTOMER role
@@ -401,7 +460,13 @@ export function parseDdfarmRouteTarget(
       return { raw: '/', group: 'root', subpath: '' };
     }
     const first = cleanSegs[0]!;
-    if (first === '(auth)' || first === '(main)' || first === '(staff)' || first === '(onboarding)') {
+    if (
+      first === '(auth)' ||
+      first === '(main)' ||
+      first === '(staff)' ||
+      first === '(buyer)' ||
+      first === '(onboarding)'
+    ) {
       const rest = cleanSegs.slice(1);
       const joined = rest.join('/');
       if (first === '(staff)' && rest[0] === 'module') {
@@ -474,7 +539,13 @@ export function parseDdfarmRouteTarget(
   }
 
   const head = parts[0]!;
-  if (head === '(auth)' || head === '(main)' || head === '(staff)' || head === '(onboarding)') {
+  if (
+    head === '(auth)' ||
+    head === '(main)' ||
+    head === '(staff)' ||
+    head === '(buyer)' ||
+    head === '(onboarding)'
+  ) {
     const rest = parts.slice(1);
     const joined = rest.join('/');
     if (head === '(staff)' && rest[0] === 'module') {
@@ -509,6 +580,14 @@ export function parseDdfarmRouteTarget(
     return {
       raw: rawStr,
       group: '(main)',
+      subpath: rest.join('/'),
+    };
+  }
+  if (head === 'buyer') {
+    const rest = parts.slice(1);
+    return {
+      raw: rawStr,
+      group: '(buyer)',
       subpath: rest.join('/'),
     };
   }
@@ -629,6 +708,17 @@ export function evaluateRouteAccess(
           target,
         };
       }
+      if (isBuyerRole(role)) {
+        return {
+          allowed: false,
+          status: 'WRONG_ACTOR_GROUP',
+          redirectTo: canAccessRouteGroup(session, '(buyer)')
+            ? '/(buyer)'
+            : '/(auth)/unified-login',
+          reason: 'Milk Buyer accounts cannot enter Farmer onboarding routes.',
+          target,
+        };
+      }
       const upperStatus = String(session.status || '').trim().toUpperCase();
       if (role === 'GUEST_FARMER' && upperStatus && upperStatus !== 'UNREGISTERED' && upperStatus !== 'PENDING_APPROVAL') {
         return {
@@ -696,6 +786,46 @@ export function evaluateRouteAccess(
       status: 'ALLOW',
       redirectTo: null,
       reason: 'Authorized Farmer Portal access.',
+      target,
+    };
+  }
+
+  if (target.group === '(buyer)') {
+    if (!isMilkBuyerIdentity(session)) {
+      const dest = resolveInitialAuthDestination(session);
+      return {
+        allowed: false,
+        status: 'WRONG_ACTOR_GROUP',
+        redirectTo: dest === '/(buyer)' ? '/(auth)/unified-login' : dest,
+        reason: 'Buyer routes strictly require a CUSTOMER actor with MILK_BUYER role.',
+        target,
+      };
+    }
+    if (!canAccessRouteGroup(session, '(buyer)')) {
+      const upperStatus = String(session.status || '').trim().toUpperCase();
+      const isBlockedStatus =
+        upperStatus === 'PENDING_APPROVAL' ||
+        upperStatus === 'UNREGISTERED' ||
+        upperStatus === 'REJECTED' ||
+        upperStatus === 'SUSPENDED' ||
+        upperStatus === 'REVOKED' ||
+        upperStatus === 'INACTIVE';
+      return {
+        allowed: false,
+        status: isBlockedStatus ? 'WRONG_ACTOR_GROUP' : 'PERMISSION_DENIED',
+        redirectTo: '/(auth)/unified-login',
+        reason: isBlockedStatus
+          ? 'Milk Buyer membership status is not active.'
+          : 'Server-issued permissions do not include buyer:profile:read.',
+        target,
+        requiredPermissions: isBlockedStatus ? undefined : ['buyer:profile:read'],
+      };
+    }
+    return {
+      allowed: true,
+      status: 'ALLOW',
+      redirectTo: null,
+      reason: 'Authorized Milk Buyer route access.',
       target,
     };
   }

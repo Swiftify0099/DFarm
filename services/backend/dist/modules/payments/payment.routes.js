@@ -4,12 +4,19 @@ import { authenticate } from '../../middleware/authenticate.js';
 import { requireRole, requireCustomerOwnership } from '../../middleware/authorize.js';
 import { validateRequest } from '../../middleware/validate-request.js';
 import { UserRole } from '@dfarm/shared-types';
+import { ForbiddenError } from '../../shared/errors/app-error.js';
 import { CreatePayoutInputSchema, ApprovePayoutInputSchema, SubmitPayoutInputSchema, ConfirmPayoutInputSchema, FailPayoutInputSchema, ReversePayoutInputSchema, CreateReceiptInputSchema, ConfirmReceiptInputSchema, CreatePaymentBatchSchema, ReconcileBatchSchema, } from '@dfarm/shared-validation';
 export const paymentRouter = Router();
 // Ephemeral Token Bank File Download (Pre-authenticated by token, browser stream compatible)
 paymentRouter.get('/batches/:batchId/download', PaymentController.downloadBatch);
 // All other payment routes require valid authentication
 paymentRouter.use(authenticate);
+paymentRouter.use((req, _res, next) => {
+    if (req.auth?.role === UserRole.MILK_BUYER) {
+        return next(new ForbiddenError('Milk Buyer accounts cannot access Farmer payment or payout endpoints.', 'FARMER_ROLE_REQUIRED'));
+    }
+    next();
+});
 // ----------------------------------------------------
 // Farmer Payment Overview & Calculation (Prompt 7)
 // ----------------------------------------------------
