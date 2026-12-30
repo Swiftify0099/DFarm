@@ -222,7 +222,7 @@ const DEFAULT_APPROVED_FARMER_PERMISSIONS = [
 
 export interface UnifiedContextOption {
   contextId: string
-  contextType: 'FARMER' | 'STAFF'
+  contextType: 'FARMER' | 'STAFF' | 'BUYER'
   actorType: 'CUSTOMER' | 'STAFF'
   role: string
   displayName: string
@@ -272,6 +272,13 @@ function mapUnifiedSessionToUser(data: any, fallbackMobile: string): DairyAdminU
     )
   }
   const selectedCtx = data?.selectedContext
+  if (role === ('MILK_BUYER' as any) || selectedCtx?.contextType === 'BUYER') {
+    throw new ApiError(
+      'Milk Buyer accounts must sign in using the DFarm Customer Mobile App.',
+      'PORTAL_ROLE_FORBIDDEN',
+      403
+    )
+  }
   const u = data?.user || {}
   const dairyId = u.dairyId || u.selectedDairyId || selectedCtx?.organizationId || ''
   if (!dairyId && actorType === 'STAFF') {

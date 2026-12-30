@@ -257,11 +257,14 @@ export const Login: React.FC = () => {
         {step === 'CONTEXT' ? (
           <div className="space-y-3">
             <div className="space-y-2 max-h-72 overflow-y-auto">
-              {contextOptions.map((ctx) => (
+              {contextOptions.map((ctx) => {
+                const isBuyerContext =
+                  ctx.contextType === 'BUYER' || String(ctx.role || '').toUpperCase() === 'MILK_BUYER'
+                return (
                 <button
                   key={ctx.contextId}
                   type="button"
-                  disabled={!ctx.isSelectable || isLoading}
+                  disabled={!ctx.isSelectable || isBuyerContext || isLoading}
                   onClick={() => handleSelectContext(ctx)}
                   className="w-full p-3.5 rounded-xl border border-[#F1E7E0] bg-white hover:bg-[#FFF5EE] disabled:opacity-55 disabled:cursor-not-allowed text-left flex items-center justify-between gap-3 transition-colors cursor-pointer"
                 >
@@ -271,18 +274,27 @@ export const Login: React.FC = () => {
                         {ctx.dairyName || ctx.displayName}
                       </span>
                       <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-[#DDE9DC] text-[#173F33]">
-                        {ctx.contextType === 'FARMER' ? 'FARMER' : ctx.role.replace(/_/g, ' ')}
+                        {isBuyerContext
+                          ? 'BUYER (Use Mobile App)'
+                          : ctx.contextType === 'FARMER'
+                            ? 'FARMER'
+                            : ctx.role.replace(/_/g, ' ')}
                       </span>
                     </div>
                     <p className="text-xs text-[#4B6358] mt-0.5">
                       {ctx.centerName ? `${ctx.centerName} • ` : ''}
                       {ctx.farmerCode ? `Code ${ctx.farmerCode}` : ctx.dairyCode || ''}
-                      {!ctx.isSelectable && ctx.membershipStatus ? ` (${ctx.membershipStatus})` : ''}
+                      {isBuyerContext
+                        ? ' • Sign in on the DFarm Customer Mobile App'
+                        : !ctx.isSelectable && ctx.membershipStatus
+                          ? ` (${ctx.membershipStatus})`
+                          : ''}
                     </p>
                   </div>
                   <ArrowRight size={16} className="text-[#4B6358] shrink-0" />
                 </button>
-              ))}
+                )
+              })}
             </div>
             <button
               type="button"

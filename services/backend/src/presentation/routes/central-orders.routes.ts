@@ -7,7 +7,7 @@ import { buyerOrderService } from '../../application/services/BuyerOrderService.
 import { buyerDeliveryPolicyService } from '../../application/services/BuyerDeliveryPolicyService.js';
 import { buyerPaymentService } from '../../application/services/BuyerPaymentService.js';
 import { buyerNotificationService } from '../../application/services/BuyerNotificationService.js';
-import { buyerSubscriptionService } from '../../application/services/BuyerSubscriptionService.js';
+import { platformSchedulerCoordinator } from '../../application/services/PlatformSchedulerCoordinator.js';
 import { ForbiddenError } from '../../shared/errors/app-error.js';
 
 const router = Router();
@@ -212,7 +212,7 @@ router.post(
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const targetDate = req.body?.date ? String(req.body.date) : undefined;
-      const data = await buyerSubscriptionService.runDueSubscriptionsOnce(targetDate);
+      const data = await platformSchedulerCoordinator.runBuyerSubscriptionsSweepOnce(targetDate);
       res.status(200).json({ success: true, data });
     } catch (err) {
       next(err);
@@ -225,11 +225,26 @@ router.post(
   authorizePermission('central_orders:manage'),
   async (_req: Request, res: Response, next: NextFunction) => {
     try {
-      const data = await buyerOrderService.releaseExpiredReservationsOnce();
+      const data = await platformSchedulerCoordinator.runBuyerExpiredReservationsSweepOnce();
       res.status(200).json({ success: true, data });
     } catch (err) {
       next(err);
     }
+  }
+);
+
+router.get(
+  '/scheduler/status',
+  authorizePermission('central_orders:read', 'central_orders:manage'),
+  async (_req: Request, res: Response) => {
+    const snap = platformSchedulerCoordinator.getHealthSnapshot();
+    res.status(200).json({
+      success: true,
+      data: {
+        buyerSubscriptions: snap.buyerSubscriptions,
+        buyerExpiredReservations: snap.buyerExpiredReservations,
+      },
+    });
   }
 );
 

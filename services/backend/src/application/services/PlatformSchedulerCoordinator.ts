@@ -5,6 +5,8 @@ import { NotificationService } from '../../modules/notifications/services/notifi
 import { logger } from '../../shared/logger/index.js';
 import { accountDeletionService } from './AccountDeletionService.js';
 import { supportHelpdeskService } from './SupportHelpdeskService.js';
+import { buyerSubscriptionService } from './BuyerSubscriptionService.js';
+import { buyerOrderService } from './BuyerOrderService.js';
 
 export interface ScheduledJobRunStatus {
   jobName: string;
@@ -30,11 +32,15 @@ export interface DairyOperationsSweepSummary {
 const DEFAULT_DELETION_INTERVAL_MS = 15 * 60_000;
 const DEFAULT_RETRY_INTERVAL_MS = 60_000;
 const DEFAULT_DAIRY_OPS_INTERVAL_MS = 5 * 60_000;
+const DEFAULT_BUYER_SUBS_INTERVAL_MS = 15 * 60_000;
+const DEFAULT_BUYER_EXPIRY_INTERVAL_MS = 5 * 60_000;
 
 export class PlatformSchedulerCoordinator {
   private deletionTimer: NodeJS.Timeout | null = null;
   private retryTimer: NodeJS.Timeout | null = null;
   private opsTimer: NodeJS.Timeout | null = null;
+  private buyerSubsTimer: NodeJS.Timeout | null = null;
+  private buyerExpiryTimer: NodeJS.Timeout | null = null;
 
   private readonly activePromises = new Map<string, Promise<unknown>>();
   private readonly statuses = new Map<string, ScheduledJobRunStatus>([
@@ -74,12 +80,38 @@ export class PlatformSchedulerCoordinator {
         lastSummary: null,
       },
     ],
+    [
+      'buyerSubscriptions',
+      {
+        jobName: 'buyerSubscriptions',
+        lockMode: 'LOCAL_SINGLE_FLIGHT',
+        lastRunAt: null,
+        lastSuccessAt: null,
+        lastError: null,
+        failureCount: 0,
+        lastSummary: null,
+      },
+    ],
+    [
+      'buyerExpiredReservations',
+      {
+        jobName: 'buyerExpiredReservations',
+        lockMode: 'LOCAL_SINGLE_FLIGHT',
+        lastRunAt: null,
+        lastSuccessAt: null,
+        lastError: null,
+        failureCount: 0,
+        lastSummary: null,
+      },
+    ],
   ]);
 
   public start(options?: {
     deletionIntervalMs?: number;
     retryIntervalMs?: number;
     opsIntervalMs?: number;
+    buyerSubsIntervalMs?: number;
+    buyerExpiryIntervalMs?: number;
   }): void {
     if (process.env['NODE_ENV'] === 'test') {
       return;
@@ -115,6 +147,26 @@ export class PlatformSchedulerCoordinator {
       this.opsTimer.unref?.();
     }
 
+    if (!this.buyerSubsTimer) {
+      const interval = options?.buyerSubsIntervalMs ?? DEFAULT_BUYER_SUBS_INTERVAL_MS;
+      this.buyerSubsTimer = setInterval(() => {
+        void this.runBuyerSubscriptionsSweepOnce().catch((err) => {
+          logger.warn({ err }, 'Scheduled buyer subscriptions sweep failed');
+        });
+      }, interval);
+      this.buyerSubsTimer.unref?.();
+    }
+
+    if (!this.buyerExpiryTimer) {
+      const interval = options?.buyerExpiryIntervalMs ?? DEFAULT_BUYER_EXPIRY_INTERVAL_MS;
+      this.buyerExpiryTimer = setInterval(() => {
+        void this.runBuyerExpiredReservationsSweepOnce().catch((err) => {
+          logger.warn({ err }, 'Scheduled buyer expired reservations sweep failed');
+        });
+      }, interval);
+      this.buyerExpiryTimer.unref?.();
+    }
+
     logger.info('PlatformSchedulerCoordinator background jobs started');
   }
 
@@ -130,6 +182,14 @@ export class PlatformSchedulerCoordinator {
     if (this.opsTimer) {
       clearInterval(this.opsTimer);
       this.opsTimer = null;
+    }
+    if (this.buyerSubsTimer) {
+      clearInterval(this.buyerSubsTimer);
+      this.buyerSubsTimer = null;
+    }
+    if (this.buyerExpiryTimer) {
+      clearInterval(this.buyerExpiryTimer);
+      this.buyerExpiryTimer = null;
     }
   }
 
@@ -288,6 +348,18 @@ export class PlatformSchedulerCoordinator {
 
       return summary;
     });
+  }
+
+  public async runBuyerSubscriptionsSweepOnce(targetDateIso?: string) {
+    return this.runWithDistributedLock('buyerSubscriptions', 770104, () =>
+      buyerSubscriptionService.runDueSubscriptionsOnce(targetDateIso)
+    );
+  }
+
+  public async runBuyerExpiredReservationsSweepOnce() {
+    return this.runWithDistributedLock('buyerExpiredReservations', 770105, () =>
+      buyerOrderService.releaseExpiredReservationsOnce()
+    );
   }
 }
 

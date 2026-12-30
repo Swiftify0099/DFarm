@@ -25,12 +25,16 @@ export declare class PlatformSchedulerCoordinator {
     private deletionTimer;
     private retryTimer;
     private opsTimer;
+    private buyerSubsTimer;
+    private buyerExpiryTimer;
     private readonly activePromises;
     private readonly statuses;
     start(options?: {
         deletionIntervalMs?: number;
         retryIntervalMs?: number;
         opsIntervalMs?: number;
+        buyerSubsIntervalMs?: number;
+        buyerExpiryIntervalMs?: number;
     }): void;
     stop(): void;
     getHealthSnapshot(): Record<string, ScheduledJobRunStatus>;
@@ -45,6 +49,15 @@ export declare class PlatformSchedulerCoordinator {
         failed: number;
     }>;
     runDairyOperationsSweepOnce(now?: Date): Promise<DairyOperationsSweepSummary>;
+    runBuyerSubscriptionsSweepOnce(targetDateIso?: string): Promise<{
+        processed: number;
+        ordersCreated: number;
+        skipped: number;
+        failed: number;
+    }>;
+    runBuyerExpiredReservationsSweepOnce(): Promise<{
+        expiredOrders: number;
+    }>;
 }
 export declare const platformSchedulerCoordinator: PlatformSchedulerCoordinator;
 //# sourceMappingURL=PlatformSchedulerCoordinator.d.ts.map

@@ -26,6 +26,11 @@ import {
 import { useAuth } from '../../features/auth/useAuth';
 import { locationService } from '../../services/location-service';
 import { buyerApi, type BuyerAddress } from '../../features/buyer/buyerApi';
+import BuyerAddressMap from '../../components/buyer/BuyerAddressMap.dom';
+import {
+  DEFAULT_BUYER_MAP_COORDS,
+  getBuyerGoogleMapsApiKey,
+} from '../../features/buyer/mapConfig';
 
 const LABELS = ['HOME', 'WORK', 'OTHER'] as const;
 
@@ -299,19 +304,39 @@ export default function BuyerAddressesScreen() {
               </Pressable>
             </View>
 
-            {/* Interactive Coordinate Pin-Drop Pad (native map tiles require provider key) */}
-            <View style={styles.pinPad} {...pinPanResponder.panHandlers}>
-              <Text style={styles.pinIcon}>📍</Text>
-              <Text style={styles.pinTitle}>Drag to adjust pin coordinates</Text>
+            {/* Interactive Street Map with Draggable Pin (when EXPO_PUBLIC_GOOGLE_MAPS_API_KEY is configured) */}
+            {getBuyerGoogleMapsApiKey() ? (
+              <View style={styles.mapFrame}>
+                <BuyerAddressMap
+                  latitude={latitude ?? DEFAULT_BUYER_MAP_COORDS.latitude}
+                  longitude={longitude ?? DEFAULT_BUYER_MAP_COORDS.longitude}
+                  googleMapsApiKey={getBuyerGoogleMapsApiKey()}
+                  onPinChange={(coords) => {
+                    setLatitude(coords.latitude);
+                    setLongitude(coords.longitude);
+                    setCoordSource('PIN_ADJUST');
+                  }}
+                />
+              </View>
+            ) : (
+              <View style={styles.pinPad} {...pinPanResponder.panHandlers}>
+                <Text style={styles.pinIcon}>📍</Text>
+                <Text style={styles.pinTitle}>Drag to adjust pin coordinates</Text>
+                <Text style={styles.tinyMuted}>
+                  {latitude !== null && longitude !== null
+                    ? `Lat ${latitude.toFixed(5)}, Lng ${longitude.toFixed(5)} (${coordSource})`
+                    : 'No coordinates selected yet — tap Detect GPS or drag'}
+                </Text>
+                <Text style={styles.tinyMuted}>
+                  Real street-map tiles require setting EXPO_PUBLIC_GOOGLE_MAPS_API_KEY in the Customer Mobile environment. GPS and manual address entry remain available.
+                </Text>
+              </View>
+            )}
+            {getBuyerGoogleMapsApiKey() && latitude !== null && longitude !== null ? (
               <Text style={styles.tinyMuted}>
-                {latitude !== null && longitude !== null
-                  ? `Lat ${latitude.toFixed(5)}, Lng ${longitude.toFixed(5)} (${coordSource})`
-                  : 'No coordinates selected yet — tap Detect GPS or drag'}
+                Pinned: Lat {latitude.toFixed(5)}, Lng {longitude.toFixed(5)} ({coordSource || 'PIN_ADJUST'}) — drag marker or tap map to adjust
               </Text>
-              <Text style={styles.tinyMuted}>
-                Street map tiles require configuring a map provider key (react-native-maps / Google Maps).
-              </Text>
-            </View>
+            ) : null}
 
             {gpsStatus ? <Text style={styles.gpsNote}>{gpsStatus}</Text> : null}
             {formError ? <Text style={styles.errText}>{formError}</Text> : null}
@@ -442,6 +467,14 @@ const styles = StyleSheet.create({
   modalCard: { backgroundColor: DFARM_COLORS.paper, borderRadius: DFARM_RADIUS.lg, padding: 16, gap: 8 },
   modalTitle: { ...DFARM_TYPOGRAPHY.h3, color: DFARM_COLORS.ink },
   searchRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
+  mapFrame: {
+    height: 220,
+    borderRadius: DFARM_RADIUS.md,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: DFARM_COLORS.line,
+    backgroundColor: DFARM_COLORS.ivory,
+  },
   pinPad: {
     height: 110,
     borderRadius: DFARM_RADIUS.md,

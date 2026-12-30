@@ -5,13 +5,19 @@ import { NotificationService } from '../../modules/notifications/services/notifi
 import { logger } from '../../shared/logger/index.js';
 import { accountDeletionService } from './AccountDeletionService.js';
 import { supportHelpdeskService } from './SupportHelpdeskService.js';
+import { buyerSubscriptionService } from './BuyerSubscriptionService.js';
+import { buyerOrderService } from './BuyerOrderService.js';
 const DEFAULT_DELETION_INTERVAL_MS = 15 * 60_000;
 const DEFAULT_RETRY_INTERVAL_MS = 60_000;
 const DEFAULT_DAIRY_OPS_INTERVAL_MS = 5 * 60_000;
+const DEFAULT_BUYER_SUBS_INTERVAL_MS = 15 * 60_000;
+const DEFAULT_BUYER_EXPIRY_INTERVAL_MS = 5 * 60_000;
 export class PlatformSchedulerCoordinator {
     deletionTimer = null;
     retryTimer = null;
     opsTimer = null;
+    buyerSubsTimer = null;
+    buyerExpiryTimer = null;
     activePromises = new Map();
     statuses = new Map([
         [
@@ -42,6 +48,30 @@ export class PlatformSchedulerCoordinator {
             'dairyOperationsSweep',
             {
                 jobName: 'dairyOperationsSweep',
+                lockMode: 'LOCAL_SINGLE_FLIGHT',
+                lastRunAt: null,
+                lastSuccessAt: null,
+                lastError: null,
+                failureCount: 0,
+                lastSummary: null,
+            },
+        ],
+        [
+            'buyerSubscriptions',
+            {
+                jobName: 'buyerSubscriptions',
+                lockMode: 'LOCAL_SINGLE_FLIGHT',
+                lastRunAt: null,
+                lastSuccessAt: null,
+                lastError: null,
+                failureCount: 0,
+                lastSummary: null,
+            },
+        ],
+        [
+            'buyerExpiredReservations',
+            {
+                jobName: 'buyerExpiredReservations',
                 lockMode: 'LOCAL_SINGLE_FLIGHT',
                 lastRunAt: null,
                 lastSuccessAt: null,
@@ -82,6 +112,24 @@ export class PlatformSchedulerCoordinator {
             }, interval);
             this.opsTimer.unref?.();
         }
+        if (!this.buyerSubsTimer) {
+            const interval = options?.buyerSubsIntervalMs ?? DEFAULT_BUYER_SUBS_INTERVAL_MS;
+            this.buyerSubsTimer = setInterval(() => {
+                void this.runBuyerSubscriptionsSweepOnce().catch((err) => {
+                    logger.warn({ err }, 'Scheduled buyer subscriptions sweep failed');
+                });
+            }, interval);
+            this.buyerSubsTimer.unref?.();
+        }
+        if (!this.buyerExpiryTimer) {
+            const interval = options?.buyerExpiryIntervalMs ?? DEFAULT_BUYER_EXPIRY_INTERVAL_MS;
+            this.buyerExpiryTimer = setInterval(() => {
+                void this.runBuyerExpiredReservationsSweepOnce().catch((err) => {
+                    logger.warn({ err }, 'Scheduled buyer expired reservations sweep failed');
+                });
+            }, interval);
+            this.buyerExpiryTimer.unref?.();
+        }
         logger.info('PlatformSchedulerCoordinator background jobs started');
     }
     stop() {
@@ -96,6 +144,14 @@ export class PlatformSchedulerCoordinator {
         if (this.opsTimer) {
             clearInterval(this.opsTimer);
             this.opsTimer = null;
+        }
+        if (this.buyerSubsTimer) {
+            clearInterval(this.buyerSubsTimer);
+            this.buyerSubsTimer = null;
+        }
+        if (this.buyerExpiryTimer) {
+            clearInterval(this.buyerExpiryTimer);
+            this.buyerExpiryTimer = null;
         }
     }
     getHealthSnapshot() {
@@ -218,6 +274,12 @@ export class PlatformSchedulerCoordinator {
             }
             return summary;
         });
+    }
+    async runBuyerSubscriptionsSweepOnce(targetDateIso) {
+        return this.runWithDistributedLock('buyerSubscriptions', 770104, () => buyerSubscriptionService.runDueSubscriptionsOnce(targetDateIso));
+    }
+    async runBuyerExpiredReservationsSweepOnce() {
+        return this.runWithDistributedLock('buyerExpiredReservations', 770105, () => buyerOrderService.releaseExpiredReservationsOnce());
     }
 }
 export const platformSchedulerCoordinator = new PlatformSchedulerCoordinator();
