@@ -138,7 +138,7 @@ dfarm-monorepo/
 | `NODE_VERSION` | Enforces Node.js runtime on Cloudflare build container | Required | Build System | `22.10.0` | `22` | `22` |
 | `VITE_API_BASE_URL` | Canonical backend API endpoint | Required | Public (Browser) | `http://localhost:4000/api/v1` | `https://dfarm-backend.onrender.com/api/v1` (or staging backend) | `https://dfarm-backend.onrender.com/api/v1` (or `https://api.dfarm.in/api/v1`) |
 | `VITE_GOOGLE_MAPS_API_KEY` | Key for Google Maps & Places address lookup | Optional (Dev) / Recommended (Prod) | Public (Browser) | (Mock or test key) | Staging Google Maps Key | Production Google Maps Key |
-| `VITE_DAIRY_ADMIN_URL` | Dairy Admin Portal base URL for activation links | Optional | Public (Browser) | `http://localhost:5174` | `https://dfarm-dairy-admin.pages.dev` | `https://dairy.dfarm.in` |
+| `VITE_DAIRY_ADMIN_URL` | Dairy Admin Portal base URL for activation links | Optional | Public (Browser) | `http://localhost:5174` | `https://<staging-dairy-admin-host>` | `https://dfarm.pankajye5656.workers.dev` |
 
 > [!CAUTION]
 > **NEVER EXPOSE IN BROWSER VARIABLES:**
@@ -236,7 +236,7 @@ Repeat the following 5 steps for each of the three applications:
    - Add `NODE_VERSION` = `22`
    - Add `VITE_API_BASE_URL` = `https://api.dfarm.in/api/v1`
    - Add `VITE_GOOGLE_MAPS_API_KEY` = `(Your Google Maps JavaScript API Key)`
-   - Add `VITE_DAIRY_ADMIN_URL` = `https://dairy.dfarm.in`
+   - Add `VITE_DAIRY_ADMIN_URL` = `https://dfarm.pankajye5656.workers.dev`
 4. Click **Save and Deploy**.
 
 ---

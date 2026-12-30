@@ -346,18 +346,19 @@ describe('EKOMILK Keypad BLE Firmware & Protocol Contract', () => {
     assert.equal(sm2.getState().confirmedValueFormatted, '4.60');
   });
 
-  it('registers migrations 078 and 080 cleanly in MIGRATION_MANIFEST', () => {
+  it('registers migrations 078, 079, and 080 cleanly in MIGRATION_MANIFEST', () => {
     const entry078 = MIGRATION_MANIFEST.find((m) => m.version === '078');
+    const entry079 = MIGRATION_MANIFEST.find((m) => m.version === '079');
     const entry080 = MIGRATION_MANIFEST.find((m) => m.version === '080');
     assert.equal(entry078?.filename, '078_ekomilk_machine_calibration_vault.sql');
+    assert.equal(entry079?.filename, '079_rate_chart_ocr_jobs.sql');
     assert.equal(entry080?.filename, '080_ekomilk_calibration_tickets_and_profiles.sql');
-    // Note: validateMigrationCatalog currently reports pre-existing unregistered 079_rate_chart_ocr_jobs.sql
     const sqlDir = fs.existsSync(path.join(repoRoot, 'supabase/migrations'))
       ? path.join(repoRoot, 'supabase/migrations')
       : path.join(process.cwd(), 'supabase/migrations');
-    const diskFiles = fs.readdirSync(sqlDir).filter((f) => f !== '079_rate_chart_ocr_jobs.sql');
+    const diskFiles = fs.readdirSync(sqlDir);
     const result = validateMigrationCatalog({ manifest: MIGRATION_MANIFEST, diskFilenames: diskFiles });
-    assert.ok(result.activeEntries >= 76);
+    assert.ok(result.activeEntries >= 77);
   });
 });
 

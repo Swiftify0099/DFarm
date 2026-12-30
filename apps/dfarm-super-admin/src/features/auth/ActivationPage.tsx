@@ -32,6 +32,44 @@ interface InvitationDetails {
   expiresAt: string
 }
 
+export function resolveDairyAdminPortalUrl(params: {
+  configured: string
+  isStaging: boolean
+  hostname: string
+  port: string
+  origin: string
+  defaultProdUrl?: string
+  legacyHosts?: readonly string[]
+}): string {
+  const configured = params.configured.trim()
+  if (configured) {
+    try {
+      const parsed = new URL(configured)
+      const normalizedPath = parsed.pathname.replace(/\/+$/, '')
+      if (!normalizedPath || normalizedPath === '/') {
+        parsed.pathname = '/login'
+      }
+      if (
+        !params.isStaging &&
+        params.defaultProdUrl &&
+        params.legacyHosts?.includes(parsed.hostname.toLowerCase())
+      ) {
+        return params.defaultProdUrl
+      }
+      return parsed.toString()
+    } catch {
+      return configured
+    }
+  }
+  if (params.hostname === 'localhost') {
+    return `http://localhost:${params.port === '5174' ? '5173' : '5174'}/login`
+  }
+  if (params.isStaging) {
+    return params.origin ? `${params.origin}/login` : '/login'
+  }
+  return params.defaultProdUrl || '/login'
+}
+
 export const ActivationPage: React.FC = () => {
   const [searchParams] = useSearchParams()
   const token = searchParams.get('token') || ''
@@ -52,30 +90,18 @@ export const ActivationPage: React.FC = () => {
   const [activationSuccess, setActivationSuccess] = useState(false)
   const [confirmed, setConfirmed] = useState(false)
 
-  const resolveDairyAdminLoginUrl = (): string => {
-    const configured = ((import.meta as any).env?.VITE_DAIRY_ADMIN_URL || '').trim()
-    if (configured) {
-      try {
-        const parsed = new URL(configured)
-        const normalizedPath = parsed.pathname.replace(/\/+$/, '')
-        if (!normalizedPath || normalizedPath === '/') {
-          parsed.pathname = '/login'
-        }
-        return parsed.toString()
-      } catch {
-        return configured
-      }
-    }
-    if (typeof window !== 'undefined' && window.location.hostname === 'localhost') {
-      return `http://localhost:${window.location.port === '5174' ? '5173' : '5174'}/login`
-    }
-    const isStaging = ((import.meta as any).env?.VITE_APP_ENV || '').trim().toLowerCase() === 'staging'
-    if (isStaging) {
-      return typeof window !== 'undefined' ? `${window.location.origin}/login` : '/login'
-    }
-    return 'https://dfarm.pankajye5656.workers.dev/login'
-  }
-  const dairyAdminPortalUrl = resolveDairyAdminLoginUrl()
+  const isStagingEnv = ((import.meta as any).env?.VITE_APP_ENV || '').trim().toLowerCase() === 'staging'
+  const dairyAdminPortalUrl = resolveDairyAdminPortalUrl({
+    configured: ((import.meta as any).env?.VITE_DAIRY_ADMIN_URL || ''),
+    isStaging: isStagingEnv,
+    hostname: typeof window !== 'undefined' ? window.location.hostname : '',
+    port: typeof window !== 'undefined' ? window.location.port : '',
+    origin: typeof window !== 'undefined' ? window.location.origin : '',
+    defaultProdUrl: isStagingEnv ? undefined : 'https://dfarm.pankajye5656.workers.dev/login',
+    legacyHosts: isStagingEnv
+      ? undefined
+      : ['dairy.dfarm.in', 'dfarm-dairy-admin.pages.dev', 'dfarm-dairy-admin.pankajye5656.workers.dev'],
+  })
 
   useEffect(() => {
     let isMounted = true
