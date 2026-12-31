@@ -1090,10 +1090,21 @@ export class TenantDatabaseManager {
             return existingDeprovision;
         }
         const deprovisionOp = (async () => {
+            const controlDb = this.getControlPlaneDb();
             // Always resolve fresh from control-plane DB so uncached mappings cannot orphan physical DBs.
             const mapping = (await this.resolveTenantMapping(dairyId, { bypassCache: true }).catch(() => null)) ||
                 this.tenantMappings.get(dairyId);
-            const dbName = mapping?.databaseName || this.generateTenantDatabaseName(dairyId, mapping?.dairyCode || 'TEN');
+            let orgCode = mapping?.dairyCode;
+            if (!orgCode) {
+                try {
+                    const orgCodeRes = await controlDb.query(`SELECT code FROM organizations WHERE id = $1 LIMIT 1;`, [dairyId]);
+                    orgCode = orgCodeRes.rows?.[0]?.code;
+                }
+                catch {
+                    orgCode = undefined;
+                }
+            }
+            let dbName = mapping?.databaseName || this.generateTenantDatabaseName(dairyId, orgCode || 'TEN');
             const now = new Date().toISOString();
             logger.warn({ dairyId, dbName }, 'Starting permanent tenant database deprovisioning...');
             // Transition in-memory state immediately so new acquisitions fail closed with DEPROVISIONING
@@ -1102,7 +1113,7 @@ export class TenantDatabaseManager {
                 : {
                     id: crypto.randomUUID(),
                     dairyId,
-                    dairyCode: 'DEPROVISIONING',
+                    dairyCode: orgCode || 'DEPROVISIONING',
                     databaseName: dbName,
                     resourceType: 'PHYSICAL_DATABASE',
                     schemaVersion: 'v1.0.0',
@@ -1119,7 +1130,9 @@ export class TenantDatabaseManager {
                 // 1. Evict and close active pool
                 await this.closeTenantPool(dairyId);
                 // 2. Physical Database Drop (no pg_terminate_backend, no DROP DATABASE ... WITH (FORCE))
-                if (mapping?.resourceType === 'PHYSICAL_DATABASE' &&
+                // Also discover orphaned tenant databases matching this dairyId when dairy_database_mappings is missing.
+                const droppedDbNames = [];
+                if (mapping?.resourceType !== 'ISOLATED_TEST_INSTANCE' &&
                     (!this.isTestEnvironment() || process.env['TEST_REAL_POSTGRES'] === '1')) {
                     let maintenanceClient = null;
                     try {
@@ -1131,18 +1144,67 @@ export class TenantDatabaseManager {
                             connectionString: maintenanceUrl,
                             ssl: this.getSslConfig(maintenanceUrl),
                         });
+                        maintenanceClient.on('error', (connErr) => {
+                            logger.error({ dairyId, dbName, code: connErr?.code, error: connErr?.message || String(connErr) }, 'Unexpected error on PostgreSQL deprovision maintenance client');
+                        });
                         await maintenanceClient.connect();
-                        const activityRes = await maintenanceClient.query(`SELECT COUNT(*)::int AS cnt FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid();`, [dbName]);
-                        const activeCount = Number(activityRes.rows[0]?.cnt || 0);
-                        if (activeCount > 0) {
-                            throw new Error(`Physical tenant database '${dbName}' still has ${activeCount} active connection(s); refusing drop`);
+                        const candidateDbNames = new Set();
+                        if (mapping?.resourceType === 'PHYSICAL_DATABASE' && mapping.databaseName) {
+                            candidateDbNames.add(mapping.databaseName);
                         }
-                        await maintenanceClient.query(`DROP DATABASE IF EXISTS "${dbName}";`);
-                        logger.info({ dairyId, dbName }, 'Physical tenant database dropped successfully.');
+                        else {
+                            const idPrefix = dairyId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 12).toLowerCase();
+                            const matchPattern = idPrefix.length === 12 ? `dfarm_tenant_%_${idPrefix}` : dbName;
+                            const dbMatchRes = await maintenanceClient.query(`SELECT datname FROM pg_database
+                 WHERE datistemplate = FALSE
+                   AND datname <> 'postgres'
+                   AND (datname = $1 OR datname LIKE $2);`, [dbName, matchPattern]);
+                            const strictPattern = idPrefix.length === 12 ? new RegExp(`^dfarm_tenant_[a-z0-9_]+_${idPrefix}$`) : null;
+                            for (const row of dbMatchRes.rows || []) {
+                                const datname = String(row.datname || '');
+                                if (datname === dbName || (strictPattern && strictPattern.test(datname))) {
+                                    const ownerRes = await controlDb.query(`SELECT dairy_id FROM dairy_database_mappings WHERE database_name = $1 AND dairy_id <> $2 LIMIT 1;`, [datname, dairyId]);
+                                    if (ownerRes.rows.length === 0) {
+                                        candidateDbNames.add(datname);
+                                    }
+                                }
+                            }
+                        }
+                        for (const targetDbName of candidateDbNames) {
+                            const lowerTarget = targetDbName.toLowerCase();
+                            if (lowerTarget === 'postgres' ||
+                                lowerTarget === 'template0' ||
+                                lowerTarget === 'template1' ||
+                                !/^[a-zA-Z0-9_]+$/.test(targetDbName)) {
+                                throw new Error(`Refusing to drop unsafe or reserved database name '${targetDbName}'`);
+                            }
+                            const activityRes = await maintenanceClient.query(`SELECT COUNT(*)::int AS cnt FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid();`, [targetDbName]);
+                            const activeCount = Number(activityRes.rows[0]?.cnt || 0);
+                            if (activeCount > 0) {
+                                const busyErr = new Error(`Physical tenant database '${targetDbName}' still has ${activeCount} active connection(s); refusing drop`);
+                                busyErr.statusCode = 409;
+                                busyErr.code = 'TENANT_DATABASE_BUSY';
+                                throw busyErr;
+                            }
+                            await maintenanceClient.query(`DROP DATABASE IF EXISTS "${targetDbName}";`);
+                            droppedDbNames.push(targetDbName);
+                            logger.info({ dairyId, dbName: targetDbName }, 'Physical tenant database dropped successfully.');
+                        }
+                        const firstDropped = droppedDbNames[0];
+                        if (firstDropped) {
+                            dbName = firstDropped;
+                        }
                     }
                     catch (err) {
                         logger.error({ dairyId, dbName, error: err.message }, 'Failed to drop physical tenant database');
-                        throw new Error(`Failed to drop physical tenant database ${dbName}: ${err.message}`);
+                        const wrapped = new Error(`Failed to drop physical tenant database ${dbName}: ${err.message}`, { cause: err });
+                        if (typeof err?.statusCode === 'number') {
+                            wrapped.statusCode = err.statusCode;
+                        }
+                        if (typeof err?.code === 'string') {
+                            wrapped.code = err.code;
+                        }
+                        throw wrapped;
                     }
                     finally {
                         if (maintenanceClient) {
@@ -1153,38 +1215,63 @@ export class TenantDatabaseManager {
                         }
                     }
                 }
-                // 3. Central Control-Plane Database Cleanup
-                const controlDb = this.getControlPlaneDb();
+                // 3. Central Control-Plane Database Cleanup (atomic transaction in FK-safe order)
                 try {
-                    await controlDb.query(`DELETE FROM customer_dairy_memberships WHERE organization_id = $1;`, [dairyId]);
-                    await controlDb.query(`DELETE FROM dairy_database_mappings WHERE dairy_id = $1;`, [dairyId]);
-                    await controlDb.query(`DELETE FROM users WHERE organization_id = $1;`, [dairyId]);
-                    const releasedCode = `DEL_${dairyId.replace(/-/g, '').slice(0, 16)}`;
-                    try {
-                        await controlDb.query(`UPDATE organizations SET status = 'INACTIVE', code = $2, updated_at = NOW() WHERE id = $1;`, [dairyId, releasedCode]);
-                    }
-                    catch {
-                        try {
-                            await controlDb.query(`UPDATE organizations SET status = 'INACTIVE', code = $2 WHERE id = $1;`, [dairyId, releasedCode]);
+                    await controlDb.withTransaction(async (client) => {
+                        const orgUsersRes = await client.query(`SELECT id FROM users WHERE organization_id = $1;`, [dairyId]);
+                        const orgUserIds = (orgUsersRes.rows || [])
+                            .map((r) => r.id)
+                            .filter((id) => typeof id === 'string' && id.length > 0);
+                        // Remove onboarding invitations referencing this dairy or its users first
+                        // (dairy_admin_invitations enforces ON DELETE RESTRICT on both dairy_id and admin_id)
+                        if (orgUserIds.length > 0) {
+                            await client.query(`DELETE FROM dairy_admin_invitations WHERE dairy_id = $1 OR admin_id = ANY($2::uuid[]);`, [dairyId, orgUserIds]);
                         }
-                        catch {
-                            await controlDb.query(`UPDATE organizations SET status = 'INACTIVE' WHERE id = $1;`, [dairyId]);
+                        else {
+                            await client.query(`DELETE FROM dairy_admin_invitations WHERE dairy_id = $1;`, [dairyId]);
                         }
-                    }
+                        await client.query(`DELETE FROM customer_dairy_memberships WHERE organization_id = $1;`, [dairyId]);
+                        await client.query(`DELETE FROM dairy_database_mappings WHERE dairy_id = $1;`, [dairyId]);
+                        if (orgUserIds.length > 0) {
+                            await client.query(`DELETE FROM user_center_assignments WHERE user_id = ANY($1::uuid[]);`, [orgUserIds]);
+                        }
+                        await client.query(`DELETE FROM users WHERE organization_id = $1;`, [dairyId]);
+                        const releasedCode = `DEL_${dairyId.replace(/-/g, '').slice(0, 16)}`;
+                        await client.query(`UPDATE organizations SET status = 'INACTIVE', code = $2, updated_at = NOW() WHERE id = $1;`, [dairyId, releasedCode]);
+                    });
                 }
                 catch (err) {
-                    logger.error({ dairyId, error: err.message }, 'Error updating central database during deprovisioning');
-                    throw new Error(`Error updating central database during deprovisioning: ${err.message}`);
+                    const pgCode = typeof err?.code === 'string' ? err.code : undefined;
+                    logger.error({
+                        dairyId,
+                        pgCode,
+                        constraint: err?.constraint,
+                        table: err?.table,
+                        error: err?.message,
+                    }, 'Error updating central database during deprovisioning');
+                    if (pgCode === '23503') {
+                        const conflictErr = new Error('Cannot deprovision dairy because dependent central database records still exist.', { cause: err });
+                        conflictErr.statusCode = 409;
+                        conflictErr.code = 'DEPROVISION_DEPENDENCY_EXISTS';
+                        throw conflictErr;
+                    }
+                    const wrapped = new Error(`Error updating central database during deprovisioning: ${err?.message || String(err)}`, { cause: err });
+                    if (pgCode) {
+                        wrapped.code = pgCode;
+                    }
+                    throw wrapped;
                 }
                 // 4. Clean in-memory tracking only after full deprovisioning succeeded
                 this.tenantMappings.delete(dairyId);
-                logger.info({ dairyId, dbName }, 'Tenant database deprovisioning completed successfully.');
+                logger.info({ dairyId, dbName, droppedDbNames }, 'Tenant database deprovisioning completed successfully.');
                 return {
                     success: true,
                     dairyId,
                     databaseName: dbName,
                     deprovisionedAt: now,
-                    details: `Physical database ${dbName} dropped and central memberships cleaned up.`,
+                    details: droppedDbNames.length > 0
+                        ? `Physical database ${droppedDbNames.join(', ')} dropped and central memberships cleaned up.`
+                        : `Central records and memberships cleaned up (no physical database present for ${dbName}).`,
                 };
             }
             catch (err) {
@@ -1196,7 +1283,6 @@ export class TenantDatabaseManager {
                 };
                 this.tenantMappings.set(dairyId, failedMapping);
                 try {
-                    const controlDb = this.getControlPlaneDb();
                     await controlDb.query(`UPDATE dairy_database_mappings
              SET provisioning_status = 'DEPROVISION_FAILED',
                  provisioning_error = $2,

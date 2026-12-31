@@ -217,4 +217,161 @@ describe('Prompt 5 — Super Admin Security & Integrity Remediation Regressions'
     assert.equal(res.status, 200);
     assert.ok(Number(res.body.data.pendingOnboardingDairies) >= 1);
   });
+
+  it('deprovision removes dairy_admin_invitations before users even when mapping row is missing', async () => {
+    const dairyCode = `DEPR${Math.floor(1000 + Math.random() * 8999)}`;
+    const target = await seedIsolatedDairyTenant({
+      dairyCode,
+      dairyName: 'DFARM_DEPROVISION_INV_TEST',
+      adminRole: 'PRIMARY_DAIRY_ADMIN',
+    });
+
+    // Seed REVOKED and PENDING dairy_admin_invitations (ON DELETE RESTRICT on dairy_id and admin_id)
+    for (const status of ['REVOKED', 'PENDING']) {
+      await target.controlDb.query(
+        `INSERT INTO dairy_admin_invitations (
+          id, dairy_id, admin_id, email, token_hash, status, delivery_status, created_by, created_at, expires_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, 'ACCEPTED', $7, NOW(), NOW() + INTERVAL '48 hours');`,
+        [
+          crypto.randomUUID(),
+          target.orgId,
+          target.adminId,
+          `depr-${status.toLowerCase()}@test.local`,
+          crypto.createHash('sha256').update(crypto.randomUUID()).digest('hex'),
+          status,
+          superAdminId,
+        ]
+      );
+    }
+
+    // Seed a global customer identity + membership on this dairy AND on tenant (must be preserved)
+    const globalCustomerId = crypto.randomUUID();
+    const customerMobile = `+9198${Math.floor(10000000 + Math.random() * 89999999)}`;
+    await target.controlDb.query(
+      `INSERT INTO global_customer_identities (id, normalized_mobile_number, phone_verified_at, created_at, updated_at)
+       VALUES ($1, $2, NOW(), NOW(), NOW());`,
+      [globalCustomerId, customerMobile]
+    );
+    await target.controlDb.query(
+      `INSERT INTO customer_dairy_memberships (
+        id, global_customer_id, organization_id, tenant_customer_id, farmer_code, customer_name, membership_status, dairy_name, dairy_code, created_at, updated_at
+      ) VALUES ($1, $2, $3, $4, 'F-001', 'Shared Farmer', 'ACTIVE', 'Depr Dairy', $5, NOW(), NOW()),
+               ($6, $2, $7, $8, 'F-002', 'Shared Farmer', 'ACTIVE', 'Other Dairy', 'OTHER', NOW(), NOW());`,
+      [
+        crypto.randomUUID(),
+        globalCustomerId,
+        target.orgId,
+        crypto.randomUUID(),
+        dairyCode,
+        crypto.randomUUID(),
+        tenant.orgId,
+        crypto.randomUUID(),
+      ]
+    );
+
+    // Simulate missing dairy_database_mappings row (previously caused skipped DB drop & 500 on invitations FK)
+    await target.controlDb.query(`DELETE FROM dairy_database_mappings WHERE dairy_id = $1;`, [target.orgId]);
+
+    const res = await api
+      .delete(`/api/v1/dairies/${target.orgId}/deprovision`)
+      .set('Authorization', `Bearer ${superAdminToken}`)
+      .send({ confirmDairyCode: dairyCode });
+    assert.equal(res.status, 200, `Expected 200, got ${res.status}: ${JSON.stringify(res.body)}`);
+    assert.equal(res.body.success, true);
+
+    const invAfter = await target.controlDb.query(
+      `SELECT COUNT(*)::int AS cnt FROM dairy_admin_invitations WHERE dairy_id = $1 OR admin_id = $2;`,
+      [target.orgId, target.adminId]
+    );
+    assert.equal(invAfter.rows[0].cnt, 0);
+
+    const usersAfter = await target.controlDb.query(
+      `SELECT COUNT(*)::int AS cnt FROM users WHERE organization_id = $1;`,
+      [target.orgId]
+    );
+    assert.equal(usersAfter.rows[0].cnt, 0);
+
+    const orgAfter = await target.controlDb.query(
+      `SELECT status, code FROM organizations WHERE id = $1;`,
+      [target.orgId]
+    );
+    assert.equal(orgAfter.rows[0].status, 'INACTIVE');
+    assert.match(orgAfter.rows[0].code, /^DEL_/);
+
+    // Target membership deleted; global customer & other dairy membership preserved
+    const targetMemAfter = await target.controlDb.query(
+      `SELECT COUNT(*)::int AS cnt FROM customer_dairy_memberships WHERE organization_id = $1;`,
+      [target.orgId]
+    );
+    assert.equal(targetMemAfter.rows[0].cnt, 0);
+    const otherMemAfter = await target.controlDb.query(
+      `SELECT COUNT(*)::int AS cnt FROM customer_dairy_memberships WHERE organization_id = $1 AND global_customer_id = $2;`,
+      [tenant.orgId, globalCustomerId]
+    );
+    assert.equal(otherMemAfter.rows[0].cnt, 1);
+    const globalAfter = await target.controlDb.query(
+      `SELECT id FROM global_customer_identities WHERE id = $1;`,
+      [globalCustomerId]
+    );
+    assert.equal(globalAfter.rows.length, 1);
+  });
+
+  it('deprovision rolls back central cleanup and returns 409 on unexpected FK violation (23503)', async () => {
+    const { TenantDatabaseManager } = await import('../dist/infrastructure/database/TenantDatabaseManager.js');
+    const manager = TenantDatabaseManager.getInstance();
+    const origControlDb = manager.getControlPlaneDb();
+    const dairyId = crypto.randomUUID();
+    let rolledBack = false;
+    let deletedMapping = false;
+
+    const fakeControlDb = {
+      async query(sql) {
+        if (/^\s*SELECT code FROM organizations/i.test(sql)) {
+          return { rows: [{ code: 'DF-FK-9999' }], rowCount: 1 };
+        }
+        return { rows: [], rowCount: 0 };
+      },
+      async withTransaction(fn) {
+        const fakeClient = {
+          async query(sql) {
+            if (/^\s*SELECT id FROM users/i.test(sql)) {
+              return { rows: [{ id: crypto.randomUUID() }], rowCount: 1 };
+            }
+            if (/^\s*DELETE FROM dairy_database_mappings/i.test(sql)) {
+              deletedMapping = true;
+              return { rows: [], rowCount: 1 };
+            }
+            if (/^\s*DELETE FROM users/i.test(sql)) {
+              const fkErr = new Error('update or delete on table "users" violates foreign key constraint');
+              fkErr.code = '23503';
+              throw fkErr;
+            }
+            return { rows: [], rowCount: 0 };
+          },
+        };
+        try {
+          return await fn(fakeClient);
+        } catch (err) {
+          rolledBack = true;
+          throw err;
+        }
+      },
+    };
+
+    manager.setControlPlaneDb(fakeControlDb);
+    try {
+      await assert.rejects(
+        () => manager.deprovisionTenantDatabase(dairyId),
+        (err) => {
+          assert.equal(err.statusCode, 409);
+          assert.equal(err.code, 'DEPROVISION_DEPENDENCY_EXISTS');
+          return true;
+        }
+      );
+      assert.equal(deletedMapping, true);
+      assert.equal(rolledBack, true);
+    } finally {
+      manager.setControlPlaneDb(origControlDb);
+    }
+  });
 });
