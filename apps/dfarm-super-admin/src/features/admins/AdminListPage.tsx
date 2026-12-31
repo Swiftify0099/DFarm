@@ -67,6 +67,9 @@ export const AdminListPage: React.FC = () => {
     queryFn: () => apiClient.getDairies(),
   })
 
+  const [actionError, setActionError] = useState<string | null>(null)
+  const isTestPurgeUiAllowed = import.meta.env.MODE === 'test'
+
   // Resend invitation mutation
   const resendMutation = useMutation({
     mutationFn: (adminId: string) => {
@@ -74,16 +77,24 @@ export const AdminListPage: React.FC = () => {
       return apiClient.resendInvitation({ adminId }, user)
     },
     onSuccess: () => {
+      setActionError(null)
       queryClient.invalidateQueries({ queryKey: queryKeys.admins.all })
+    },
+    onError: (err: any) => {
+      setActionError(err?.message || 'Failed to resend activation invitation.')
     },
   })
 
-  // Delete admin and related records mutation
+  // Delete admin and related records mutation (test-only endpoint; hidden outside test mode — SA-BUG-016)
   const deleteMutation = useMutation({
     mutationFn: (mobile: string) => apiClient.purgeAdminAndRelatedRecords(mobile),
     onSuccess: () => {
+      setActionError(null)
       queryClient.invalidateQueries({ queryKey: queryKeys.admins.all })
       queryClient.invalidateQueries({ queryKey: queryKeys.dairies.all })
+    },
+    onError: (err: any) => {
+      setActionError(err?.message || 'Failed to purge admin record.')
     },
   })
 
@@ -178,19 +189,23 @@ export const AdminListPage: React.FC = () => {
             size="sm"
             onClick={() => handleStartTransfer(a)}
             leftIcon={<ArrowRightLeft className="w-3.5 h-3.5" />}
+            disabled
+            title="Primary administrator transfer endpoint is not enabled on the backend yet (SA-BUG-015)."
           >
             Transfer
           </ClayButton>
 
-          <ClayButton
-            variant="danger"
-            size="sm"
-            isLoading={deleteMutation.isPending}
-            onClick={() => handleDeleteAdmin(a)}
-            leftIcon={<Trash2 className="w-3.5 h-3.5" />}
-          >
-            Delete
-          </ClayButton>
+          {isTestPurgeUiAllowed && (
+            <ClayButton
+              variant="danger"
+              size="sm"
+              isLoading={deleteMutation.isPending}
+              onClick={() => handleDeleteAdmin(a)}
+              leftIcon={<Trash2 className="w-3.5 h-3.5" />}
+            >
+              Delete
+            </ClayButton>
+          )}
         </div>
       ),
     },
@@ -231,7 +246,10 @@ export const AdminListPage: React.FC = () => {
     {
       key: 'status',
       header: 'Status',
-      render: (op) => <ClayBadge variant="active" label="PROVISIONED" />,
+      render: (op) => {
+        const normalized = String(op.status || 'active').toLowerCase()
+        return <ClayBadge variant={normalized as any} label={normalized.toUpperCase()} />
+      },
     },
     {
       key: 'lastLogin',
@@ -290,6 +308,18 @@ export const AdminListPage: React.FC = () => {
           </ClayButton>
         )}
       </div>
+
+      {actionError && (
+        <div
+          className="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-center justify-between gap-2"
+          role="alert"
+        >
+          <span>{actionError}</span>
+          <button type="button" onClick={() => setActionError(null)} className="font-bold underline cursor-pointer">
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Tabs */}
       <ClayTabs

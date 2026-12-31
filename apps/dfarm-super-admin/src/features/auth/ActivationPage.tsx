@@ -111,7 +111,7 @@ export const ActivationPage: React.FC = () => {
 
       const effectiveToken = token || legacyCode
 
-      if (!effectiveToken && !dairyCode) {
+      if (!effectiveToken) {
         setStatus('invalid')
         setErrorMessage(
           'No activation token found in URL. Please copy and paste the complete genuine activation link from your onboarding email.',

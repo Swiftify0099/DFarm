@@ -2451,7 +2451,10 @@ async function buildDairyProfitLossReport(
   let milkWastageUnknownCostCount = 0;
   let milkInventoryTableAvailable = true;
   const milkWasteTableCheck = await client.query(
-    `SELECT to_regclass('public.milk_inventory_movements') IS NOT NULL AS exists;`
+    `SELECT EXISTS (
+       SELECT 1 FROM information_schema.tables
+       WHERE table_schema = 'public' AND table_name = 'milk_inventory_movements'
+     ) AS exists;`
   );
   if (milkWasteTableCheck.rows[0]?.exists) {
     const milkWasteParams: any[] = [organizationId];
@@ -2524,7 +2527,10 @@ async function buildDairyProfitLossReport(
   let payrollPaise = 0n;
   let payrollExpense = 0;
   const payrollTableCheck = await client.query(
-    `SELECT to_regclass('public.payroll_runs') IS NOT NULL AS exists;`
+    `SELECT EXISTS (
+       SELECT 1 FROM information_schema.tables
+       WHERE table_schema = 'public' AND table_name = 'payroll_runs'
+     ) AS exists;`
   );
   if (payrollTableCheck.rows[0]?.exists) {
     const payRunParams: any[] = [organizationId];

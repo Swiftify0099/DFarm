@@ -90,27 +90,13 @@ export const DairyActivationModal: React.FC<DairyActivationModalProps> = ({
       setLastEmailDelivery(null)
     }
 
-    const fetchLink = async () => {
-      setLoading(true)
-      setActionError(null)
-      try {
-        const res = await apiClient.getActivationLink(dairy.id, primaryAdmin?.id)
-        if (isMounted) {
-          setInviteLink(res.inviteLink)
-          setRawToken(res.rawToken)
-        }
-      } catch (err: any) {
-        if (isMounted) {
-          setInviteLink('')
-          setRawToken('')
-          setActionError(err?.message || 'Unable to retrieve activation link.')
-        }
-      } finally {
-        if (isMounted) setLoading(false)
-      }
-    }
-
-    fetchLink()
+    // Existing activation tokens are hashed at rest and cannot be re-read (SA-BUG-014).
+    // Do not call getActivationLink() on mount (which previously threw an immediate error banner).
+    setInviteLink('')
+    setRawToken('')
+    setActionError(null)
+    setLoading(false)
+    void isMounted
     return () => {
       isMounted = false
     }

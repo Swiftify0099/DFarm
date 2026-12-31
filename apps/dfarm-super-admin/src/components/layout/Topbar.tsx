@@ -83,6 +83,8 @@ export const Topbar: React.FC<TopbarProps> = ({ onToggleMobileMenu, openAlertsCo
       {/* Left: Mobile Toggle & Status */}
       <div className="flex items-center gap-4">
         <button
+          type="button"
+          aria-label="Toggle navigation menu"
           onClick={onToggleMobileMenu}
           className="lg:hidden p-2 rounded-xl text-[#817A75] hover:text-[#211B18] hover:bg-[#FAF2EC] transition-colors"
         >
@@ -90,10 +92,9 @@ export const Topbar: React.FC<TopbarProps> = ({ onToggleMobileMenu, openAlertsCo
         </button>
 
         {/* Platform Status Pulse */}
-        <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-full bg-[#ECFDF5] border border-emerald-200/80 text-emerald-800 text-xs font-semibold shadow-xs">
-          <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-          <span>Multi-Tenant Cluster Operational</span>
-          <span className="text-emerald-600/70 text-[10px]">ap-south-1</span>
+        <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-full bg-[#FAF2EC] border border-[#F1E7E0] text-[#211B18] text-xs font-semibold shadow-xs">
+          <span className="w-2 h-2 rounded-full bg-emerald-500" />
+          <span>Multi-Tenant Control Plane</span>
         </div>
       </div>
 

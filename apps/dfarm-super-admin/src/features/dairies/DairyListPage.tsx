@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { queryKeys } from '@/api/queryKeys'
 import { apiClient } from '@/api/client'
@@ -35,10 +35,14 @@ import {
 
 export const DairyListPage: React.FC = () => {
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
 
   const [search, setSearch] = useState('')
   const debouncedSearch = useDebouncedValue(search, 500).trim()
-  const [statusFilter, setStatusFilter] = useState('all')
+  const [statusFilter, setStatusFilter] = useState(() => {
+    const initial = (searchParams.get('status') || '').trim().toLowerCase()
+    return ['active', 'draft_onboarding', 'suspended'].includes(initial) ? initial : 'all'
+  })
   const [stateFilter, setStateFilter] = useState('all')
   const [knownStates, setKnownStates] = useState<string[]>([])
 

@@ -578,14 +578,13 @@ export const DashboardPage: React.FC = () => {
         </ClayCard>
       </div>
 
-      {/* Create Dairy Modal */}
+      {/* Create Dairy Modal — stay open on Step 3 so operator can inspect DB provisioning & email delivery status (SA-BUG-022) */}
       <CreateDairyModal
         isOpen={createModalOpen}
         onClose={() => setCreateModalOpen(false)}
         onSuccess={() => {
           void refetchDairies()
           void refetchMetrics()
-          navigate('/dairies')
         }}
       />
     </div>

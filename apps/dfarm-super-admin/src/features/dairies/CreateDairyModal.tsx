@@ -45,7 +45,10 @@ const indianStates = [
 const createDairySchema = z.object({
   // Business Profile
   name: z.string().min(3, 'Dairy name must be at least 3 characters').max(80),
-  businessPhone: z.string().min(6, 'Valid business landline/mobile is required'),
+  businessPhone: z
+    .string()
+    .trim()
+    .regex(/^\+?[0-9\s\-()]{6,20}$/, 'Valid business landline/mobile (digits only) is required'),
   businessEmail: z
     .string()
     .trim()
@@ -229,6 +232,20 @@ export const CreateDairyModal: React.FC<CreateDairyModalProps> = ({
   const handleClose = () => {
     reset()
     setStep(1)
+    setDairyTimezone('Asia/Kolkata')
+    setMorningShiftStartHour(5)
+    setMorningShiftEndHour(13)
+    setMcState({
+      fatEnabled: true,
+      fatRequired: true,
+      fatUsedForRate: true,
+      snfEnabled: true,
+      snfRequired: false,
+      snfUsedForRate: true,
+      degreeEnabled: false,
+      degreeRequired: false,
+      degreeUsedForRate: false,
+    })
     setCreatedResult(null)
     setApiError(null)
     setDuplicateExistingId(null)
@@ -700,7 +717,7 @@ export const CreateDairyModal: React.FC<CreateDairyModalProps> = ({
             </div>
             <div className="flex justify-between border-b border-[#F1E7E0] pb-1.5">
               <span className="text-[#817A75]">Initial Tenant Status:</span>
-              <strong className="text-amber-700">Draft / Onboarding</strong>
+              <strong className="text-amber-700">Active (Admin Pending Activation)</strong>
             </div>
             <div className="flex justify-between">
               <span className="text-[#817A75]">Activation Expiry:</span>

@@ -93,6 +93,8 @@ export declare class PostgresSuperAdminRepository {
     getAuditLogs(params?: {
         action?: string;
         entityType?: string;
+        dairyId?: string;
+        search?: string;
         limit?: number;
         offset?: number;
     }): Promise<any[]>;
@@ -147,7 +149,7 @@ export declare class PostgresSuperAdminRepository {
         severity?: string;
     }): Promise<any[]>;
     acknowledgeAlert(alertId: string, actorId?: string): Promise<any>;
-    resolveAlert(alertId: string, actorId?: string): Promise<any>;
+    resolveAlert(alertId: string, actorId?: string, resolutionNotes?: string): Promise<any>;
     saveDairyBankDetails(params: SaveDairyBankDetailsParams, actorId?: string): Promise<any>;
     getDairyBankDetails(organizationId: string): Promise<any | null>;
     getAllDairyAdmins(params?: {
@@ -187,8 +189,6 @@ export declare class PostgresSuperAdminRepository {
     getActiveSupportSession(): Promise<any | null>;
     getAllSupportSessions(): Promise<any[]>;
     revokeSupportSession(sessionId: string, reason: string, actorId?: string, actorName?: string): Promise<any>;
-    private inMemoryRatePolicies;
-    private inMemoryRateVersions;
     listGlobalRatePolicies(): Promise<any[]>;
     createGlobalRatePolicy(params: {
         policyCode: string;
@@ -205,12 +205,10 @@ export declare class PostgresSuperAdminRepository {
         userId?: string;
         fullName?: string;
     }): Promise<any>;
-    publishGlobalRatePolicyVersion(versionId: string, actor: {
+    publishGlobalRatePolicyVersion(policyId: string, versionId: string, actor: {
         userId?: string;
         fullName?: string;
     }): Promise<any>;
-    private inMemoryFatSnfPolicies;
-    private inMemoryFatSnfVersions;
     listGlobalFatSnfPolicies(): Promise<any[]>;
     createGlobalFatSnfPolicy(params: {
         policyCode: string;
@@ -229,7 +227,7 @@ export declare class PostgresSuperAdminRepository {
         userId?: string;
         fullName?: string;
     }): Promise<any>;
-    publishGlobalFatSnfPolicyVersion(versionId: string, actor: {
+    publishGlobalFatSnfPolicyVersion(policyId: string, versionId: string, actor: {
         userId?: string;
         fullName?: string;
     }): Promise<any>;

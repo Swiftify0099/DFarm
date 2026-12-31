@@ -34,6 +34,7 @@ export const DairyLocationsPage: React.FC = () => {
   const [stateFilter, setStateFilter] = useState('ALL')
   const [editingDairy, setEditingDairy] = useState<DairyTenant | null>(null)
   const [pendingLocation, setPendingLocation] = useState<DairyLocationData | null>(null)
+  const [locationError, setLocationError] = useState<string | null>(null)
 
   // Query Dairies
   const {
@@ -59,7 +60,7 @@ export const DairyLocationsPage: React.FC = () => {
       setPendingLocation(null)
     },
     onError: (err: any) => {
-      alert(err.message || 'Failed to update dairy location')
+      setLocationError(err?.message || 'Failed to update dairy location')
     },
   })
 
@@ -209,6 +210,12 @@ export const DairyLocationsPage: React.FC = () => {
       </div>
 
       {/* Discovery Governance Banner */}
+      {locationError && (
+        <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-center justify-between gap-2" role="alert">
+          <span>{locationError}</span>
+          <button type="button" onClick={() => setLocationError(null)} className="font-bold underline cursor-pointer">Dismiss</button>
+        </div>
+      )}
       <ClayCard variant="peach" className="space-y-2.5">
         <div className="flex items-center gap-2 text-[#FF6A00] font-bold text-sm">
           <Compass className="w-5 h-5 shrink-0" />

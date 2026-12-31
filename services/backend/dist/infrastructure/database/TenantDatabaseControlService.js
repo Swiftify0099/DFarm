@@ -76,7 +76,8 @@ export class TenantDatabaseControlService {
      */
     async getTenantContext(dairyId) {
         const mapping = tenantDbManager.getTenantMapping(dairyId);
-        const client = await tenantDbManager.getTenantDb(dairyId);
+        // Use strict tenant DB resolution so missing mappings never silently fall back to control-plane DB.
+        const client = await tenantDbManager.getStrictTenantDb(dairyId);
         return { client, mapping };
     }
     /**
@@ -248,10 +249,10 @@ export class TenantDatabaseControlService {
             const columnCount = columnCountMap.get(tableName) || 10;
             const primaryKey = pkMap.get(tableName) || ['id'];
             const foreignKeys = fkMap.get(tableName) || [];
-            // Check classification
+            // Fail-closed classification: unknown/newly-added tables default to READ_ONLY (SA-BUG-009).
             const classInfo = TABLE_CLASSIFICATION[tableName] || {
-                category: 'CATEGORY_A_OPERATIONAL',
-                accessMode: 'CONTROLLED_CRUD',
+                category: 'CATEGORY_D_SECURITY',
+                accessMode: 'READ_ONLY',
             };
             summaries.push({
                 tableName,
@@ -339,14 +340,25 @@ export class TenantDatabaseControlService {
             }
         }
         catch { }
-        // 3. Indexes
+        // 3. Indexes (real PostgreSQL pg_indexes; never fabricate fake index names — SA-BUG-038)
         const indexes = [];
-        indexes.push({
-            indexName: `idx_${tableName}_pk`,
-            isUnique: true,
-            columns: ['id'],
-            definition: `CREATE UNIQUE INDEX idx_${tableName}_pk ON ${tableName} (id)`,
-        });
+        try {
+            const idxRes = await client.query(`SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public' AND tablename = $1 ORDER BY indexname;`, [tableName]);
+            for (const idxRow of idxRes.rows) {
+                const def = String(idxRow.indexdef || '');
+                const colMatch = def.match(/\(([^)]+)\)/);
+                const cols = colMatch?.[1] ? colMatch[1].split(',').map((s) => s.trim().replace(/"/g, '')) : [];
+                indexes.push({
+                    indexName: String(idxRow.indexname),
+                    isUnique: /\bUNIQUE\b/i.test(def),
+                    columns: cols,
+                    definition: def,
+                });
+            }
+        }
+        catch {
+            // Driver lacks pg_indexes (e.g. offline pg-mem); leave empty honestly.
+        }
         // 4. Measure row count
         let rowCount = 0;
         try {
@@ -355,8 +367,8 @@ export class TenantDatabaseControlService {
         }
         catch { }
         const classInfo = TABLE_CLASSIFICATION[tableName] || {
-            category: 'CATEGORY_A_OPERATIONAL',
-            accessMode: 'CONTROLLED_CRUD',
+            category: 'CATEGORY_D_SECURITY',
+            accessMode: 'READ_ONLY',
         };
         return {
             tableName,
@@ -387,8 +399,8 @@ export class TenantDatabaseControlService {
         const limit = Math.min(100, Math.max(1, params.limit || 25));
         const offset = (page - 1) * limit;
         const classInfo = TABLE_CLASSIFICATION[tableName] || {
-            category: 'CATEGORY_A_OPERATIONAL',
-            accessMode: 'CONTROLLED_CRUD',
+            category: 'CATEGORY_D_SECURITY',
+            accessMode: 'READ_ONLY',
         };
         // Total Count Query
         let totalRecords = 0;
@@ -462,8 +474,8 @@ export class TenantDatabaseControlService {
      */
     async insertRecord(dairyId, tableName, data, audit) {
         const classInfo = TABLE_CLASSIFICATION[tableName] || {
-            category: 'CATEGORY_A_OPERATIONAL',
-            accessMode: 'CONTROLLED_CRUD',
+            category: 'CATEGORY_D_SECURITY',
+            accessMode: 'READ_ONLY',
         };
         // Security Gate: Category C and D rejection
         if (classInfo.category === 'CATEGORY_C_FINANCIAL') {
@@ -511,8 +523,8 @@ export class TenantDatabaseControlService {
      */
     async updateRecord(dairyId, tableName, recordId, updates, audit) {
         const classInfo = TABLE_CLASSIFICATION[tableName] || {
-            category: 'CATEGORY_A_OPERATIONAL',
-            accessMode: 'CONTROLLED_CRUD',
+            category: 'CATEGORY_D_SECURITY',
+            accessMode: 'READ_ONLY',
         };
         // Immutability Guard: Reject arbitrary updates on immutable financial and security tables
         if (classInfo.category === 'CATEGORY_C_FINANCIAL') {
@@ -574,8 +586,8 @@ export class TenantDatabaseControlService {
      */
     async deleteRecord(dairyId, tableName, recordId, audit) {
         const classInfo = TABLE_CLASSIFICATION[tableName] || {
-            category: 'CATEGORY_A_OPERATIONAL',
-            accessMode: 'CONTROLLED_CRUD',
+            category: 'CATEGORY_D_SECURITY',
+            accessMode: 'READ_ONLY',
         };
         if (classInfo.category === 'CATEGORY_C_FINANCIAL') {
             throw new Error(`Direct deletion on immutable financial table '${tableName}' is prohibited. Financial records are immutable and history must be preserved permanently.`);

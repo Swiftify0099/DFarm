@@ -316,10 +316,13 @@ export const apiClient = {
   // ============================================================================
   async requestOtp(payload: RequestOtpPayload): Promise<RequestOtpResponse> {
     const apiRoot = getApiRoot()
-    const res = await safeFetch(`${apiRoot}/auth/admin/otp/request`, {
+    const res = await safeFetch(`${apiRoot}/auth/super-admin/otp/request`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mobileNumber: payload.mobile }),
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Client-App': 'dfarm-super-admin',
+      },
+      body: JSON.stringify({ mobileNumber: payload.mobile, portal: 'dfarm-super-admin' }),
     })
     const data = await res.json().catch(() => ({}))
     if (!res.ok) {
@@ -336,10 +339,13 @@ export const apiClient = {
 
   async verifyOtp(payload: VerifyOtpPayload): Promise<SuperAdminSession> {
     const apiRoot = getApiRoot()
-    const res = await safeFetch(`${apiRoot}/auth/admin/otp/verify`, {
+    const res = await safeFetch(`${apiRoot}/auth/super-admin/otp/verify`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mobileNumber: payload.mobile, otp: payload.otp }),
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Client-App': 'dfarm-super-admin',
+      },
+      body: JSON.stringify({ mobileNumber: payload.mobile, otp: payload.otp, portal: 'dfarm-super-admin' }),
     })
     const data = await res.json().catch(() => ({}))
     if (!res.ok) {
@@ -358,14 +364,7 @@ export const apiClient = {
         mobile: data.user.mobile || payload.mobile,
         email: data.user.email || '',
         roleTitle: data.user.roleTitle || 'Platform Administrator',
-        permissions: Array.isArray(data.user.permissions)
-          ? data.user.permissions
-          : [
-              'dairies:read', 'dairies:create', 'dairies:manage', 'dairies:suspend',
-              'dairies:reactivate', 'admins:read', 'admins:manage', 'admins:transfer',
-              'audit:read', 'system:monitor', 'alerts:manage', 'reports:read',
-              'support:access', 'platform:admin',
-            ],
+        permissions: Array.isArray(data.user.permissions) ? data.user.permissions : [],
         status: data.user.status || 'active',
         createdAt: data.user.createdAt || new Date().toISOString(),
         lastLoginAt: new Date().toISOString(),
@@ -388,10 +387,13 @@ export const apiClient = {
         return null
       }
 
-      // Verify stored token against authoritative backend /auth/admin/me (and refresh on 401 if possible)
+      // Verify stored token against authoritative dedicated backend /auth/super-admin/me
       try {
-        const res = await authorizedSafeFetch(`${getApiRoot()}/auth/admin/me`, {
-          headers: getAuthHeaders(),
+        const res = await authorizedSafeFetch(`${getApiRoot()}/auth/super-admin/me`, {
+          headers: {
+            ...getAuthHeaders(),
+            'X-Client-App': 'dfarm-super-admin',
+          },
         })
         if (res.status === 401 || res.status === 403) {
           clearSuperAdminSessionStorage()
@@ -406,19 +408,33 @@ export const apiClient = {
     return null
   },
 
-  async logout(): Promise<void> {
+  async logout(): Promise<{ serverRevoked: boolean; warning?: string }> {
     const authHeaders = getAuthHeaders()
     const refreshToken = readStoredSuperAdminSession()?.refreshToken
     clearSuperAdminSessionStorage()
     if (authHeaders['Authorization'] || refreshToken) {
       try {
-        await safeFetch(`${getApiRoot()}/auth/logout`, {
+        const res = await safeFetch(`${getApiRoot()}/auth/logout`, {
           method: 'POST',
-          headers: authHeaders,
+          headers: {
+            ...authHeaders,
+            'X-Client-App': 'dfarm-super-admin',
+          },
           body: JSON.stringify({ refreshToken }),
         })
-      } catch {}
+        if (!res.ok) {
+          const warning = `Server-side session revocation failed (HTTP ${res.status}). Local session cleared.`
+          console.warn(warning)
+          return { serverRevoked: false, warning }
+        }
+        return { serverRevoked: true }
+      } catch {
+        const warning = 'Server-side session revocation unreachable. Local session cleared.'
+        console.warn(warning)
+        return { serverRevoked: false, warning }
+      }
     }
+    return { serverRevoked: true }
   },
 
   async getPlatformUsers(): Promise<SuperAdminUser[]> {
@@ -747,7 +763,7 @@ export const apiClient = {
       return body
     }
     if (
-      res.status === 400 &&
+      (res.status === 400 || res.status === 404) &&
       body &&
       (body.code === 'ALREADY_CONSUMED' ||
         body.code === 'INVITATION_REVOKED' ||
@@ -755,6 +771,7 @@ export const apiClient = {
         body.code === 'EXPIRED' ||
         body.code === 'TOKEN_EXPIRED' ||
         body.code === 'TOKEN_INVALID' ||
+        body.code === 'INVALID_TOKEN' ||
         body.code === 'INVALID_INVITATION_STATE')
     ) {
       return body
@@ -849,7 +866,11 @@ export const apiClient = {
       `${getApiRoot()}/super-admin/alerts/${encodeURIComponent(payload.alertId)}/resolve`,
       {
         method: 'POST',
-        headers: getAuthHeaders(),
+        headers: {
+          ...getAuthHeaders(),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ resolutionNotes: payload.resolutionNotes }),
       },
       'Failed to resolve alert'
     )
@@ -864,16 +885,40 @@ export const apiClient = {
   // ============================================================================
   async getAuditLogs(filter?: AuditLogFilter): Promise<AuditLogEntry[]> {
     const query = new URLSearchParams()
-    if (filter?.action) query.set('action', filter.action)
-    if (filter?.targetType) query.set('entityType', filter.targetType)
+    if (filter?.action && filter.action !== ('all' as any)) query.set('action', filter.action)
+    if (filter?.targetType && filter.targetType !== ('all' as any)) query.set('entityType', filter.targetType)
     if (filter?.dairyId) query.set('dairyId', filter.dairyId)
+    if (filter?.search?.trim()) query.set('search', filter.search.trim())
 
     const url = `${getApiRoot()}/super-admin/audit${query.toString() ? '?' + query.toString() : ''}`
     const body = await fetchJsonOrThrow(url, { headers: getAuthHeaders() }, 'Failed to fetch audit logs')
     if (!body?.success || !Array.isArray(body.data)) {
       throw buildApiError(body, 'Invalid audit logs response from backend')
     }
-    return body.data
+    return body.data.map((raw: any) => {
+      const action = String(raw.action || 'UNKNOWN_ACTION')
+      const outcomeRaw = String(raw.outcome || raw.status || 'success').toLowerCase()
+      const details = raw.details && typeof raw.details === 'object' ? raw.details : {}
+      const targetType = String(raw.targetType || raw.entityType || 'PLATFORM')
+      const targetId = String(raw.targetId || raw.entityId || '—')
+      return {
+        ...raw,
+        id: String(raw.id || ''),
+        timestamp: raw.timestamp || raw.createdAt || new Date().toISOString(),
+        action,
+        actionDescription: raw.actionDescription || action.replace(/_/g, ' '),
+        actorId: String(raw.actorId || ''),
+        actorName: raw.actorName || raw.actorRole || 'Platform Administrator',
+        actorMobile: raw.actorMobile || '',
+        dairyId: raw.dairyId || details.dairyId || (targetType.toUpperCase() === 'ORGANIZATION' ? targetId : undefined),
+        dairyName: raw.dairyName || details.dairyName || undefined,
+        targetType,
+        targetId,
+        outcome: outcomeRaw === 'failure' || outcomeRaw === 'failed' || outcomeRaw === 'error' ? 'failure' : 'success',
+        ipAddress: raw.ipAddress || '—',
+        metadata: raw.metadata || details,
+      } as AuditLogEntry
+    })
   },
 
   // ============================================================================

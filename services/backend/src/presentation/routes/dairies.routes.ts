@@ -1,4 +1,5 @@
 import { Router, Request, Response, NextFunction } from 'express';
+import rateLimit from 'express-rate-limit';
 import crypto from 'node:crypto';
 import { GetNearbyDairiesUseCase } from '../../application/use-cases/index.js';
 import { db } from '../../infrastructure/database/PostgresPool.js';
@@ -590,8 +591,26 @@ router.get('/invitations/validate', async (req: Request, res: Response, next: Ne
   }
 });
 
+const invitationOtpRequestLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  skip: () => process.env['NODE_ENV'] === 'test',
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, code: 'RATE_LIMITED', error: 'Too many OTP requests. Please try again later.' },
+});
+
+const invitationActivateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  skip: () => process.env['NODE_ENV'] === 'test',
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, code: 'RATE_LIMITED', error: 'Too many activation attempts. Please try again later.' },
+});
+
 // Request Mobile OTP for Activation
-router.post('/invitations/otp/request', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+router.post('/invitations/otp/request', invitationOtpRequestLimiter, async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     const { token, code } = req.body || {};
     const effectiveToken = (token || code) as string | undefined;
@@ -637,7 +656,7 @@ router.post('/invitations/otp/request', async (req: Request, res: Response, next
 });
 
 // Complete Account Activation Atomically
-router.post('/invitations/activate', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+router.post('/invitations/activate', invitationActivateLimiter, async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     const { token, code, otp, dairyCode } = req.body || {};
     const effectiveToken = (token || code) as string | undefined;
@@ -1832,7 +1851,7 @@ router.post('/', authenticate, authorizeRoles('SUPER_ADMIN'), async (req: Reques
       const conflictAdminRes = await db.query(
         `SELECT id, email, COALESCE(mobile_number, phone_number) AS mobile
          FROM users
-         WHERE status = 'ACTIVE'
+         WHERE status IN ('ACTIVE', 'INACTIVE')
            AND (user_role IN ('PRIMARY_DAIRY_ADMIN', 'DAIRY_ADMIN', 'DAIRY_OWNER') OR role IN ('PRIMARY_DAIRY_ADMIN', 'DAIRY_ADMIN', 'DAIRY_OWNER'))
            AND (
              normalized_mobile_number = $1 OR phone_number = $1 OR mobile_number = $1
@@ -2032,8 +2051,9 @@ router.post('/', authenticate, authorizeRoles('SUPER_ADMIN'), async (req: Reques
       throw wrapDbUnavailableError(err, 'dairy creation');
     }
 
-    // 5-7. Concurrently provision isolated tenant DB (with verified foundation sync), save encrypted bank details, and dispatch email
-    const [tenantDbMapping, savedBankDetails, emailResult] = await Promise.all([
+    // 5-6. Provision isolated tenant DB + save encrypted bank details FIRST (SA-BUG-018).
+    // Never dispatch the activation invitation email if tenant DB provisioning failed.
+    const [tenantDbMapping, savedBankDetails] = await Promise.all([
       (async () => {
         let mapping: any = null;
         try {
@@ -2078,20 +2098,34 @@ router.post('/', authenticate, authorizeRoles('SUPER_ADMIN'), async (req: Reques
         }
         return null;
       })(),
-      emailService.sendActivationInvitation({
-        recipientEmail: normalizedEmail,
-        adminName: trimmedAdminName,
-        dairyName: name.trim(),
-        dairyCode: orgCode,
-        adminMobile: cleanedMobile,
-        activationUrl: activationUrlForEmail,
-        expiresInHours: 48,
-      }),
     ]);
+
+    // 7. Dispatch invitation email ONLY when tenant DB provisioning succeeded (SA-BUG-018).
+    const isProvisionedActive =
+      Boolean(tenantDbMapping) && tenantDbMapping.provisioningStatus === 'ACTIVE';
+    const emailResult = isProvisionedActive
+      ? await emailService.sendActivationInvitation({
+          recipientEmail: normalizedEmail,
+          adminName: trimmedAdminName,
+          dairyName: name.trim(),
+          dairyCode: orgCode,
+          adminMobile: cleanedMobile,
+          activationUrl: activationUrlForEmail,
+          expiresInHours: 48,
+        })
+      : {
+          success: false,
+          status: 'FAILED' as const,
+          provider: 'none',
+          messageId: undefined,
+          error: 'Activation email deferred until tenant database provisioning succeeds.',
+          timestamp: new Date().toISOString(),
+          recipient: normalizedEmail,
+        };
 
     // Persist initial versioned measurement & rate-matching configuration into tenant DB when provisioned
     let measurementConfigSyncStatus: 'SYNCED' | 'PENDING_TENANT_PROVISIONING' = 'PENDING_TENANT_PROVISIONING';
-    if (tenantDbMapping && tenantDbMapping.provisioningStatus !== 'FAILED') {
+    if (isProvisionedActive) {
       const tenantDb = await tenantDbManager.getStrictTenantDb(orgId);
       const tenantSavedMc = await tenantDb.withTransaction((tx) =>
         dairyMeasurementConfigService.persistConfigInTransaction(tx, initialMcCandidate, {
@@ -2269,6 +2303,22 @@ router.patch(
       const { latitude, longitude, formattedAddress, placeId, addressLine1, district, state, pincode, villageLocality } =
         req.body || {};
 
+      // Validate coordinates strictly before writing (SA-BUG-020).
+      if (latitude !== undefined && latitude !== null && latitude !== '') {
+        const latNum = Number(latitude);
+        if (!Number.isFinite(latNum) || latNum < -90 || latNum > 90) {
+          res.status(400).json({ success: false, code: 'INVALID_LATITUDE', error: 'latitude must be a valid number between -90 and 90.' });
+          return;
+        }
+      }
+      if (longitude !== undefined && longitude !== null && longitude !== '') {
+        const lngNum = Number(longitude);
+        if (!Number.isFinite(lngNum) || lngNum < -180 || lngNum > 180) {
+          res.status(400).json({ success: false, code: 'INVALID_LONGITUDE', error: 'longitude must be a valid number between -180 and 180.' });
+          return;
+        }
+      }
+
       let foundOrg = false;
       try {
         await db.withTransaction(async (client) => {
@@ -2415,7 +2465,24 @@ router.post('/:id/suspend', authenticate, authorizeRoles('SUPER_ADMIN'), async (
   try {
     const id = req.params.id;
     const dairyId = (Array.isArray(id) ? id[0] : id) || '';
-    const { reason } = req.body || {};
+    if (tenantDbManager.isPlatformFederationDairy(dairyId)) {
+      res.status(403).json({
+        success: false,
+        code: 'PLATFORM_ORG_FORBIDDEN',
+        error: 'The Platform Federation organization cannot be suspended.',
+      });
+      return;
+    }
+    const rawReason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+    if (rawReason.length < 10) {
+      res.status(400).json({
+        success: false,
+        code: 'SUSPENSION_REASON_REQUIRED',
+        error: 'A suspension reason of at least 10 characters is required.',
+      });
+      return;
+    }
+    const reason = rawReason;
 
     logger.info({ dairyId, reason, actorId: req.user!.userId }, 'Suspending dairy tenant');
 
@@ -2472,6 +2539,14 @@ router.post('/:id/reactivate', authenticate, authorizeRoles('SUPER_ADMIN'), asyn
   try {
     const id = req.params.id;
     const dairyId = (Array.isArray(id) ? id[0] : id) || '';
+    if (tenantDbManager.isPlatformFederationDairy(dairyId)) {
+      res.status(403).json({
+        success: false,
+        code: 'PLATFORM_ORG_FORBIDDEN',
+        error: 'The Platform Federation organization cannot be modified via tenant reactivation.',
+      });
+      return;
+    }
     const { reason } = req.body || {};
 
     logger.info({ dairyId, reason, actorId: req.user!.userId }, 'Reactivating dairy tenant');
@@ -2645,6 +2720,15 @@ const deprovisionDairyHandler = async (req: Request, res: Response, next: NextFu
       return;
     }
 
+    if (tenantDbManager.isPlatformFederationDairy(dairyId)) {
+      res.status(403).json({
+        success: false,
+        code: 'PLATFORM_ORG_FORBIDDEN',
+        error: 'Forbidden: The Platform Federation organization and central database cannot be deprovisioned.',
+      });
+      return;
+    }
+
     const isSuperAdmin = req.user?.role === 'SUPER_ADMIN';
     if (!isSuperAdmin) {
       res.status(403).json({
@@ -2665,9 +2749,21 @@ const deprovisionDairyHandler = async (req: Request, res: Response, next: NextFu
     }
 
     const org = orgRes.rows[0];
-    if (confirmDairyCode && confirmDairyCode.trim().toUpperCase() !== org.code.trim().toUpperCase()) {
+    if (
+      typeof confirmDairyCode !== 'string' ||
+      confirmDairyCode.trim().length === 0
+    ) {
       res.status(400).json({
         success: false,
+        code: 'CONFIRMATION_CODE_REQUIRED',
+        error: `confirmDairyCode matching '${org.code}' is required to permanently deprovision this Dairy.`,
+      });
+      return;
+    }
+    if (confirmDairyCode.trim().toUpperCase() !== org.code.trim().toUpperCase()) {
+      res.status(400).json({
+        success: false,
+        code: 'CONFIRMATION_CODE_MISMATCH',
         error: `Confirmation code '${confirmDairyCode}' does not match Dairy code '${org.code}'. Permanent deletion rejected.`,
       });
       return;

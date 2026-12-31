@@ -183,7 +183,9 @@ export const AlertsPage: React.FC = () => {
                 </span>
               </div>
 
-              <p className="text-xs text-[#211B18] leading-relaxed">{alert.message}</p>
+              <p className="text-xs text-[#211B18] leading-relaxed">
+                {(alert as any).description || alert.message || '—'}
+              </p>
 
               {alert.dairyName && (
                 <div className="inline-block px-2.5 py-1 rounded-lg bg-[#FAF6F3] border border-[#F1E7E0] text-[11px] text-[#817A75]">

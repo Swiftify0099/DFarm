@@ -49,6 +49,7 @@ export const GlobalFatSnfPoliciesPage: React.FC = () => {
   const [verMilkCategory, setVerMilkCategory] = useState<'COW' | 'BUFFALO' | 'BOTH'>('BOTH')
   const [verRoundingPolicy, setVerRoundingPolicy] = useState('NEAREST_TWO_DECIMALS')
   const [verChangeSummary, setVerChangeSummary] = useState('')
+  const [formError, setFormError] = useState<string | null>(null)
 
   // Brackets for version draft
   const [fatRules, setFatRules] = useState<FatAdjustmentRule[]>([
@@ -85,13 +86,45 @@ export const GlobalFatSnfPoliciesPage: React.FC = () => {
       setNewPolicyDesc('')
     },
     onError: (err: any) => {
-      alert(err.message || 'Failed to create global FAT/SNF policy')
+      setFormError(err?.message || 'Failed to create global FAT/SNF policy')
     },
   })
+
+  const validateBrackets = (): string | null => {
+    const parsedDate = new Date(verEffectiveFrom)
+    if (!verEffectiveFrom || Number.isNaN(parsedDate.getTime())) {
+      return 'Please select a valid Effective From date.'
+    }
+    for (const [label, rows, minKey, maxKey] of [
+      ['FAT', fatRules, 'minFat', 'maxFat'] as const,
+      ['SNF', snfRules, 'minSnf', 'maxSnf'] as const,
+    ]) {
+      const sorted = [...rows].sort((a: any, b: any) => Number(a[minKey]) - Number(b[minKey]))
+      for (let i = 0; i < sorted.length; i++) {
+        const r: any = sorted[i]
+        const min = Number(r[minKey])
+        const max = Number(r[maxKey])
+        const ded = Number(r.deductionPerPoint ?? 0)
+        const bonus = Number(r.bonusPerPoint ?? 0)
+        if (!Number.isFinite(min) || !Number.isFinite(max) || min < 0 || max > 100 || min >= max) {
+          return `${label} bracket #${i + 1}: Min must be >= 0, Max <= 100, and Min < Max.`
+        }
+        if (ded < 0 || bonus < 0) {
+          return `${label} bracket #${i + 1}: Deduction and bonus cannot be negative.`
+        }
+        if (i > 0 && min < Number((sorted[i - 1] as any)[maxKey])) {
+          return `${label} brackets overlap between #${i} and #${i + 1}.`
+        }
+      }
+    }
+    return null
+  }
 
   const createVersionMutation = useMutation({
     mutationFn: () => {
       if (!createVersionPolicy) throw new Error('Policy not selected')
+      const validationErr = validateBrackets()
+      if (validationErr) throw new Error(validationErr)
       return apiClient.createGlobalFatSnfPolicyVersion(createVersionPolicy.id, {
         effectiveFrom: new Date(verEffectiveFrom).toISOString(),
         milkCategory: verMilkCategory,
@@ -104,12 +137,13 @@ export const GlobalFatSnfPoliciesPage: React.FC = () => {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.policies.fatSnfAll })
       queryClient.invalidateQueries({ queryKey: queryKeys.dashboard.metrics })
+      setFormError(null)
       setCreateVersionPolicy(null)
       setVerChangeSummary('')
       setVerEffectiveFrom('')
     },
     onError: (err: any) => {
-      alert(err.message || 'Failed to create FAT/SNF version draft')
+      setFormError(err?.message || 'Failed to create FAT/SNF version draft')
     },
   })
 
@@ -119,10 +153,11 @@ export const GlobalFatSnfPoliciesPage: React.FC = () => {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.policies.fatSnfAll })
       queryClient.invalidateQueries({ queryKey: queryKeys.dashboard.metrics })
+      setFormError(null)
       setPublishingVersion(null)
     },
     onError: (err: any) => {
-      alert(err.message || 'Failed to publish FAT/SNF policy version')
+      setFormError(err?.message || 'Failed to publish FAT/SNF policy version')
     },
   })
 
@@ -457,12 +492,17 @@ export const GlobalFatSnfPoliciesPage: React.FC = () => {
         }
       >
         <div className="space-y-4">
+          {formError && (
+            <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800" role="alert">
+              {formError}
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-3">
             <ClayInput
               type="date"
               label="Effective From *"
               value={verEffectiveFrom}
-              onChange={(e) => setVerEffectiveFrom(e.target.value)}
+              onChange={(e) => { setFormError(null); setVerEffectiveFrom(e.target.value) }}
             />
             <ClaySelect
               label="Milk Category"
@@ -474,6 +514,51 @@ export const GlobalFatSnfPoliciesPage: React.FC = () => {
                 { value: 'BUFFALO', label: 'Buffalo Only' },
               ]}
             />
+          </div>
+
+          {/* Interactive FAT Adjustment Brackets (SA-BUG-017) */}
+          <div className="space-y-2 p-3 rounded-xl bg-[#FAF6F3] border border-[#F1E7E0]">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-[#211B18]">FAT % Adjustment Brackets</span>
+              <button
+                type="button"
+                onClick={() => setFatRules((prev) => [...prev, { minFat: 0, maxFat: 0, deductionPerPoint: 0, bonusPerPoint: 0 }])}
+                className="text-[11px] font-bold text-[#FF6A00] hover:underline cursor-pointer"
+              >
+                + Add FAT Bracket
+              </button>
+            </div>
+            {fatRules.map((rule, idx) => (
+              <div key={idx} className="grid grid-cols-5 gap-2 items-center text-[11px]">
+                <input type="number" step="0.01" value={rule.minFat} onChange={(e) => setFatRules((prev) => prev.map((r, i) => i === idx ? { ...r, minFat: Number(e.target.value) } : r))} placeholder="Min" className="px-2 py-1 rounded-lg border border-[#E5D8CE] bg-white" />
+                <input type="number" step="0.01" value={rule.maxFat} onChange={(e) => setFatRules((prev) => prev.map((r, i) => i === idx ? { ...r, maxFat: Number(e.target.value) } : r))} placeholder="Max" className="px-2 py-1 rounded-lg border border-[#E5D8CE] bg-white" />
+                <input type="number" step="0.01" value={rule.deductionPerPoint} onChange={(e) => setFatRules((prev) => prev.map((r, i) => i === idx ? { ...r, deductionPerPoint: Number(e.target.value) } : r))} placeholder="Ded." className="px-2 py-1 rounded-lg border border-[#E5D8CE] bg-white" />
+                <input type="number" step="0.01" value={rule.bonusPerPoint ?? 0} onChange={(e) => setFatRules((prev) => prev.map((r, i) => i === idx ? { ...r, bonusPerPoint: Number(e.target.value) } : r))} placeholder="Bonus" className="px-2 py-1 rounded-lg border border-[#E5D8CE] bg-white" />
+                <button type="button" onClick={() => setFatRules((prev) => prev.filter((_, i) => i !== idx))} className="text-rose-600 font-bold hover:underline cursor-pointer">Remove</button>
+              </div>
+            ))}
+          </div>
+
+          {/* Interactive SNF Adjustment Brackets (SA-BUG-017) */}
+          <div className="space-y-2 p-3 rounded-xl bg-[#FAF6F3] border border-[#F1E7E0]">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-[#211B18]">SNF % Adjustment Brackets</span>
+              <button
+                type="button"
+                onClick={() => setSnfRules((prev) => [...prev, { minSnf: 0, maxSnf: 0, deductionPerPoint: 0 }])}
+                className="text-[11px] font-bold text-[#FF6A00] hover:underline cursor-pointer"
+              >
+                + Add SNF Bracket
+              </button>
+            </div>
+            {snfRules.map((rule, idx) => (
+              <div key={idx} className="grid grid-cols-4 gap-2 items-center text-[11px]">
+                <input type="number" step="0.01" value={rule.minSnf} onChange={(e) => setSnfRules((prev) => prev.map((r, i) => i === idx ? { ...r, minSnf: Number(e.target.value) } : r))} placeholder="Min" className="px-2 py-1 rounded-lg border border-[#E5D8CE] bg-white" />
+                <input type="number" step="0.01" value={rule.maxSnf} onChange={(e) => setSnfRules((prev) => prev.map((r, i) => i === idx ? { ...r, maxSnf: Number(e.target.value) } : r))} placeholder="Max" className="px-2 py-1 rounded-lg border border-[#E5D8CE] bg-white" />
+                <input type="number" step="0.01" value={rule.deductionPerPoint} onChange={(e) => setSnfRules((prev) => prev.map((r, i) => i === idx ? { ...r, deductionPerPoint: Number(e.target.value) } : r))} placeholder="Ded." className="px-2 py-1 rounded-lg border border-[#E5D8CE] bg-white" />
+                <button type="button" onClick={() => setSnfRules((prev) => prev.filter((_, i) => i !== idx))} className="text-rose-600 font-bold hover:underline cursor-pointer">Remove</button>
+              </div>
+            ))}
           </div>
 
           <ClaySelect

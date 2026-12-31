@@ -549,7 +549,6 @@ export const UNIFIED_ROLE_DEFAULT_PERMISSIONS: Record<string, readonly string[]>
     'system:monitor',
   ],
   PLATFORM_OPERATOR: [
-    'platform:admin',
     'central_store:read',
     'central_orders:read',
     'system:monitor',

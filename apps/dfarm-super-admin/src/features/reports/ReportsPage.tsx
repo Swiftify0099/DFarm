@@ -25,7 +25,7 @@ export const ReportsPage: React.FC = () => {
 
   const [reportType, setReportType] = useState<ReportType>('dairy_growth')
   const [startDate, setStartDate] = useState('2026-01-01')
-  const [endDate, setEndDate] = useState('2026-11-30')
+  const [endDate, setEndDate] = useState(() => new Date().toISOString().slice(0, 10))
 
   const { data: reportResult, isLoading, refetch } = useQuery({
     queryKey: queryKeys.reports.generated({ reportType, startDate, endDate }),
@@ -43,7 +43,13 @@ export const ReportsPage: React.FC = () => {
     enabled: !!user,
   })
 
-  // Export to CSV
+  // Export to CSV with spreadsheet formula-injection neutralization (SA-BUG-012b)
+  const escapeCsvCell = (raw: unknown): string => {
+    const str = String(raw ?? '')
+    const neutralized = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str
+    return `"${neutralized.replace(/"/g, '""')}"`
+  }
+
   const handleExportCsv = () => {
     if (!reportResult?.rows || reportResult.rows.length === 0) return
 
@@ -52,15 +58,15 @@ export const ReportsPage: React.FC = () => {
 
     reportResult.rows.forEach((r) => {
       const row = [
-        `"${r.id}"`,
-        `"${r.date}"`,
-        `"${r.dairyCode || ''}"`,
-        `"${(r.dairyName || '').replace(/"/g, '""')}"`,
-        `"${(r.metricOrEvent || '').replace(/"/g, '""')}"`,
-        `"${r.stateOrRegion || ''}"`,
-        `"${r.status}"`,
-        `"${r.value || ''}"`,
-        `"${(r.notes || '').replace(/"/g, '""')}"`,
+        escapeCsvCell(r.id),
+        escapeCsvCell(r.date),
+        escapeCsvCell(r.dairyCode || ''),
+        escapeCsvCell(r.dairyName || ''),
+        escapeCsvCell(r.metricOrEvent || ''),
+        escapeCsvCell(r.stateOrRegion || ''),
+        escapeCsvCell(r.status),
+        escapeCsvCell(r.value || ''),
+        escapeCsvCell(r.notes || ''),
       ]
       csvRows.push(row.join(','))
     })
@@ -73,6 +79,7 @@ export const ReportsPage: React.FC = () => {
     document.body.appendChild(link)
     link.click()
     link.remove()
+    URL.revokeObjectURL(url)
   }
 
   // Export to JSON

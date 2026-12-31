@@ -253,14 +253,34 @@ router.post('/actions/retry-provisioning', authorizeRoles('SUPER_ADMIN'), async 
   }
 });
 
-// 13. Actions: Reconcile Mapping (Super Admin Only)
+// 13. Actions: Reconcile Mapping (Super Admin Only — SA-BUG-011)
 router.post('/actions/reconcile-mapping', authorizeRoles('SUPER_ADMIN'), async (req: Request, res: Response): Promise<void> => {
   try {
     const dairyId = getParam(req, 'dairyId');
     const overview = await tenantDbControlService.getDatabaseOverview(dairyId);
-    res.json({ success: true, message: 'Tenant mapping reconciled with physical database catalog', data: overview });
+    const controlDb = tenantDbManager.getControlPlaneDb();
+    const upd = await controlDb.query(
+      `UPDATE dairy_database_mappings
+       SET last_verified_at = NOW(),
+           provisioning_status = CASE WHEN $2 = 'HEALTHY' THEN provisioning_status ELSE provisioning_status END
+       WHERE dairy_id = $1
+       RETURNING dairy_id, database_name, provisioning_status, schema_version, last_verified_at;`,
+      [dairyId, overview.connectionHealth]
+    );
+    if (upd.rows.length === 0) {
+      res.status(404).json({ success: false, code: 'MAPPING_NOT_FOUND', error: 'No tenant database mapping found for this Dairy.' });
+      return;
+    }
+    const drifted = overview.migrationStatus === 'SCHEMA_DRIFT' || overview.connectionHealth !== 'HEALTHY';
+    res.json({
+      success: true,
+      message: drifted
+        ? 'Mapping verification completed with drift/health warnings detected.'
+        : 'Tenant mapping verified against live database catalog.',
+      data: { ...overview, drifted, lastVerifiedAt: upd.rows[0].last_verified_at },
+    });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(err?.statusCode || 500).json({ success: false, error: err.message });
   }
 });
 

@@ -144,38 +144,23 @@ router.get('/audit', async (req, res, next) => {
     try {
         const action = req.query.action;
         const entityType = req.query.entityType;
+        const dairyId = req.query.dairyId;
+        const search = req.query.search;
         const limit = req.query.limit ? Number(req.query.limit) : 50;
         const offset = req.query.offset ? Number(req.query.offset) : 0;
-        const logs = await superAdminRepo.getAuditLogs({ action, entityType, limit, offset });
+        const logs = await superAdminRepo.getAuditLogs({ action, entityType, dairyId, search, limit, offset });
         res.json({ success: true, count: logs.length, data: logs });
     }
     catch (err) {
         next(err);
     }
 });
-router.post('/audit', async (req, res, next) => {
-    try {
-        const { action, entityType, entityId, details, status } = req.body;
-        if (!action || !entityType || !entityId) {
-            res.status(400).json({ success: false, error: 'action, entityType, and entityId are required.' });
-            return;
-        }
-        await superAdminRepo.logAudit({
-            actorId: req.user.userId,
-            actorRole: req.user.role,
-            actorName: req.user?.fullName || 'Platform Administrator',
-            action,
-            entityType,
-            entityId,
-            details,
-            status,
-            ipAddress: req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '127.0.0.1',
-        });
-        res.status(201).json({ success: true, message: 'Audit entry recorded successfully' });
-    }
-    catch (err) {
-        next(err);
-    }
+router.post('/audit', requireSuperAdminRole, (_req, res) => {
+    res.status(403).json({
+        success: false,
+        code: 'AUDIT_DIRECT_WRITE_FORBIDDEN',
+        error: 'Audit log entries are system-generated only and cannot be submitted directly via API.',
+    });
 });
 // ============================================================================
 // 3. Platform Alerts
@@ -204,7 +189,8 @@ router.post('/alerts/:id/acknowledge', async (req, res, next) => {
 router.post('/alerts/:id/resolve', async (req, res, next) => {
     try {
         const id = getParamId(req);
-        const result = await superAdminRepo.resolveAlert(id, req.user?.userId);
+        const resolutionNotes = typeof req.body?.resolutionNotes === 'string' ? req.body.resolutionNotes.trim() : undefined;
+        const result = await superAdminRepo.resolveAlert(id, req.user?.userId, resolutionNotes);
         res.json({ success: true, data: result });
     }
     catch (err) {
@@ -453,12 +439,20 @@ router.post('/amc/subscriptions/:id/activate', requireSuperAdminRole, async (req
 router.post('/amc/subscriptions/:id/verify-payment', requireSuperAdminRole, async (req, res, _next) => {
     try {
         const id = getParamId(req);
-        const { razorpayPaymentId, razorpaySignature } = req.body;
-        if (!razorpayPaymentId) {
+        const { razorpayPaymentId, razorpaySignature } = req.body || {};
+        if (!razorpayPaymentId || typeof razorpayPaymentId !== 'string' || !razorpayPaymentId.trim()) {
             res.status(400).json({ success: false, error: 'razorpayPaymentId is required to verify payment.' });
             return;
         }
-        const result = await superAdminRepo.verifyAmcPayment(id, razorpayPaymentId, razorpaySignature || '', req.user?.userId);
+        if (!razorpaySignature || typeof razorpaySignature !== 'string' || !razorpaySignature.trim()) {
+            res.status(400).json({
+                success: false,
+                code: 'RAZORPAY_SIGNATURE_REQUIRED',
+                error: 'razorpaySignature is required to verify payment.',
+            });
+            return;
+        }
+        const result = await superAdminRepo.verifyAmcPayment(id, razorpayPaymentId, razorpaySignature, req.user?.userId);
         res.json({ success: true, data: result });
     }
     catch (err) {
@@ -762,8 +756,9 @@ router.post('/policies/rate/:id/versions', requireSuperAdminRole, async (req, re
 });
 router.post('/policies/rate/:id/versions/:vId/publish', requireSuperAdminRole, async (req, res, next) => {
     try {
+        const id = getParamId(req);
         const vId = getParamId(req, 'vId');
-        const published = await superAdminRepo.publishGlobalRatePolicyVersion(vId, {
+        const published = await superAdminRepo.publishGlobalRatePolicyVersion(id, vId, {
             userId: req.user?.userId,
             fullName: req.user?.fullName,
         });
@@ -824,8 +819,9 @@ router.post('/policies/fat-snf/:id/versions', requireSuperAdminRole, async (req,
 });
 router.post('/policies/fat-snf/:id/versions/:vId/publish', requireSuperAdminRole, async (req, res, next) => {
     try {
+        const id = getParamId(req);
         const vId = getParamId(req, 'vId');
-        const published = await superAdminRepo.publishGlobalFatSnfPolicyVersion(vId, {
+        const published = await superAdminRepo.publishGlobalFatSnfPolicyVersion(id, vId, {
             userId: req.user?.userId,
             fullName: req.user?.fullName,
         });

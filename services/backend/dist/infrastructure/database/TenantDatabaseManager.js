@@ -1082,12 +1082,17 @@ export class TenantDatabaseManager {
      * 5. On failure, records DEPROVISION_FAILED so partial tenants are never reopened and rethrows.
      */
     async deprovisionTenantDatabase(dairyId, _options = {}) {
+        if (this.isPlatformFederationDairy(dairyId)) {
+            throw new Error('PLATFORM_ORG_FORBIDDEN: Cannot deprovision the Platform Federation database.');
+        }
         const existingDeprovision = this.deprovisioningTenants.get(dairyId);
         if (existingDeprovision) {
             return existingDeprovision;
         }
         const deprovisionOp = (async () => {
-            const mapping = this.tenantMappings.get(dairyId);
+            // Always resolve fresh from control-plane DB so uncached mappings cannot orphan physical DBs.
+            const mapping = (await this.resolveTenantMapping(dairyId, { bypassCache: true }).catch(() => null)) ||
+                this.tenantMappings.get(dairyId);
             const dbName = mapping?.databaseName || this.generateTenantDatabaseName(dairyId, mapping?.dairyCode || 'TEN');
             const now = new Date().toISOString();
             logger.warn({ dairyId, dbName }, 'Starting permanent tenant database deprovisioning...');

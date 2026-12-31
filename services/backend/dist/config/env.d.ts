@@ -1,9 +1,9 @@
 import { z } from 'zod';
 declare const envSchema: z.ZodObject<{
     NODE_ENV: z.ZodDefault<z.ZodEnum<{
+        test: "test";
         development: "development";
         production: "production";
-        test: "test";
     }>>;
     PORT: z.ZodDefault<z.ZodCoercedNumber<unknown>>;
     LOG_LEVEL: z.ZodDefault<z.ZodEnum<{

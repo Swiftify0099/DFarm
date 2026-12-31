@@ -78,7 +78,9 @@ export const MonitoringPage: React.FC = () => {
         <div className="text-xs text-[#817A75] sm:text-right">
           <span className="block">Active Dairy Nodes Online</span>
           <strong className="text-base text-[#211B18]">
-            {health.syncMetrics.activeDairyNodesOnline} Isolated Nodes
+            {health.syncMetrics.activeDairyNodesOnline != null
+              ? `${health.syncMetrics.activeDairyNodesOnline} Isolated Nodes`
+              : 'Not Collected'}
           </strong>
         </div>
       </ClayCard>
@@ -90,9 +92,13 @@ export const MonitoringPage: React.FC = () => {
             Synced Records Today
           </span>
           <div className="text-2xl font-black text-[#211B18]">
-            {health.syncMetrics.totalSyncedEventsToday.toLocaleString()}
+            {health.syncMetrics.totalSyncedEventsToday != null
+              ? health.syncMetrics.totalSyncedEventsToday.toLocaleString()
+              : '—'}
           </div>
-          <span className="text-[11px] text-emerald-600 font-semibold">Zero data loss detected</span>
+          <span className="text-[11px] text-[#817A75] font-semibold">
+            {health.syncMetrics.totalSyncedEventsToday != null ? 'Telemetry active' : 'Telemetry not collected'}
+          </span>
         </ClayCard>
 
         <ClayCard variant="default" padding="sm" className="space-y-1">
@@ -100,7 +106,9 @@ export const MonitoringPage: React.FC = () => {
             Pending Ingestion Queue
           </span>
           <div className="text-2xl font-black text-[#211B18]">
-            {health.syncMetrics.pendingQueueDepth} Packets
+            {health.syncMetrics.pendingQueueDepth != null
+              ? `${health.syncMetrics.pendingQueueDepth} Packets`
+              : '—'}
           </div>
           <span className="text-[11px] text-[#817A75]">Within real-time SLA thresholds</span>
         </ClayCard>
@@ -110,7 +118,9 @@ export const MonitoringPage: React.FC = () => {
             Mean Ingestion Latency
           </span>
           <div className="text-2xl font-black text-[#211B18]">
-            {health.syncMetrics.avgSyncLatencyMs} ms
+            {health.syncMetrics.avgSyncLatencyMs != null
+              ? `${health.syncMetrics.avgSyncLatencyMs} ms`
+              : '—'}
           </div>
           <span className="text-[11px] text-emerald-600 font-semibold">Target &lt;100ms</span>
         </ClayCard>
@@ -153,11 +163,15 @@ export const MonitoringPage: React.FC = () => {
               <div className="flex items-center gap-4 text-xs shrink-0 pl-11 sm:pl-0">
                 <div className="text-right">
                   <span className="text-[#817A75] block text-[10px] uppercase font-bold">24h Uptime</span>
-                  <strong className="text-[#211B18]">{comp.uptime24h}%</strong>
+                  <strong className="text-[#211B18]">
+                    {comp.uptime24h != null ? `${comp.uptime24h}%` : '—'}
+                  </strong>
                 </div>
                 <div className="text-right">
                   <span className="text-[#817A75] block text-[10px] uppercase font-bold">Response</span>
-                  <strong className="font-mono text-[#211B18]">{comp.responseTimeMs} ms</strong>
+                  <strong className="font-mono text-[#211B18]">
+                    {comp.responseTimeMs != null ? `${comp.responseTimeMs} ms` : '—'}
+                  </strong>
                 </div>
               </div>
             </div>

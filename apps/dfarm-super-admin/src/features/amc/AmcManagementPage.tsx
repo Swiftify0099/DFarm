@@ -66,6 +66,7 @@ export const AmcManagementPage: React.FC = () => {
   const [planWarningDays, setPlanWarningDays] = useState('30')
   const [planCollectionPolicy, setPlanCollectionPolicy] = useState<AmcExpiryPolicy>('ALLOW_WITH_WARNING')
   const [planAdminPolicy, setPlanAdminPolicy] = useState<AmcExpiryPolicy>('READ_ONLY')
+  const [amcActionError, setAmcActionError] = useState<string | null>(null)
   const [createPlanError, setCreatePlanError] = useState<{
     message: string
     code?: string
@@ -228,7 +229,7 @@ export const AmcManagementPage: React.FC = () => {
       setSubActivateImmediately(true)
     },
     onError: (err: any) => {
-      alert(err.message || 'Failed to create AMC subscription')
+      setAmcActionError(err?.message || 'Failed to create AMC subscription')
     },
   })
 
@@ -246,7 +247,7 @@ export const AmcManagementPage: React.FC = () => {
       setRazorpaySignature('')
     },
     onError: (err: any) => {
-      alert(err.message || 'Failed to activate AMC subscription')
+      setAmcActionError(err?.message || 'Failed to activate AMC subscription')
     },
   })
 
@@ -265,7 +266,7 @@ export const AmcManagementPage: React.FC = () => {
       setRazorpaySignature('')
     },
     onError: (err: any) => {
-      alert(err.message || 'Payment verification failed')
+      setAmcActionError(err?.message || 'Payment verification failed')
     },
   })
 
@@ -286,7 +287,7 @@ export const AmcManagementPage: React.FC = () => {
       setPolicyTargetSub(null)
       setActionReason('')
     },
-    onError: (err: any) => alert(err.message || 'Failed updating AMC policy'),
+    onError: (err: any) => setAmcActionError(err?.message || 'Failed updating AMC policy'),
   })
 
   const suspendMutation = useMutation({
@@ -301,7 +302,7 @@ export const AmcManagementPage: React.FC = () => {
       setSuspendTargetSub(null)
       setActionReason('')
     },
-    onError: (err: any) => alert(err.message || 'Failed suspending AMC contract'),
+    onError: (err: any) => setAmcActionError(err?.message || 'Failed suspending AMC contract'),
   })
 
   const reactivateMutation = useMutation({
@@ -318,7 +319,7 @@ export const AmcManagementPage: React.FC = () => {
       setActionReason('')
       setReactivateExpiry('')
     },
-    onError: (err: any) => alert(err.message || 'Failed reactivating AMC contract'),
+    onError: (err: any) => setAmcActionError(err?.message || 'Failed reactivating AMC contract'),
   })
 
   const closeMutation = useMutation({
@@ -333,7 +334,7 @@ export const AmcManagementPage: React.FC = () => {
       setCloseTargetSub(null)
       setActionReason('')
     },
-    onError: (err: any) => alert(err.message || 'Failed closing AMC contract'),
+    onError: (err: any) => setAmcActionError(err?.message || 'Failed closing AMC contract'),
   })
 
   // Filter subscriptions
@@ -595,6 +596,7 @@ export const AmcManagementPage: React.FC = () => {
             leftIcon={<Plus className="w-4 h-4" />}
             onClick={() => {
               setCreatePlanError(null)
+              setAmcActionError(null)
               setCreatePlanModalOpen(true)
             }}
           >
@@ -615,6 +617,12 @@ export const AmcManagementPage: React.FC = () => {
       </div>
 
       {/* Razorpay Strict Boundary Banner */}
+      {amcActionError && (
+        <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-center justify-between gap-2" role="alert">
+          <span>{amcActionError}</span>
+          <button type="button" onClick={() => setAmcActionError(null)} className="font-bold underline cursor-pointer">Dismiss</button>
+        </div>
+      )}
       <ClayCard variant="peach" className="space-y-2.5">
         <div className="flex items-center gap-2 text-[#FF6A00] font-bold text-sm">
           <Receipt className="w-5 h-5 shrink-0" />
@@ -1041,20 +1049,30 @@ export const AmcManagementPage: React.FC = () => {
           ) : amcAuditLogs.length === 0 ? (
             <p className="text-[#817A75]">No AMC lifecycle audit events recorded yet.</p>
           ) : (
-            amcAuditLogs.map((log) => (
-              <div key={log.id} className="p-3 rounded-xl bg-[#FAF6F3] border border-[#F1E7E0] flex items-start justify-between gap-2">
-                <div>
-                  <span className="font-mono font-bold text-[#FF6A00]">{log.action}</span>
-                  {log.reason && <p className="text-[#211B18] mt-0.5">{log.reason}</p>}
-                  <p className="text-[10px] text-[#817A75] font-mono mt-0.5">
-                    Sub: {log.subscription_id || '—'} • Actor: {log.actor_id || 'System'}
-                  </p>
+            amcAuditLogs.map((log: any) => {
+              const subId = log.subscriptionId ?? log.subscription_id ?? '—'
+              const actorId = log.actorId ?? log.actor_id ?? 'System'
+              const createdAt = log.createdAt ?? log.created_at
+              const parsedDate = createdAt ? new Date(createdAt) : null
+              const formattedDate =
+                parsedDate && !Number.isNaN(parsedDate.getTime())
+                  ? parsedDate.toLocaleString()
+                  : '—'
+              return (
+                <div key={log.id} className="p-3 rounded-xl bg-[#FAF6F3] border border-[#F1E7E0] flex items-start justify-between gap-2">
+                  <div>
+                    <span className="font-mono font-bold text-[#FF6A00]">{log.action}</span>
+                    {log.reason && <p className="text-[#211B18] mt-0.5">{log.reason}</p>}
+                    <p className="text-[10px] text-[#817A75] font-mono mt-0.5">
+                      Sub: {subId} • Actor: {actorId}
+                    </p>
+                  </div>
+                  <span className="font-mono text-[10px] text-[#817A75] shrink-0">
+                    {formattedDate}
+                  </span>
                 </div>
-                <span className="font-mono text-[10px] text-[#817A75] shrink-0">
-                  {new Date(log.created_at).toLocaleString()}
-                </span>
-              </div>
-            ))
+              )
+            })
           )}
         </div>
       </ClayModal>

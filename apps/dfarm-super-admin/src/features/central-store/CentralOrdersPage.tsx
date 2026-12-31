@@ -124,9 +124,13 @@ export const CentralOrdersPage: React.FC = () => {
               <ClayButton
                 variant="outline"
                 onClick={async () => {
-                  const res = await centralOrdersApi.releaseExpired()
-                  setFeedback({ type: 'ok', text: `Released ${res.expiredOrders} expired reservation(s).` })
-                  invalidate()
+                  try {
+                    const res = await centralOrdersApi.releaseExpired()
+                    setFeedback({ type: 'ok', text: `Released ${res.expiredOrders} expired reservation(s).` })
+                    invalidate()
+                  } catch (err: any) {
+                    setFeedback({ type: 'err', text: err?.message || 'Failed to release expired reservations.' })
+                  }
                 }}
               >
                 Release Expired
@@ -134,9 +138,13 @@ export const CentralOrdersPage: React.FC = () => {
               <ClayButton
                 variant="outline"
                 onClick={async () => {
-                  const res = await centralOrdersApi.runSubscriptions()
-                  setFeedback({ type: 'ok', text: `Scheduler: ${res.ordersCreated} created, ${res.skipped} skipped, ${res.failed} failed.` })
-                  invalidate()
+                  try {
+                    const res = await centralOrdersApi.runSubscriptions()
+                    setFeedback({ type: 'ok', text: `Scheduler: ${res.ordersCreated} created, ${res.skipped} skipped, ${res.failed} failed.` })
+                    invalidate()
+                  } catch (err: any) {
+                    setFeedback({ type: 'err', text: err?.message || 'Failed to run subscription scheduler.' })
+                  }
                 }}
               >
                 Run Subscriptions
@@ -258,9 +266,14 @@ export const CentralOrdersPage: React.FC = () => {
                 size="sm"
                 variant="secondary"
                 onClick={async () => {
-                  const u = await centralOrdersApi.confirmCodCollected(detail.id)
-                  setDetail(u)
-                  invalidate()
+                  try {
+                    const u = await centralOrdersApi.confirmCodCollected(detail.id)
+                    setDetail(u)
+                    setFeedback({ type: 'ok', text: `COD collection confirmed for ${detail.orderNumber}.` })
+                    invalidate()
+                  } catch (err: any) {
+                    setFeedback({ type: 'err', text: err?.message || 'Failed to confirm COD collection.' })
+                  }
                 }}
               >
                 Confirm COD Collected

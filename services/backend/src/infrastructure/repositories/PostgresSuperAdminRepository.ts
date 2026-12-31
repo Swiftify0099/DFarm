@@ -142,7 +142,7 @@ export class PostgresSuperAdminRepository {
         COUNT(*) AS total_dairies,
         COUNT(CASE WHEN status = 'ACTIVE' THEN 1 END) AS active_dairies,
         COUNT(CASE WHEN status = 'SUSPENDED' THEN 1 END) AS suspended_dairies,
-        COUNT(CASE WHEN status IN ('PENDING', 'DRAFT_ONBOARDING', 'PROVISIONING') THEN 1 END) AS pending_dairies
+        COUNT(CASE WHEN status IN ('PENDING', 'DRAFT_ONBOARDING', 'PROVISIONING') OR (status = 'ACTIVE' AND COALESCE(primary_admin_activated, FALSE) = FALSE) THEN 1 END) AS pending_dairies
       FROM organizations
       WHERE id != '00000000-0000-0000-0000-000000000001';
     `);
@@ -328,6 +328,8 @@ export class PostgresSuperAdminRepository {
   public async getAuditLogs(params?: {
     action?: string;
     entityType?: string;
+    dairyId?: string;
+    search?: string;
     limit?: number;
     offset?: number;
   }): Promise<any[]> {
@@ -344,6 +346,19 @@ export class PostgresSuperAdminRepository {
     if (params?.entityType) {
       conditions.push(`entity_type = $${idx++}`);
       values.push(params.entityType);
+    }
+    if (params?.dairyId) {
+      conditions.push(`(entity_id = $${idx} OR details->>'dairyId' = $${idx})`);
+      values.push(params.dairyId);
+      idx++;
+    }
+    if (params?.search && params.search.trim()) {
+      const term = `%${params.search.trim()}%`;
+      conditions.push(
+        `(action ILIKE $${idx} OR COALESCE(actor_name,'') ILIKE $${idx} OR entity_id ILIKE $${idx} OR COALESCE(details->>'dairyName','') ILIKE $${idx})`
+      );
+      values.push(term);
+      idx++;
     }
 
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
@@ -1226,12 +1241,13 @@ export class PostgresSuperAdminRepository {
     }
     const sub = subRes.rows[0];
 
-    const isProduction = process.env['NODE_ENV'] === 'production';
     const keySecret = process.env['RAZORPAY_KEY_SECRET']?.trim();
+    const allowMockPayments =
+      process.env['NODE_ENV'] === 'test' && process.env['ALLOW_TEST_MOCK_PAYMENTS'] === 'true';
 
-    if (isProduction && !keySecret) {
+    if (!keySecret && !allowMockPayments) {
       throw new AppError(
-        'RAZORPAY_KEY_SECRET must be configured in production to verify AMC subscription payments.',
+        'RAZORPAY_KEY_SECRET must be configured to verify AMC subscription payments.',
         503,
         'RAZORPAY_CONFIG_MISSING'
       );
@@ -1556,11 +1572,23 @@ export class PostgresSuperAdminRepository {
   }
 
   public async acknowledgeAlert(alertId: string, actorId?: string): Promise<any> {
-    await db.query(`
+    const res = await db.query(`
       UPDATE platform_alerts
       SET status = 'ACKNOWLEDGED', acknowledged_at = NOW(), acknowledged_by = $1
-      WHERE id = $2;
+      WHERE id = $2
+      RETURNING id;
     `, [actorId || null, alertId]);
+    if (res.rowCount === 0) {
+      throw new AppError(`Alert "${alertId}" not found.`, 404, 'ALERT_NOT_FOUND');
+    }
+    await this.logAudit({
+      actorId: actorId || '00000000-0000-0000-0000-000000000099',
+      actorRole: 'SUPER_ADMIN',
+      action: 'ALERT_ACKNOWLEDGED',
+      entityType: 'PLATFORM_ALERT',
+      entityId: alertId,
+      details: {},
+    });
     superAdminRealtimePublisher.broadcast({
       eventType: 'ALERT_ACKNOWLEDGED',
       entityId: alertId,
@@ -1569,18 +1597,30 @@ export class PostgresSuperAdminRepository {
     return { success: true, alertId, status: 'acknowledged' };
   }
 
-  public async resolveAlert(alertId: string, actorId?: string): Promise<any> {
-    await db.query(`
+  public async resolveAlert(alertId: string, actorId?: string, resolutionNotes?: string): Promise<any> {
+    const res = await db.query(`
       UPDATE platform_alerts
       SET status = 'RESOLVED', resolved_at = NOW(), resolved_by = $1
-      WHERE id = $2;
+      WHERE id = $2
+      RETURNING id;
     `, [actorId || null, alertId]);
+    if (res.rowCount === 0) {
+      throw new AppError(`Alert "${alertId}" not found.`, 404, 'ALERT_NOT_FOUND');
+    }
+    await this.logAudit({
+      actorId: actorId || '00000000-0000-0000-0000-000000000099',
+      actorRole: 'SUPER_ADMIN',
+      action: 'ALERT_RESOLVED',
+      entityType: 'PLATFORM_ALERT',
+      entityId: alertId,
+      details: { resolutionNotes: resolutionNotes || null },
+    });
     superAdminRealtimePublisher.broadcast({
       eventType: 'ALERT_RESOLVED',
       entityId: alertId,
-      payload: { alertId, status: 'resolved' },
+      payload: { alertId, status: 'resolved', resolutionNotes: resolutionNotes || null },
     });
-    return { success: true, alertId, status: 'resolved' };
+    return { success: true, alertId, status: 'resolved', resolutionNotes: resolutionNotes || null };
   }
 
   // ============================================================================
@@ -1974,16 +2014,35 @@ export class PostgresSuperAdminRepository {
 
     if (reportType === 'dairy_growth' || reportType === 'dairy_lifecycle') {
       title = reportType === 'dairy_growth' ? 'Platform Dairy Onboarding & Growth Report' : 'Tenant Dairy Lifecycle Audit Report';
+      const conds: string[] = [`o.id != '00000000-0000-0000-0000-000000000001'`];
+      const vals: any[] = [];
+      let pIdx = 1;
+      if (filter.startDate) {
+        conds.push(`o.created_at >= $${pIdx++}::date`);
+        vals.push(filter.startDate);
+      }
+      if (filter.endDate) {
+        conds.push(`o.created_at < ($${pIdx++}::date + INTERVAL '1 day')`);
+        vals.push(filter.endDate);
+      }
+      if (filter.dairyId) {
+        conds.push(`o.id = $${pIdx++}`);
+        vals.push(filter.dairyId);
+      }
+      if (filter.statusFilter && filter.statusFilter !== 'all') {
+        conds.push(`UPPER(o.status) = UPPER($${pIdx++})`);
+        vals.push(filter.statusFilter);
+      }
       const sql = `
         SELECT 
           o.id, o.code, o.name, o.status, o.state, o.district, o.created_at,
           u.full_name AS primary_admin_name
         FROM organizations o
-        LEFT JOIN users u ON u.organization_id = o.id AND u.user_role = 'DAIRY_ADMIN'
-        WHERE o.id != '00000000-0000-0000-0000-000000000001'
+        LEFT JOIN users u ON u.organization_id = o.id AND u.user_role IN ('PRIMARY_DAIRY_ADMIN', 'DAIRY_ADMIN')
+        WHERE ${conds.join(' AND ')}
         ORDER BY o.created_at DESC;
       `;
-      const res = await db.query(sql);
+      const res = await db.query(sql, vals);
       rows = res.rows.map((r: any) => ({
         id: r.id,
         date: r.created_at?.toISOString?.().slice(0, 10) ?? null,
@@ -2090,11 +2149,9 @@ export class PostgresSuperAdminRepository {
       status: 'active',
     };
 
-    this.activeSupportSessions.set(sessionId, session);
-
-    // Durable PostgreSQL persistence for Diagnostic Support Sessions
+    // Durable PostgreSQL persistence — fail closed on DB errors instead of writing fake in-memory state (SA-BUG-003 / SA-BUG-048).
+    const sessionTokenHash = crypto.createHash('sha256').update(sessionId).digest('hex');
     try {
-      const sessionTokenHash = crypto.createHash('sha256').update(sessionId).digest('hex');
       await db.query(
         `INSERT INTO support_diagnostic_sessions (
            id, dairy_id, session_token_hash, justification_reason, support_ticket_ref,
@@ -2113,7 +2170,11 @@ export class PostgresSuperAdminRepository {
           actor.fullName || 'Super Administrator',
         ]
       );
-    } catch {}
+    } catch (err) {
+      throw this.throwDashboardDbError(err, 'diagnostic support session creation');
+    }
+
+    this.activeSupportSessions.set(sessionId, session);
 
     await this.logAudit({
       actorId: actor.userId || '00000000-0000-0000-0000-000000000099',
@@ -2225,14 +2286,21 @@ export class PostgresSuperAdminRepository {
     actorId?: string,
     actorName?: string
   ): Promise<any> {
+    let updRes;
     try {
-      await db.query(
+      updRes = await db.query(
         `UPDATE support_diagnostic_sessions
          SET is_revoked = TRUE, revoked_at = NOW(), revoked_by = $2, revocation_reason = $3
-         WHERE id = $1;`,
+         WHERE id = $1
+         RETURNING id;`,
         [sessionId, actorId || null, reason]
       );
-    } catch {}
+    } catch (err) {
+      throw this.throwDashboardDbError(err, 'diagnostic support session revocation');
+    }
+    if (updRes.rowCount === 0) {
+      throw new AppError(`Support session "${sessionId}" not found.`, 404, 'SUPPORT_SESSION_NOT_FOUND');
+    }
 
     const session = this.activeSupportSessions.get(sessionId);
     if (session) {
@@ -2264,47 +2332,39 @@ export class PostgresSuperAdminRepository {
   // ============================================================================
   // 12. Central Global Rate Policy Engine
   // ============================================================================
-  private inMemoryRatePolicies = new Map<string, any>();
-  private inMemoryRateVersions = new Map<string, any[]>();
 
   public async listGlobalRatePolicies(): Promise<any[]> {
-    try {
-      const res = await db.query(
+    const res = await db
+      .query(
         `SELECT p.*, 
                 (SELECT json_agg(v ORDER BY v.version_number DESC) 
                  FROM global_rate_policy_versions v 
                  WHERE v.policy_id = p.id) AS versions
          FROM global_rate_policies p
          ORDER BY p.created_at DESC;`
-      );
-      if (res.rows.length > 0) {
-        return res.rows.map((row: any) => ({
-          id: row.id,
-          policyCode: row.policy_code,
-          name: row.name,
-          description: row.description,
-          policyType: row.policy_type,
-          isActive: row.is_active,
-          createdAt: row.created_at?.toISOString?.() || row.created_at,
-          versions: (row.versions || []).map((v: any) => ({
-            id: v.id,
-            versionNumber: v.version_number,
-            status: v.status,
-            effectiveFrom: v.effective_from,
-            effectiveTo: v.effective_to,
-            parameters: v.parameters,
-            checksum: v.checksum,
-            changeSummary: v.change_summary,
-            publishedAt: v.published_at,
-            publishedBy: v.published_by_name,
-          })),
-        }));
-      }
-    } catch {}
+      )
+      .catch((err: unknown) => this.throwDashboardDbError(err, 'global rate policies'));
 
-    return Array.from(this.inMemoryRatePolicies.values()).map((p) => ({
-      ...p,
-      versions: this.inMemoryRateVersions.get(p.id) || [],
+    return res.rows.map((row: any) => ({
+      id: row.id,
+      policyCode: row.policy_code,
+      name: row.name,
+      description: row.description,
+      policyType: row.policy_type,
+      isActive: row.is_active,
+      createdAt: row.created_at?.toISOString?.() || row.created_at,
+      versions: (row.versions || []).map((v: any) => ({
+        id: v.id,
+        versionNumber: v.version_number,
+        status: v.status,
+        effectiveFrom: v.effective_from,
+        effectiveTo: v.effective_to,
+        parameters: v.parameters,
+        checksum: v.checksum,
+        changeSummary: v.change_summary,
+        publishedAt: v.published_at,
+        publishedBy: v.published_by_name,
+      })),
     }));
   }
 
@@ -2317,27 +2377,26 @@ export class PostgresSuperAdminRepository {
     const policyId = crypto.randomUUID();
     const policyType = params.policyType || 'STANDARD_BASE';
 
-    try {
-      await db.query(
+    const res = await db
+      .query(
         `INSERT INTO global_rate_policies (id, policy_code, name, description, policy_type, is_active, created_by, created_at)
-         VALUES ($1, $2, $3, $4, $5, TRUE, $6, NOW());`,
+         VALUES ($1, $2, $3, $4, $5, TRUE, $6, NOW())
+         RETURNING *;`,
         [policyId, params.policyCode, params.name, params.description || null, policyType, actorId || null]
-      );
-    } catch {}
+      )
+      .catch((err: unknown) => this.throwDashboardDbError(err, 'global rate policy creation'));
 
+    const row = res.rows[0];
     const policy = {
-      id: policyId,
-      policyCode: params.policyCode,
-      name: params.name,
-      description: params.description,
-      policyType,
-      isActive: true,
-      createdAt: new Date().toISOString(),
+      id: row.id,
+      policyCode: row.policy_code,
+      name: row.name,
+      description: row.description,
+      policyType: row.policy_type,
+      isActive: row.is_active,
+      createdAt: row.created_at?.toISOString?.() || new Date().toISOString(),
       versions: [],
     };
-
-    this.inMemoryRatePolicies.set(policyId, policy);
-    this.inMemoryRateVersions.set(policyId, []);
 
     await this.logAudit({
       actorId: actorId || '00000000-0000-0000-0000-000000000099',
@@ -2362,42 +2421,43 @@ export class PostgresSuperAdminRepository {
     actor: { userId?: string; fullName?: string } = {}
   ): Promise<any> {
     const versionId = crypto.randomUUID();
-    const existingVersions = this.inMemoryRateVersions.get(policyId) || [];
-    const versionNumber = existingVersions.length + 1;
-    const checksum = crypto.createHash('sha256')
-      .update(JSON.stringify(params.parameters || {}) + versionNumber + params.effectiveFrom)
-      .digest('hex');
+    const created = await db
+      .withTransaction(async (tx) => {
+        const policyExists = await tx.query(
+          'SELECT id FROM global_rate_policies WHERE id = $1 LIMIT 1;',
+          [policyId]
+        );
+        if (policyExists.rows.length === 0) {
+          throw new AppError(`Global rate policy "${policyId}" not found.`, 404, 'RATE_POLICY_NOT_FOUND');
+        }
+        const verRes = await tx.query(
+          'SELECT COALESCE(MAX(version_number), 0)::int + 1 AS next_version FROM global_rate_policy_versions WHERE policy_id = $1;',
+          [policyId]
+        );
+        const versionNumber = Number(verRes.rows[0]?.next_version || 1);
+        const checksum = crypto
+          .createHash('sha256')
+          .update(JSON.stringify(params.parameters || {}) + versionNumber + params.effectiveFrom)
+          .digest('hex');
 
-    const version = {
-      id: versionId,
-      policyId,
-      versionNumber,
-      status: 'DRAFT',
-      effectiveFrom: params.effectiveFrom,
-      effectiveTo: params.effectiveTo || null,
-      parameters: params.parameters || {},
-      checksum,
-      changeSummary: params.changeSummary || `Version ${versionNumber} draft`,
-      createdBy: actor?.fullName || 'Super Administrator',
-      createdAt: new Date().toISOString(),
-    };
-
-    try {
-      await db.query(
-        `INSERT INTO global_rate_policy_versions (
-           id, policy_id, version_number, status, effective_from, effective_to,
-           parameters, checksum, change_summary, created_by, created_by_name, created_at
-         ) VALUES ($1, $2, $3, 'DRAFT', $4, $5, $6, $7, $8, $9, $10, NOW());`,
-        [
-          versionId, policyId, versionNumber, params.effectiveFrom, params.effectiveTo || null,
-          JSON.stringify(params.parameters || {}), checksum, params.changeSummary || null,
-          actor?.userId || null, actor?.fullName || 'Super Administrator'
-        ]
-      );
-    } catch {}
-
-    existingVersions.unshift(version);
-    this.inMemoryRateVersions.set(policyId, existingVersions);
+        const ins = await tx.query(
+          `INSERT INTO global_rate_policy_versions (
+             id, policy_id, version_number, status, effective_from, effective_to,
+             parameters, checksum, change_summary, created_by, created_by_name, created_at
+           ) VALUES ($1, $2, $3, 'DRAFT', $4, $5, $6, $7, $8, $9, $10, NOW())
+           RETURNING *;`,
+          [
+            versionId, policyId, versionNumber, params.effectiveFrom, params.effectiveTo || null,
+            JSON.stringify(params.parameters || {}), checksum, params.changeSummary || null,
+            actor?.userId || null, actor?.fullName || 'Super Administrator',
+          ]
+        );
+        return { row: ins.rows[0], versionNumber, checksum };
+      })
+      .catch((err: unknown) => {
+        if (err instanceof AppError) throw err;
+        return this.throwDashboardDbError(err, 'global rate policy version creation');
+      });
 
     await this.logAudit({
       actorId: actor?.userId || '00000000-0000-0000-0000-000000000099',
@@ -2405,38 +2465,49 @@ export class PostgresSuperAdminRepository {
       action: 'GLOBAL_RATE_POLICY_VERSION_DRAFTED',
       entityType: 'GLOBAL_RATE_POLICY_VERSION',
       entityId: versionId,
-      details: { policyId, versionNumber, checksum },
+      details: { policyId, versionNumber: created.versionNumber, checksum: created.checksum },
     });
 
-    return version;
+    return {
+      id: created.row.id,
+      policyId,
+      versionNumber: created.versionNumber,
+      status: 'DRAFT',
+      effectiveFrom: created.row.effective_from,
+      effectiveTo: created.row.effective_to,
+      parameters: created.row.parameters,
+      checksum: created.checksum,
+      changeSummary: created.row.change_summary || `Version ${created.versionNumber} draft`,
+      createdBy: actor?.fullName || 'Super Administrator',
+      createdAt: created.row.created_at?.toISOString?.() || new Date().toISOString(),
+    };
   }
 
   public async publishGlobalRatePolicyVersion(
+    policyId: string,
     versionId: string,
     actor: { userId?: string; fullName?: string }
   ): Promise<any> {
-    const now = new Date().toISOString();
-
-    try {
-      await db.query(
+    const res = await db
+      .query(
         `UPDATE global_rate_policy_versions
-         SET status = 'PUBLISHED', published_by = $2, published_by_name = $3, published_at = NOW()
-         WHERE id = $1;`,
-        [versionId, actor.userId || null, actor.fullName || 'Super Administrator']
-      );
-    } catch {}
+         SET status = 'PUBLISHED', published_by = $3, published_by_name = $4, published_at = NOW()
+         WHERE id = $1 AND policy_id = $2
+         RETURNING *;`,
+        [versionId, policyId, actor.userId || null, actor.fullName || 'Super Administrator']
+      )
+      .catch((err: unknown) => this.throwDashboardDbError(err, 'global rate policy publication'));
 
-    let updatedVersion: any = null;
-    for (const versions of this.inMemoryRateVersions.values()) {
-      const v = versions.find((ver) => ver.id === versionId);
-      if (v) {
-        v.status = 'PUBLISHED';
-        v.publishedAt = now;
-        v.publishedBy = actor.fullName || 'Super Administrator';
-        updatedVersion = v;
-        break;
-      }
+    if (res.rowCount === 0) {
+      throw new AppError(
+        `Global rate policy version "${versionId}" not found under policy "${policyId}".`,
+        404,
+        'RATE_POLICY_VERSION_NOT_FOUND'
+      );
     }
+
+    const row = res.rows[0];
+    const publishedAt = row.published_at?.toISOString?.() || new Date().toISOString();
 
     await this.logAudit({
       actorId: actor.userId || '00000000-0000-0000-0000-000000000099',
@@ -2444,57 +2515,55 @@ export class PostgresSuperAdminRepository {
       action: 'GLOBAL_RATE_POLICY_VERSION_PUBLISHED',
       entityType: 'GLOBAL_RATE_POLICY_VERSION',
       entityId: versionId,
-      details: { publishedAt: now },
+      details: { policyId, publishedAt },
     });
 
-    return updatedVersion || { id: versionId, status: 'PUBLISHED', publishedAt: now };
+    return {
+      id: row.id,
+      policyId: row.policy_id,
+      versionNumber: row.version_number,
+      status: 'PUBLISHED',
+      publishedAt,
+      publishedBy: row.published_by_name,
+    };
   }
 
   // ============================================================================
   // 13. Central Global FAT/SNF Adjustment Policy Engine
   // ============================================================================
-  private inMemoryFatSnfPolicies = new Map<string, any>();
-  private inMemoryFatSnfVersions = new Map<string, any[]>();
-
   public async listGlobalFatSnfPolicies(): Promise<any[]> {
-    try {
-      const res = await db.query(
+    const res = await db
+      .query(
         `SELECT p.*, 
                 (SELECT json_agg(v ORDER BY v.version_number DESC) 
                  FROM global_fat_snf_adjustment_policy_versions v 
                  WHERE v.policy_id = p.id) AS versions
          FROM global_fat_snf_adjustment_policies p
          ORDER BY p.created_at DESC;`
-      );
-      if (res.rows.length > 0) {
-        return res.rows.map((row: any) => ({
-          id: row.id,
-          policyCode: row.policy_code,
-          name: row.name,
-          description: row.description,
-          isActive: row.is_active,
-          createdAt: row.created_at?.toISOString?.() || row.created_at,
-          versions: (row.versions || []).map((v: any) => ({
-            id: v.id,
-            versionNumber: v.version_number,
-            status: v.status,
-            effectiveFrom: v.effective_from,
-            effectiveTo: v.effective_to,
-            milkCategory: v.milk_category,
-            fatAdjustmentRules: v.fat_adjustment_rules,
-            snfAdjustmentRules: v.snf_adjustment_rules,
-            roundingPolicy: v.rounding_policy,
-            checksum: v.checksum,
-            publishedAt: v.published_at,
-            publishedBy: v.published_by_name,
-          })),
-        }));
-      }
-    } catch {}
+      )
+      .catch((err: unknown) => this.throwDashboardDbError(err, 'global FAT/SNF policies'));
 
-    return Array.from(this.inMemoryFatSnfPolicies.values()).map((p) => ({
-      ...p,
-      versions: this.inMemoryFatSnfVersions.get(p.id) || [],
+    return res.rows.map((row: any) => ({
+      id: row.id,
+      policyCode: row.policy_code,
+      name: row.name,
+      description: row.description,
+      isActive: row.is_active,
+      createdAt: row.created_at?.toISOString?.() || row.created_at,
+      versions: (row.versions || []).map((v: any) => ({
+        id: v.id,
+        versionNumber: v.version_number,
+        status: v.status,
+        effectiveFrom: v.effective_from,
+        effectiveTo: v.effective_to,
+        milkCategory: v.milk_category,
+        fatAdjustmentRules: v.fat_adjustment_rules,
+        snfAdjustmentRules: v.snf_adjustment_rules,
+        roundingPolicy: v.rounding_policy,
+        checksum: v.checksum,
+        publishedAt: v.published_at,
+        publishedBy: v.published_by_name,
+      })),
     }));
   }
 
@@ -2505,26 +2574,25 @@ export class PostgresSuperAdminRepository {
   }, actorId?: string): Promise<any> {
     const policyId = crypto.randomUUID();
 
-    try {
-      await db.query(
+    const res = await db
+      .query(
         `INSERT INTO global_fat_snf_adjustment_policies (id, policy_code, name, description, is_active, created_by, created_at)
-         VALUES ($1, $2, $3, $4, TRUE, $5, NOW());`,
+         VALUES ($1, $2, $3, $4, TRUE, $5, NOW())
+         RETURNING *;`,
         [policyId, params.policyCode, params.name, params.description || null, actorId || null]
-      );
-    } catch {}
+      )
+      .catch((err: unknown) => this.throwDashboardDbError(err, 'global FAT/SNF policy creation'));
 
+    const row = res.rows[0];
     const policy = {
-      id: policyId,
-      policyCode: params.policyCode,
-      name: params.name,
-      description: params.description,
-      isActive: true,
-      createdAt: new Date().toISOString(),
+      id: row.id,
+      policyCode: row.policy_code,
+      name: row.name,
+      description: row.description,
+      isActive: row.is_active,
+      createdAt: row.created_at?.toISOString?.() || new Date().toISOString(),
       versions: [],
     };
-
-    this.inMemoryFatSnfPolicies.set(policyId, policy);
-    this.inMemoryFatSnfVersions.set(policyId, []);
 
     await this.logAudit({
       actorId: actorId || '00000000-0000-0000-0000-000000000099',
@@ -2552,55 +2620,53 @@ export class PostgresSuperAdminRepository {
     actor: { userId?: string; fullName?: string } = {}
   ): Promise<any> {
     const versionId = crypto.randomUUID();
-    const existingVersions = this.inMemoryFatSnfVersions.get(policyId) || [];
-    const versionNumber = existingVersions.length + 1;
     const milkCategory = params.milkCategory || 'BOTH';
     const roundingPolicy = params.roundingPolicy || 'NEAREST_TWO_DECIMALS';
 
-    const rulesData = {
-      fat: params.fatAdjustmentRules || [],
-      snf: params.snfAdjustmentRules || [],
-      milkCategory,
-    };
-    const checksum = crypto.createHash('sha256')
-      .update(JSON.stringify(rulesData) + versionNumber + params.effectiveFrom)
-      .digest('hex');
+    const created = await db
+      .withTransaction(async (tx) => {
+        const policyExists = await tx.query(
+          'SELECT id FROM global_fat_snf_adjustment_policies WHERE id = $1 LIMIT 1;',
+          [policyId]
+        );
+        if (policyExists.rows.length === 0) {
+          throw new AppError(`Global FAT/SNF policy "${policyId}" not found.`, 404, 'FAT_SNF_POLICY_NOT_FOUND');
+        }
+        const verRes = await tx.query(
+          'SELECT COALESCE(MAX(version_number), 0)::int + 1 AS next_version FROM global_fat_snf_adjustment_policy_versions WHERE policy_id = $1;',
+          [policyId]
+        );
+        const versionNumber = Number(verRes.rows[0]?.next_version || 1);
+        const rulesData = {
+          fat: params.fatAdjustmentRules || [],
+          snf: params.snfAdjustmentRules || [],
+          milkCategory,
+        };
+        const checksum = crypto
+          .createHash('sha256')
+          .update(JSON.stringify(rulesData) + versionNumber + params.effectiveFrom)
+          .digest('hex');
 
-    const version = {
-      id: versionId,
-      policyId,
-      versionNumber,
-      status: 'DRAFT',
-      effectiveFrom: params.effectiveFrom,
-      effectiveTo: params.effectiveTo || null,
-      milkCategory,
-      fatAdjustmentRules: params.fatAdjustmentRules || [],
-      snfAdjustmentRules: params.snfAdjustmentRules || [],
-      roundingPolicy,
-      checksum,
-      changeSummary: params.changeSummary || `Version ${versionNumber} draft`,
-      createdBy: actor?.fullName || 'Super Administrator',
-      createdAt: new Date().toISOString(),
-    };
-
-    try {
-      await db.query(
-        `INSERT INTO global_fat_snf_adjustment_policy_versions (
-           id, policy_id, version_number, status, effective_from, effective_to,
-           milk_category, fat_adjustment_rules, snf_adjustment_rules, rounding_policy,
-           checksum, change_summary, created_by, created_by_name, created_at
-         ) VALUES ($1, $2, $3, 'DRAFT', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW());`,
-        [
-          versionId, policyId, versionNumber, params.effectiveFrom, params.effectiveTo || null,
-          milkCategory, JSON.stringify(params.fatAdjustmentRules || []),
-          JSON.stringify(params.snfAdjustmentRules || []), roundingPolicy, checksum,
-          params.changeSummary || null, actor?.userId || null, actor?.fullName || 'Super Administrator'
-        ]
-      );
-    } catch {}
-
-    existingVersions.unshift(version);
-    this.inMemoryFatSnfVersions.set(policyId, existingVersions);
+        const ins = await tx.query(
+          `INSERT INTO global_fat_snf_adjustment_policy_versions (
+             id, policy_id, version_number, status, effective_from, effective_to,
+             milk_category, fat_adjustment_rules, snf_adjustment_rules, rounding_policy,
+             checksum, change_summary, created_by, created_by_name, created_at
+           ) VALUES ($1, $2, $3, 'DRAFT', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW())
+           RETURNING *;`,
+          [
+            versionId, policyId, versionNumber, params.effectiveFrom, params.effectiveTo || null,
+            milkCategory, JSON.stringify(params.fatAdjustmentRules || []),
+            JSON.stringify(params.snfAdjustmentRules || []), roundingPolicy, checksum,
+            params.changeSummary || null, actor?.userId || null, actor?.fullName || 'Super Administrator',
+          ]
+        );
+        return { row: ins.rows[0], versionNumber, checksum };
+      })
+      .catch((err: unknown) => {
+        if (err instanceof AppError) throw err;
+        return this.throwDashboardDbError(err, 'global FAT/SNF policy version creation');
+      });
 
     await this.logAudit({
       actorId: actor?.userId || '00000000-0000-0000-0000-000000000099',
@@ -2608,38 +2674,52 @@ export class PostgresSuperAdminRepository {
       action: 'GLOBAL_FAT_SNF_POLICY_VERSION_DRAFTED',
       entityType: 'GLOBAL_FAT_SNF_POLICY_VERSION',
       entityId: versionId,
-      details: { policyId, versionNumber, milkCategory, checksum },
+      details: { policyId, versionNumber: created.versionNumber, milkCategory, checksum: created.checksum },
     });
 
-    return version;
+    return {
+      id: created.row.id,
+      policyId,
+      versionNumber: created.versionNumber,
+      status: 'DRAFT',
+      effectiveFrom: created.row.effective_from,
+      effectiveTo: created.row.effective_to,
+      milkCategory,
+      fatAdjustmentRules: params.fatAdjustmentRules || [],
+      snfAdjustmentRules: params.snfAdjustmentRules || [],
+      roundingPolicy,
+      checksum: created.checksum,
+      changeSummary: params.changeSummary || `Version ${created.versionNumber} draft`,
+      createdBy: actor?.fullName || 'Super Administrator',
+      createdAt: created.row.created_at?.toISOString?.() || new Date().toISOString(),
+    };
   }
 
   public async publishGlobalFatSnfPolicyVersion(
+    policyId: string,
     versionId: string,
     actor: { userId?: string; fullName?: string }
   ): Promise<any> {
-    const now = new Date().toISOString();
-
-    try {
-      await db.query(
+    const res = await db
+      .query(
         `UPDATE global_fat_snf_adjustment_policy_versions
-         SET status = 'PUBLISHED', published_by = $2, published_by_name = $3, published_at = NOW()
-         WHERE id = $1;`,
-        [versionId, actor.userId || null, actor.fullName || 'Super Administrator']
-      );
-    } catch {}
+         SET status = 'PUBLISHED', published_by = $3, published_by_name = $4, published_at = NOW()
+         WHERE id = $1 AND policy_id = $2
+         RETURNING *;`,
+        [versionId, policyId, actor.userId || null, actor.fullName || 'Super Administrator']
+      )
+      .catch((err: unknown) => this.throwDashboardDbError(err, 'global FAT/SNF policy publication'));
 
-    let updatedVersion: any = null;
-    for (const versions of this.inMemoryFatSnfVersions.values()) {
-      const v = versions.find((ver) => ver.id === versionId);
-      if (v) {
-        v.status = 'PUBLISHED';
-        v.publishedAt = now;
-        v.publishedBy = actor.fullName || 'Super Administrator';
-        updatedVersion = v;
-        break;
-      }
+    if (res.rowCount === 0) {
+      throw new AppError(
+        `Global FAT/SNF policy version "${versionId}" not found under policy "${policyId}".`,
+        404,
+        'FAT_SNF_POLICY_VERSION_NOT_FOUND'
+      );
     }
+
+    const row = res.rows[0];
+    const publishedAt = row.published_at?.toISOString?.() || new Date().toISOString();
 
     await this.logAudit({
       actorId: actor.userId || '00000000-0000-0000-0000-000000000099',
@@ -2647,10 +2727,17 @@ export class PostgresSuperAdminRepository {
       action: 'GLOBAL_FAT_SNF_POLICY_VERSION_PUBLISHED',
       entityType: 'GLOBAL_FAT_SNF_POLICY_VERSION',
       entityId: versionId,
-      details: { publishedAt: now },
+      details: { policyId, publishedAt },
     });
 
-    return updatedVersion || { id: versionId, status: 'PUBLISHED', publishedAt: now };
+    return {
+      id: row.id,
+      policyId: row.policy_id,
+      versionNumber: row.version_number,
+      status: 'PUBLISHED',
+      publishedAt,
+      publishedBy: row.published_by_name,
+    };
   }
 
   // ============================================================================
@@ -2672,16 +2759,16 @@ export class PostgresSuperAdminRepository {
       currency: 'INR (₹)',
       supportedLanguages: ['en-IN (English)', 'mr-IN (Marathi)', 'hi-IN (Hindi)'],
       databaseCluster: {
-        controlPlane: 'dfarm_central (Healthy)',
+        controlPlane: dbConnected ? 'dfarm_central (Reachable)' : 'dfarm_central (Unreachable)',
         status: dbConnected ? 'OPERATIONAL' : 'OUTAGE',
         isolationModel: 'Physical Isolated PostgreSQL Database per Dairy Tenant',
-        tlsMode: 'prefer',
-        poolSize: 5,
+        tlsMode: process.env['DATABASE_TLS_MODE'] || 'prefer',
+        poolSize: db.getHealth().poolSize,
       },
       smsGateway: {
         provider: 'Dove SMS / ExpertSkill (Mobicomm API)',
-        status: 'OPERATIONAL',
-        senderId: 'EXTSKL',
+        status: process.env['DOVE_SMS_AUTHKEY']?.trim() ? 'CONFIGURED' : 'NOT_CONFIGURED',
+        senderId: process.env['DOVE_SMS_SENDER_ID'] || 'EXTSKL',
         template: 'Your Verification Code for login is {OTP}. - Expertskill Technology.',
       },
       emailService: (() => {
@@ -2695,15 +2782,15 @@ export class PostgresSuperAdminRepository {
       })(),
       whatsappService: {
         provider: 'Meta WhatsApp Business Cloud API',
-        status: 'STANDBY / OPTIONAL',
+        status: process.env['WHATSAPP_ENABLED'] === 'true' ? 'CONFIGURED' : 'STANDBY / OPTIONAL',
       },
       fcmNotification: {
         provider: 'Firebase Cloud Messaging (FCM)',
-        status: 'STANDBY / OPTIONAL',
+        status: process.env['FCM_SERVICE_ACCOUNT_JSON']?.trim() ? 'CONFIGURED' : 'STANDBY / OPTIONAL',
       },
       razorpaySaaS: {
         scope: 'Platform SaaS Subscriptions & AMC Invoicing Only',
-        status: 'OPERATIONAL',
+        status: process.env['RAZORPAY_KEY_SECRET']?.trim() ? 'CONFIGURED' : 'NOT_CONFIGURED',
         farmerPayoutBoundary: 'Enforced (Razorpay strictly disallowed for milk procurement payouts)',
       },
       securityPolicies: {

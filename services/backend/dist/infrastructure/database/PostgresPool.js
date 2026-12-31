@@ -163,9 +163,7 @@ export class PostgresDatabase {
         return process.env['REQUIRE_REAL_POSTGRES'] === '1';
     }
     isTestEnvironment() {
-        return (process.env.NODE_ENV === 'test' ||
-            process.execArgv.includes('--test') ||
-            process.argv.some((a) => a.includes('test')));
+        return process.env.NODE_ENV === 'test';
     }
     isInMemoryFallbackAllowed() {
         return !this.isRealPostgresRequired() && (this.isTestEnvironment() || config.NODE_ENV === 'development');

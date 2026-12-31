@@ -89,12 +89,12 @@ export const AuditLogsPage: React.FC = () => {
       render: (l) => (
         <span
           className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold ${
-            l.outcome === 'success'
+            (l.outcome || '').toLowerCase() === 'success'
               ? 'bg-emerald-100 text-emerald-800'
               : 'bg-rose-100 text-rose-800'
           }`}
         >
-          {l.outcome.toUpperCase()}
+          {String(l.outcome || 'unknown').toUpperCase()}
         </span>
       ),
     },
@@ -172,28 +172,31 @@ export const AuditLogsPage: React.FC = () => {
           <ClaySelect
             value={actionFilter}
             onChange={(e) => setActionFilter(e.target.value)}
-            className="w-full sm:w-48"
+            className="w-full sm:w-56"
           >
             <option value="all">All Actions</option>
-            <option value="dairy.created">Dairy Created</option>
-            <option value="dairy.suspended">Dairy Suspended</option>
-            <option value="dairy.reactivated">Dairy Reactivated</option>
-            <option value="admin.provisioned">Admin Provisioned</option>
-            <option value="admin.transferred">Admin Transferred</option>
-            <option value="support.access_granted">Support Access</option>
-            <option value="auth.login_success">Auth Login</option>
+            <option value="DAIRY_CREATED">Dairy Created</option>
+            <option value="DAIRY_SUSPENDED">Dairy Suspended</option>
+            <option value="DAIRY_REACTIVATED">Dairy Reactivated</option>
+            <option value="PRIMARY_ADMIN_ACTIVATED_BY_SUPER_ADMIN">Primary Admin Activated</option>
+            <option value="AMC_PLAN_CREATED">AMC Plan Created</option>
+            <option value="AMC_SUBSCRIPTION_ACTIVATED">AMC Subscription Activated</option>
+            <option value="SUPPORT_SESSION_AUTHORIZED">Support Session Authorized</option>
+            <option value="SUPPORT_SESSION_REVOKED">Support Session Revoked</option>
           </ClaySelect>
 
           <ClaySelect
             value={targetFilter}
             onChange={(e) => setTargetFilter(e.target.value)}
-            className="w-full sm:w-40"
+            className="w-full sm:w-44"
           >
             <option value="all">All Targets</option>
-            <option value="dairy">Dairy Tenants</option>
-            <option value="admin">Admin Accounts</option>
-            <option value="platform">Platform Core</option>
-            <option value="support_session">Support Sessions</option>
+            <option value="ORGANIZATION">Dairy Tenants</option>
+            <option value="USER">Admin / Staff Accounts</option>
+            <option value="AMC_PLAN">AMC Plans</option>
+            <option value="AMC_SUBSCRIPTION">AMC Subscriptions</option>
+            <option value="SUPPORT_SESSION">Support Sessions</option>
+            <option value="PLATFORM">Platform Core</option>
           </ClaySelect>
         </div>
       </ClayCard>
@@ -241,7 +244,7 @@ export const AuditLogsPage: React.FC = () => {
               <div className="flex justify-between border-b border-[#F1E7E0] pb-1.5">
                 <span className="text-[#817A75]">Target Entity:</span>
                 <strong className="text-[#211B18]">
-                  {selectedEntry.targetType.toUpperCase()} ({selectedEntry.targetId})
+                  {String(selectedEntry.targetType || 'PLATFORM').toUpperCase()} ({selectedEntry.targetId || '—'})
                 </strong>
               </div>
               <div className="flex justify-between border-b border-[#F1E7E0] pb-1.5">

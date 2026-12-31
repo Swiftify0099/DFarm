@@ -113,13 +113,54 @@ const PageLoader: React.FC = () => (
   </div>
 )
 
+class RouteErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props)
+    this.state = { hasError: false, message: '' }
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error?.message || 'Unexpected rendering error' }
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen w-screen flex items-center justify-center p-6 bg-[#FFF5EE]">
+          <div className="max-w-md w-full bg-white border border-rose-200 rounded-2xl p-6 shadow-sm space-y-3 text-center">
+            <h1 className="text-lg font-black text-[#211B18]">Something went wrong</h1>
+            <p className="text-xs text-[#817A75]">
+              A screen encountered an unexpected error. Your session and saved data were not deleted.
+            </p>
+            <p className="text-[11px] font-mono text-rose-700 bg-rose-50 rounded-lg p-2 break-words">
+              {this.state.message}
+            </p>
+            <button
+              type="button"
+              onClick={() => window.location.assign('/')}
+              className="px-4 py-2 rounded-xl bg-[#FF6A00] text-white text-xs font-bold hover:opacity-90 cursor-pointer"
+            >
+              Return to Dashboard
+            </button>
+          </div>
+        </div>
+      )
+    }
+    return this.props.children
+  }
+}
+
 export const App: React.FC = () => {
   return (
     <QueryClientProvider client={queryClient}>
       <AuthProvider>
         <BrowserRouter>
-          <Suspense fallback={<PageLoader />}>
-            <Routes>
+          <RouteErrorBoundary>
+            <Suspense fallback={<PageLoader />}>
+              <Routes>
               {/* Public Super Admin Login, Activation & Legal */}
               <Route path="/login" element={<LoginPage />} />
               <Route path="/activate" element={<ActivationPage />} />
@@ -160,8 +201,9 @@ export const App: React.FC = () => {
 
               {/* Fallback */}
               <Route path="*" element={<Navigate to="/" replace />} />
-            </Routes>
-          </Suspense>
+              </Routes>
+            </Suspense>
+          </RouteErrorBoundary>
         </BrowserRouter>
       </AuthProvider>
     </QueryClientProvider>

@@ -191,7 +191,7 @@ export const LoginPage: React.FC = () => {
             </div>
             <p className="text-[11px] text-[#817A75] mt-1">
               Provisioned Platform Administrators Only •{' '}
-              <Link to="/privacy" className="text-[#FF6A00] font-semibold hover:underline">
+              <Link to="/privacy" className="text-[#FF6A00] font-semibold hover:underline whitespace-nowrap">
                 Privacy Policy
               </Link>
             </p>

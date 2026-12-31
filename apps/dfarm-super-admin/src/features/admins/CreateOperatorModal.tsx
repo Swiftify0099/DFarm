@@ -21,25 +21,37 @@ export const CreateOperatorModal: React.FC<CreateOperatorModalProps> = ({ isOpen
   const [role, setRole] = useState<'PLATFORM_OPERATOR' | 'SUPER_ADMIN'>('PLATFORM_OPERATOR')
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
 
+  const handleClose = () => {
+    setFullName('')
+    setEmail('')
+    setMobile('')
+    setRole('PLATFORM_OPERATOR')
+    setErrorMsg(null)
+    onClose()
+  }
+
   const mutation = useMutation({
     mutationFn: () => {
+      const cleanName = fullName.trim()
+      if (cleanName.length < 3) throw new Error('Full name must be at least 3 characters.')
+      const cleanEmail = email.trim().toLowerCase()
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        throw new Error('Please enter a valid email address.')
+      }
       const cleanMobile = mobile.replace(/\D/g, '').slice(-10)
-      if (cleanMobile.length !== 10) throw new Error('Valid 10-digit mobile number required.')
+      if (!/^[6-9]\d{9}$/.test(cleanMobile)) {
+        throw new Error('Valid 10-digit Indian mobile number starting with 6-9 is required.')
+      }
       return apiClient.createPlatformUser({
-        fullName: fullName.trim(),
-        email: email.trim().toLowerCase(),
+        fullName: cleanName,
+        email: cleanEmail,
         mobile: cleanMobile,
         role,
       })
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.auth.users })
-      onClose()
-      setFullName('')
-      setEmail('')
-      setMobile('')
-      setRole('PLATFORM_OPERATOR')
-      setErrorMsg(null)
+      handleClose()
     },
     onError: (err: any) => {
       setErrorMsg(err.message || 'Failed to create platform operator account')
@@ -49,13 +61,13 @@ export const CreateOperatorModal: React.FC<CreateOperatorModalProps> = ({ isOpen
   return (
     <ClayModal
       isOpen={isOpen}
-      onClose={onClose}
+      onClose={handleClose}
       title="Provision Platform Operator Account"
       subtitle="Create a verified central platform administrative user with least-privilege RBAC."
       size="md"
       footer={
         <div className="flex justify-end gap-2 w-full">
-          <ClayButton variant="ghost" onClick={onClose}>
+          <ClayButton variant="ghost" onClick={handleClose}>
             Cancel
           </ClayButton>
           <ClayButton

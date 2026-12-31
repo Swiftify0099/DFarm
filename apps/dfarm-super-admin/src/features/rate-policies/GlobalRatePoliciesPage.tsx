@@ -33,6 +33,8 @@ export const GlobalRatePoliciesPage: React.FC = () => {
   const [typeFilter, setTypeFilter] = useState('ALL')
   const [expandedPolicyId, setExpandedPolicyId] = useState<string | null>(null)
 
+  const [rateFormError, setRateFormError] = useState<string | null>(null)
+
   // Modals state
   const [createPolicyModalOpen, setCreatePolicyModalOpen] = useState(false)
   const [createVersionPolicy, setCreateVersionPolicy] = useState<GlobalRatePolicy | null>(null)
@@ -81,17 +83,32 @@ export const GlobalRatePoliciesPage: React.FC = () => {
       setNewPolicyCode('')
       setNewPolicyName('')
       setNewPolicyDesc('')
+      setRateFormError(null)
     },
     onError: (err: any) => {
-      alert(err.message || 'Failed to create global rate policy')
+      setRateFormError(err?.message || 'Failed to create global rate policy')
     },
   })
 
   const createVersionMutation = useMutation({
     mutationFn: () => {
       if (!createVersionPolicy) throw new Error('Policy not selected')
+      const fromDate = new Date(verEffectiveFrom)
+      if (!verEffectiveFrom || Number.isNaN(fromDate.getTime())) {
+        throw new Error('Please enter a valid Effective From date.')
+      }
+      if (verEffectiveTo) {
+        const toDate = new Date(verEffectiveTo)
+        if (Number.isNaN(toDate.getTime()) || toDate < fromDate) {
+          throw new Error('Effective To date must be valid and on or after Effective From.')
+        }
+      }
+      const nums = [verCowFat, verCowSnf, verCowRate, verBufFat, verBufSnf, verBufRate].map(Number)
+      if (nums.some((n) => !Number.isFinite(n) || n < 0)) {
+        throw new Error('Base FAT, SNF, and rate values must be non-negative numbers.')
+      }
       return apiClient.createGlobalRatePolicyVersion(createVersionPolicy.id, {
-        effectiveFrom: new Date(verEffectiveFrom).toISOString(),
+        effectiveFrom: fromDate.toISOString(),
         effectiveTo: verEffectiveTo ? new Date(verEffectiveTo).toISOString() : undefined,
         changeSummary: verChangeSummary || 'Policy procurement baseline update',
         parameters: {
@@ -115,9 +132,10 @@ export const GlobalRatePoliciesPage: React.FC = () => {
       setVerChangeSummary('')
       setVerEffectiveFrom('')
       setVerEffectiveTo('')
+      setRateFormError(null)
     },
     onError: (err: any) => {
-      alert(err.message || 'Failed to create version draft')
+      setRateFormError(err?.message || 'Failed to create version draft')
     },
   })
 
@@ -128,9 +146,10 @@ export const GlobalRatePoliciesPage: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.policies.rateAll })
       queryClient.invalidateQueries({ queryKey: queryKeys.dashboard.metrics })
       setPublishingVersion(null)
+      setRateFormError(null)
     },
     onError: (err: any) => {
-      alert(err.message || 'Failed to publish policy version')
+      setRateFormError(err?.message || 'Failed to publish policy version')
     },
   })
 
@@ -145,6 +164,12 @@ export const GlobalRatePoliciesPage: React.FC = () => {
   return (
     <div className="space-y-6">
       {/* Top Header */}
+      {rateFormError && (
+        <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-center justify-between gap-2" role="alert">
+          <span>{rateFormError}</span>
+          <button type="button" onClick={() => setRateFormError(null)} className="font-bold underline cursor-pointer">Dismiss</button>
+        </div>
+      )}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2">

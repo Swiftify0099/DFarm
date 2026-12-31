@@ -68,10 +68,12 @@ export const DairyDetailPage: React.FC = () => {
   } | null>(null)
   const [isSavingLocation, setIsSavingLocation] = useState(false)
   const [locationSuccessMsg, setLocationSuccessMsg] = useState<string | null>(null)
+  const [locationError, setLocationError] = useState<string | null>(null)
 
   const handleSaveLocation = async () => {
     if (!dairy || !pendingLocation) return
     setIsSavingLocation(true)
+    setLocationError(null)
     try {
       await apiClient.updateDairyLocation(dairy.id, pendingLocation, user || undefined)
       await queryClient.invalidateQueries({ queryKey: queryKeys.dairies.detail(dairyId || '') })
@@ -81,7 +83,8 @@ export const DairyDetailPage: React.FC = () => {
       setPendingLocation(null)
       setTimeout(() => setLocationSuccessMsg(null), 4000)
     } catch (err: any) {
-      alert(err.message || 'Failed to update location')
+      setLocationSuccessMsg(null)
+      setLocationError(err?.message || 'Failed to update location')
     } finally {
       setIsSavingLocation(false)
     }
@@ -361,6 +364,8 @@ export const DairyDetailPage: React.FC = () => {
           <ClayButton
             variant="outline"
             size="sm"
+            disabled
+            title="Primary administrator transfer endpoint is not enabled on the backend yet (SA-BUG-015)."
             onClick={() => setTransferModalOpen(true)}
             leftIcon={<User className="w-4 h-4 text-blue-600" />}
           >
@@ -582,6 +587,11 @@ export const DairyDetailPage: React.FC = () => {
                         {locationSuccessMsg}
                       </span>
                     )}
+                    {locationError && (
+                      <span className="text-xs text-rose-700 bg-rose-50 px-2 py-0.5 rounded-md font-medium border border-rose-200" role="alert">
+                        {locationError}
+                      </span>
+                    )}
                     {isEditingLocation ? (
                       <>
                         <button
@@ -746,6 +756,8 @@ export const DairyDetailPage: React.FC = () => {
               <ClayButton
                 variant="outline"
                 size="sm"
+                disabled
+                title="Primary administrator transfer endpoint is not enabled on the backend yet (SA-BUG-015)."
                 onClick={() => setTransferModalOpen(true)}
               >
                 Initiate Ownership Transfer

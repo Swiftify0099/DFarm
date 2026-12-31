@@ -7,6 +7,10 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 // Helper to safely load local .env or .env.local without external dependencies
 function autoLoadDotEnv() {
+    // Never auto-load live/development .env files during strict test execution.
+    if (process.env['NODE_ENV'] === 'test') {
+        return;
+    }
     const candidates = [
         path.resolve(process.cwd(), '.env'),
         path.resolve(process.cwd(), '.env.local'),
@@ -219,6 +223,38 @@ export function loadEnv(customEnv) {
     if (!result.success) {
         const errorDetails = result.error.issues.map((e) => `[${Array.isArray(e.path) ? e.path.join('.') : e.path}]: ${e.message}`).join(', ');
         throw new Error(`CRITICAL: Environment validation failed: ${errorDetails}`);
+    }
+    // Fail-closed isolation guard for NODE_ENV=test (SA-BUG-000):
+    // Refuse connecting tests to remote or live databases unless explicitly allowlisted.
+    if (result.data.NODE_ENV === 'test') {
+        const allowlist = (source['TEST_DATABASE_ALLOWLIST'] || '')
+            .split(',')
+            .map((h) => h.trim().toLowerCase())
+            .filter(Boolean);
+        const dbVars = [
+            'DATABASE_URL',
+            'CENTRAL_DATABASE_URL',
+            'DIRECT_URL',
+            'DATABASE_PROVISIONER_URL',
+        ];
+        for (const varName of dbVars) {
+            const rawUri = source[varName];
+            if (!rawUri || rawUri.trim().length === 0)
+                continue;
+            let parsed;
+            try {
+                parsed = new URL(rawUri);
+            }
+            catch {
+                throw new Error(`CRITICAL: NODE_ENV=test startup failed: ${varName} is not a valid URL.`);
+            }
+            const host = parsed.hostname.toLowerCase();
+            const isLoopback = host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
+            const isAllowlisted = allowlist.includes(host);
+            if (!isLoopback && !isAllowlisted) {
+                throw new Error(`CRITICAL: NODE_ENV=test refuses non-local database host "${host}" from ${varName}. Use a local disposable database or set TEST_DATABASE_ALLOWLIST explicitly.`);
+            }
+        }
     }
     // Strict Production Enforcement
     if (result.data.NODE_ENV === 'production') {

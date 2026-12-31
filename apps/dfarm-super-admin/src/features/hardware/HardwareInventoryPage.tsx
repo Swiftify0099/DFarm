@@ -32,6 +32,8 @@ export const HardwareInventoryPage: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState('ALL')
   const [dairyFilter, setDairyFilter] = useState('ALL')
 
+  const [hardwareError, setHardwareError] = useState<string | null>(null)
+
   // Modals state
   const [registerModalOpen, setRegisterModalOpen] = useState(false)
   const [assignTargetDevice, setAssignTargetDevice] = useState<HardwareDevice | null>(null)
@@ -97,9 +99,10 @@ export const HardwareInventoryPage: React.FC = () => {
       setRegManufacturer('')
       setRegModel('')
       setRegNotes('')
+      setHardwareError(null)
     },
     onError: (err: any) => {
-      alert(err.message || 'Failed to register hardware')
+      setHardwareError(err?.message || 'Failed to register hardware')
     },
   })
 
@@ -114,9 +117,10 @@ export const HardwareInventoryPage: React.FC = () => {
       setAssignTargetDevice(null)
       setSelectedDairyId('')
       setAssignNotes('')
+      setHardwareError(null)
     },
     onError: (err: any) => {
-      alert(err.message || 'Failed to assign hardware')
+      setHardwareError(err?.message || 'Failed to assign hardware')
     },
   })
 
@@ -130,15 +134,19 @@ export const HardwareInventoryPage: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.dashboard.metrics })
       setUnassignTargetDevice(null)
       setUnassignNotes('')
+      setHardwareError(null)
     },
     onError: (err: any) => {
-      alert(err.message || 'Failed to unassign hardware')
+      setHardwareError(err?.message || 'Failed to unassign hardware')
     },
   })
 
   const updateStatusMutation = useMutation({
     mutationFn: () => {
       if (!statusTargetDevice) throw new Error('Device must be selected')
+      if (newStatus === 'ASSIGNED' && !statusTargetDevice.assignedDairyId) {
+        throw new Error('Use Allocate Device to assign a hardware unit to a Dairy before setting ASSIGNED status.')
+      }
       return apiClient.updateHardwareStatus(statusTargetDevice.id, newStatus, statusNotes)
     },
     onSuccess: () => {
@@ -146,9 +154,10 @@ export const HardwareInventoryPage: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.dashboard.metrics })
       setStatusTargetDevice(null)
       setStatusNotes('')
+      setHardwareError(null)
     },
     onError: (err: any) => {
-      alert(err.message || 'Failed to update hardware status')
+      setHardwareError(err?.message || 'Failed to update hardware status')
     },
   })
 
@@ -308,11 +317,18 @@ export const HardwareInventoryPage: React.FC = () => {
         <ClayButton
           variant="primary"
           leftIcon={<Plus className="w-4 h-4" />}
-          onClick={() => setRegisterModalOpen(true)}
+          onClick={() => { setHardwareError(null); setRegisterModalOpen(true) }}
         >
           Register Hardware Unit
         </ClayButton>
       </div>
+
+      {hardwareError && (
+        <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-center justify-between gap-2" role="alert">
+          <span>{hardwareError}</span>
+          <button type="button" onClick={() => setHardwareError(null)} className="font-bold underline cursor-pointer">Dismiss</button>
+        </div>
+      )}
 
       {/* Metrics Row */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">

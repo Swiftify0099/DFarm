@@ -172,7 +172,8 @@ export class TenantDatabaseControlService {
     mapping: TenantDatabaseMapping | null;
   }> {
     const mapping = tenantDbManager.getTenantMapping(dairyId);
-    const client = await tenantDbManager.getTenantDb(dairyId);
+    // Use strict tenant DB resolution so missing mappings never silently fall back to control-plane DB.
+    const client = await tenantDbManager.getStrictTenantDb(dairyId);
     return { client, mapping };
   }
 
@@ -368,10 +369,10 @@ export class TenantDatabaseControlService {
       const primaryKey = pkMap.get(tableName) || ['id'];
       const foreignKeys = fkMap.get(tableName) || [];
 
-      // Check classification
+      // Fail-closed classification: unknown/newly-added tables default to READ_ONLY (SA-BUG-009).
       const classInfo = TABLE_CLASSIFICATION[tableName] || {
-        category: 'CATEGORY_A_OPERATIONAL',
-        accessMode: 'CONTROLLED_CRUD',
+        category: 'CATEGORY_D_SECURITY' as TableDataCategory,
+        accessMode: 'READ_ONLY' as TableAccessMode,
       };
 
       summaries.push({
@@ -468,14 +469,27 @@ export class TenantDatabaseControlService {
       }
     } catch {}
 
-    // 3. Indexes
+    // 3. Indexes (real PostgreSQL pg_indexes; never fabricate fake index names — SA-BUG-038)
     const indexes: IndexDetail[] = [];
-    indexes.push({
-      indexName: `idx_${tableName}_pk`,
-      isUnique: true,
-      columns: ['id'],
-      definition: `CREATE UNIQUE INDEX idx_${tableName}_pk ON ${tableName} (id)`,
-    });
+    try {
+      const idxRes = await client.query(
+        `SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public' AND tablename = $1 ORDER BY indexname;`,
+        [tableName]
+      );
+      for (const idxRow of idxRes.rows) {
+        const def = String(idxRow.indexdef || '');
+        const colMatch = def.match(/\(([^)]+)\)/);
+        const cols = colMatch?.[1] ? colMatch[1].split(',').map((s: string) => s.trim().replace(/"/g, '')) : [];
+        indexes.push({
+          indexName: String(idxRow.indexname),
+          isUnique: /\bUNIQUE\b/i.test(def),
+          columns: cols,
+          definition: def,
+        });
+      }
+    } catch {
+      // Driver lacks pg_indexes (e.g. offline pg-mem); leave empty honestly.
+    }
 
     // 4. Measure row count
     let rowCount = 0;
@@ -485,8 +499,8 @@ export class TenantDatabaseControlService {
     } catch {}
 
     const classInfo = TABLE_CLASSIFICATION[tableName] || {
-      category: 'CATEGORY_A_OPERATIONAL',
-      accessMode: 'CONTROLLED_CRUD',
+      category: 'CATEGORY_D_SECURITY' as TableDataCategory,
+      accessMode: 'READ_ONLY' as TableAccessMode,
     };
 
     return {
@@ -533,8 +547,8 @@ export class TenantDatabaseControlService {
     const offset = (page - 1) * limit;
 
     const classInfo = TABLE_CLASSIFICATION[tableName] || {
-      category: 'CATEGORY_A_OPERATIONAL',
-      accessMode: 'CONTROLLED_CRUD',
+      category: 'CATEGORY_D_SECURITY' as TableDataCategory,
+      accessMode: 'READ_ONLY' as TableAccessMode,
     };
 
     // Total Count Query
@@ -628,8 +642,8 @@ export class TenantDatabaseControlService {
     audit: AuditContext
   ): Promise<Record<string, any>> {
     const classInfo = TABLE_CLASSIFICATION[tableName] || {
-      category: 'CATEGORY_A_OPERATIONAL',
-      accessMode: 'CONTROLLED_CRUD',
+      category: 'CATEGORY_D_SECURITY' as TableDataCategory,
+      accessMode: 'READ_ONLY' as TableAccessMode,
     };
 
     // Security Gate: Category C and D rejection
@@ -697,8 +711,8 @@ export class TenantDatabaseControlService {
     audit: AuditContext
   ): Promise<Record<string, any>> {
     const classInfo = TABLE_CLASSIFICATION[tableName] || {
-      category: 'CATEGORY_A_OPERATIONAL',
-      accessMode: 'CONTROLLED_CRUD',
+      category: 'CATEGORY_D_SECURITY' as TableDataCategory,
+      accessMode: 'READ_ONLY' as TableAccessMode,
     };
 
     // Immutability Guard: Reject arbitrary updates on immutable financial and security tables
@@ -785,8 +799,8 @@ export class TenantDatabaseControlService {
     audit: AuditContext
   ): Promise<{ success: boolean; message: string }> {
     const classInfo = TABLE_CLASSIFICATION[tableName] || {
-      category: 'CATEGORY_A_OPERATIONAL',
-      accessMode: 'CONTROLLED_CRUD',
+      category: 'CATEGORY_D_SECURITY' as TableDataCategory,
+      accessMode: 'READ_ONLY' as TableAccessMode,
     };
 
     if (classInfo.category === 'CATEGORY_C_FINANCIAL') {

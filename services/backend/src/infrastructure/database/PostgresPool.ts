@@ -182,11 +182,7 @@ export class PostgresDatabase {
   }
 
   private isTestEnvironment(): boolean {
-    return (
-      process.env.NODE_ENV === 'test' ||
-      process.execArgv.includes('--test') ||
-      process.argv.some((a) => a.includes('test'))
-    );
+    return process.env.NODE_ENV === 'test';
   }
 
   private isInMemoryFallbackAllowed(): boolean {

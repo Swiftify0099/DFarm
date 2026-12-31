@@ -1406,13 +1406,20 @@ export class TenantDatabaseManager {
     deprovisionedAt: string;
     details: string;
   }> {
+    if (this.isPlatformFederationDairy(dairyId)) {
+      throw new Error('PLATFORM_ORG_FORBIDDEN: Cannot deprovision the Platform Federation database.');
+    }
+
     const existingDeprovision = this.deprovisioningTenants.get(dairyId);
     if (existingDeprovision) {
       return existingDeprovision;
     }
 
     const deprovisionOp = (async () => {
-      const mapping = this.tenantMappings.get(dairyId);
+      // Always resolve fresh from control-plane DB so uncached mappings cannot orphan physical DBs.
+      const mapping =
+        (await this.resolveTenantMapping(dairyId, { bypassCache: true }).catch(() => null)) ||
+        this.tenantMappings.get(dairyId);
       const dbName = mapping?.databaseName || this.generateTenantDatabaseName(dairyId, mapping?.dairyCode || 'TEN');
       const now = new Date().toISOString();
 
