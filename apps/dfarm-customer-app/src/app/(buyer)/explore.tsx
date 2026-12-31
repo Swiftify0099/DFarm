@@ -378,7 +378,12 @@ export default function BuyerExploreScreen() {
       </ScrollView>
 
       {/* Filter Modal */}
-      <Modal visible={filterOpen} transparent animationType="slide">
+      <Modal
+        visible={filterOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setFilterOpen(false)}
+      >
         <View style={styles.modalBackdrop}>
           <View style={styles.modalCard}>
             <Text style={styles.modalTitle}>Filter Products</Text>

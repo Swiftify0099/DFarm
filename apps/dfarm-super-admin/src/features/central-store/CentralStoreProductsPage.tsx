@@ -23,6 +23,7 @@ import {
   RefreshCw,
   Search,
   ShoppingBag,
+  Tags,
   Warehouse,
 } from 'lucide-react'
 
@@ -131,6 +132,21 @@ export const CentralStoreProductsPage: React.FC = () => {
   const [uploadFile, setUploadFile] = useState<File | null>(null)
 
   const [movementsTarget, setMovementsTarget] = useState<any | null>(null)
+
+  const [categoryModalOpen, setCategoryModalOpen] = useState(false)
+  const [createdCategories, setCreatedCategories] = useState<any[]>([])
+  const [inlineCategoryOpen, setInlineCategoryOpen] = useState(false)
+  const [inlineCategoryName, setInlineCategoryName] = useState('')
+  const [inlineCategoryError, setInlineCategoryError] = useState<string | null>(null)
+
+  const [newCategoryName, setNewCategoryName] = useState('')
+  const [newCategoryDesc, setNewCategoryDesc] = useState('')
+  const [newCategorySortOrder, setNewCategorySortOrder] = useState('50')
+  const [categoryFeedback, setCategoryFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null)
+  const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null)
+  const [editCategoryName, setEditCategoryName] = useState('')
+  const [editCategoryDesc, setEditCategoryDesc] = useState('')
+  const [editCategorySortOrder, setEditCategorySortOrder] = useState('50')
 
   const filters = useMemo(
     () => ({
@@ -312,7 +328,119 @@ export const CentralStoreProductsPage: React.FC = () => {
     onError: (err: any) => setFeedback({ type: 'error', message: err?.message || 'Image upload failed.' }),
   })
 
-  const categories = productsQuery.data?.categories || []
+  const createCategoryMutation = useMutation({
+    mutationFn: async (payload: { name: string; description?: string | null; sortOrder?: number; selectInForm?: boolean }) => {
+      const cleanName = payload.name.trim()
+      if (cleanName.length < 2 || cleanName.length > 120) {
+        throw new Error('Category name must be between 2 and 120 characters.')
+      }
+      const created = await centralStoreApi.createCategory({
+        name: cleanName,
+        description: payload.description ? payload.description.trim() : null,
+        sortOrder: payload.sortOrder,
+      })
+      return { created, selectInForm: Boolean(payload.selectInForm) }
+    },
+    onSuccess: ({ created, selectInForm }) => {
+      if (created?.id) {
+        setCreatedCategories((prev) => {
+          const next = prev.filter((c) => c.id !== created.id)
+          return [...next, created]
+        })
+        if (selectInForm) {
+          setForm((f) => ({ ...f, categoryId: created.id }))
+          setInlineCategoryName('')
+          setInlineCategoryError(null)
+          setInlineCategoryOpen(false)
+        } else {
+          setNewCategoryName('')
+          setNewCategoryDesc('')
+          setNewCategorySortOrder('50')
+          setCategoryFeedback({ type: 'success', message: `Category "${created.name}" added.` })
+        }
+      }
+      invalidate()
+    },
+    onError: (err: any, vars) => {
+      const msg = err?.message || 'Failed to add category.'
+      if (vars.selectInForm) {
+        setInlineCategoryError(msg)
+      } else {
+        setCategoryFeedback({ type: 'error', message: msg })
+      }
+    },
+  })
+
+  const updateCategoryMutation = useMutation({
+    mutationFn: async (payload: {
+      id: string
+      name?: string
+      description?: string | null
+      sortOrder?: number
+      isActive?: boolean
+    }) => {
+      if (payload.name !== undefined) {
+        const cleanName = payload.name.trim()
+        if (cleanName.length < 2 || cleanName.length > 120) {
+          throw new Error('Category name must be between 2 and 120 characters.')
+        }
+      }
+      return centralStoreApi.updateCategory(payload.id, {
+        name: payload.name !== undefined ? payload.name.trim() : undefined,
+        description: payload.description,
+        sortOrder: payload.sortOrder,
+        isActive: payload.isActive,
+      })
+    },
+    onSuccess: (updated: any, vars) => {
+      if (updated?.id) {
+        setCreatedCategories((prev) =>
+          prev.some((c) => c.id === updated.id)
+            ? prev.map((c) => (c.id === updated.id ? updated : c))
+            : prev
+        )
+      }
+      if (vars.isActive !== undefined && vars.name === undefined) {
+        setCategoryFeedback({
+          type: 'success',
+          message: vars.isActive ? 'Category activated.' : 'Category deactivated.',
+        })
+      } else {
+        setEditingCategoryId(null)
+        setCategoryFeedback({ type: 'success', message: 'Category updated.' })
+      }
+      invalidate()
+    },
+    onError: (err: any) => {
+      setCategoryFeedback({ type: 'error', message: err?.message || 'Failed to update category.' })
+    },
+  })
+
+  const serverCategories = productsQuery.data?.categories || []
+  const categories = useMemo(() => {
+    const byId = new Map<string, any>()
+    for (const c of serverCategories) {
+      if (c?.id) byId.set(c.id, c)
+    }
+    for (const c of createdCategories) {
+      if (c?.id && !byId.has(c.id)) byId.set(c.id, c)
+    }
+    return Array.from(byId.values()).sort(
+      (a, b) => Number(a.sortOrder ?? 0) - Number(b.sortOrder ?? 0) || String(a.name || '').localeCompare(String(b.name || ''))
+    )
+  }, [serverCategories, createdCategories])
+
+  const categoryFormOptions = useMemo(() => {
+    const active = categories.filter((c: any) => c.isActive !== false || c.id === form.categoryId)
+    return [
+      { value: '', label: 'Select Category (Optional)' },
+      ...active.map((c: any) => ({
+        value: c.id,
+        label: c.isActive === false ? `${c.name} (Inactive)` : c.name,
+      })),
+    ]
+  }, [categories, form.categoryId])
+
   const locations = productsQuery.data?.locations || []
   const products = productsQuery.data?.products || []
   const summary = productsQuery.data?.summary || {
@@ -340,7 +468,7 @@ export const CentralStoreProductsPage: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           <ClayButton
             variant="outline"
             leftIcon={<RefreshCw className="w-4 h-4" />}
@@ -349,21 +477,37 @@ export const CentralStoreProductsPage: React.FC = () => {
             Refresh
           </ClayButton>
           {isSuperAdmin && (
-            <ClayButton
-              variant="primary"
-              leftIcon={<Plus className="w-4 h-4" />}
-              onClick={() => {
-                setEditing(null)
-                setForm({
-                  ...EMPTY_FORM,
-                  locationId: locations.find((l: any) => l.isDefault)?.id || '',
-                })
-                setPendingFile(null)
-                setFormOpen(true)
-              }}
-            >
-              Add Central Product
-            </ClayButton>
+            <>
+              <ClayButton
+                variant="outline"
+                leftIcon={<Tags className="w-4 h-4" />}
+                onClick={() => {
+                  setCategoryFeedback(null)
+                  setEditingCategoryId(null)
+                  setCategoryModalOpen(true)
+                }}
+              >
+                Manage Categories
+              </ClayButton>
+              <ClayButton
+                variant="primary"
+                leftIcon={<Plus className="w-4 h-4" />}
+                onClick={() => {
+                  setEditing(null)
+                  setForm({
+                    ...EMPTY_FORM,
+                    locationId: locations.find((l: any) => l.isDefault)?.id || '',
+                  })
+                  setPendingFile(null)
+                  setInlineCategoryOpen(false)
+                  setInlineCategoryName('')
+                  setInlineCategoryError(null)
+                  setFormOpen(true)
+                }}
+              >
+                Add Central Product
+              </ClayButton>
+            </>
           )}
         </div>
       </div>
@@ -440,7 +584,10 @@ export const CentralStoreProductsPage: React.FC = () => {
           onChange={(e) => setCategoryFilter(e.target.value)}
           options={[
             { value: 'ALL', label: 'All Categories' },
-            ...categories.map((c: any) => ({ value: c.id, label: c.name })),
+            ...categories.map((c: any) => ({
+              value: c.id,
+              label: c.isActive === false ? `${c.name} (Inactive)` : c.name,
+            })),
           ]}
         />
         <ClaySelect
@@ -611,6 +758,9 @@ export const CentralStoreProductsPage: React.FC = () => {
                                     isActive: Boolean(product.isActive),
                                   })
                                   setPendingFile(null)
+                                  setInlineCategoryOpen(false)
+                                  setInlineCategoryName('')
+                                  setInlineCategoryError(null)
                                   setFormOpen(true)
                                 }}
                               >
@@ -684,7 +834,12 @@ export const CentralStoreProductsPage: React.FC = () => {
       {/* Add / Edit Modal */}
       <ClayModal
         isOpen={formOpen}
-        onClose={() => setFormOpen(false)}
+        onClose={() => {
+          setFormOpen(false)
+          setInlineCategoryOpen(false)
+          setInlineCategoryName('')
+          setInlineCategoryError(null)
+        }}
         title={editing ? `Edit Central Product: ${editing.name}` : 'Add DFarm Central Store Product'}
         subtitle="Stored strictly in the central control-plane database (DFARM_STORE)."
         maxWidth="lg"
@@ -714,16 +869,78 @@ export const CentralStoreProductsPage: React.FC = () => {
             />
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <ClaySelect
-              label="Category"
-              value={form.categoryId}
-              onChange={(e) => setForm((f) => ({ ...f, categoryId: e.target.value }))}
-              options={[
-                { value: '', label: 'Select Category (Optional)' },
-                ...categories.map((c: any) => ({ value: c.id, label: c.name })),
-              ]}
-            />
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-start">
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="central-product-category"
+                  className="text-xs font-semibold text-[#211B18] tracking-wide"
+                >
+                  Category
+                </label>
+                {isSuperAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInlineCategoryError(null)
+                      setInlineCategoryOpen((v) => !v)
+                    }}
+                    className="text-[11px] font-bold text-[#FF6A00] hover:underline cursor-pointer"
+                  >
+                    {inlineCategoryOpen ? 'Close' : '+ New Category'}
+                  </button>
+                )}
+              </div>
+              <ClaySelect
+                id="central-product-category"
+                value={form.categoryId}
+                onChange={(e) => setForm((f) => ({ ...f, categoryId: e.target.value }))}
+                options={categoryFormOptions}
+              />
+              {inlineCategoryOpen && (
+                <div className="p-2.5 rounded-xl bg-[#FFF5EE] border border-[#F1E7E0] space-y-2">
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={inlineCategoryName}
+                      onChange={(e) => {
+                        setInlineCategoryName(e.target.value)
+                        if (inlineCategoryError) setInlineCategoryError(null)
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault()
+                          createCategoryMutation.mutate({
+                            name: inlineCategoryName,
+                            selectInForm: true,
+                          })
+                        }
+                      }}
+                      placeholder="New category name (e.g., Sweets, Ice Cream)"
+                      aria-label="New category name"
+                      className="clay-input flex-1 px-2.5 py-1.5 text-xs text-[#211B18] bg-white"
+                    />
+                    <ClayButton
+                      type="button"
+                      size="sm"
+                      variant="primary"
+                      isLoading={createCategoryMutation.isPending && inlineCategoryOpen}
+                      onClick={() =>
+                        createCategoryMutation.mutate({
+                          name: inlineCategoryName,
+                          selectInForm: true,
+                        })
+                      }
+                    >
+                      Add
+                    </ClayButton>
+                  </div>
+                  {inlineCategoryError && (
+                    <p className="text-[11px] font-medium text-rose-600">{inlineCategoryError}</p>
+                  )}
+                </div>
+              )}
+            </div>
             <ClaySelect
               label="Unit"
               value={form.unit}
@@ -817,7 +1034,16 @@ export const CentralStoreProductsPage: React.FC = () => {
           </div>
 
           <div className="flex justify-end gap-2 pt-2">
-            <ClayButton variant="outline" type="button" onClick={() => setFormOpen(false)}>
+            <ClayButton
+              variant="outline"
+              type="button"
+              onClick={() => {
+                setFormOpen(false)
+                setInlineCategoryOpen(false)
+                setInlineCategoryName('')
+                setInlineCategoryError(null)
+              }}
+            >
               Cancel
             </ClayButton>
             <ClayButton variant="primary" type="submit" isLoading={saveMutation.isPending}>
@@ -825,6 +1051,222 @@ export const CentralStoreProductsPage: React.FC = () => {
             </ClayButton>
           </div>
         </form>
+      </ClayModal>
+
+      {/* Manage Categories Modal */}
+      <ClayModal
+        isOpen={categoryModalOpen}
+        onClose={() => {
+          setCategoryModalOpen(false)
+          setEditingCategoryId(null)
+          setCategoryFeedback(null)
+        }}
+        title="Manage Central Store Categories"
+        subtitle="Add custom categories, edit existing ones, or deactivate unused categories. Changes reflect immediately in product forms and the customer catalog."
+        maxWidth="lg"
+      >
+        <div className="space-y-5">
+          {categoryFeedback && (
+            <div
+              className={`p-3 rounded-xl border text-xs font-semibold flex items-center justify-between ${
+                categoryFeedback.type === 'success'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-rose-50 border-rose-200 text-rose-800'
+              }`}
+            >
+              <span>{categoryFeedback.message}</span>
+              <button
+                type="button"
+                className="underline font-bold cursor-pointer"
+                onClick={() => setCategoryFeedback(null)}
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              const parsedSort = Number(newCategorySortOrder)
+              createCategoryMutation.mutate({
+                name: newCategoryName,
+                description: newCategoryDesc.trim() || null,
+                sortOrder: Number.isFinite(parsedSort) && parsedSort >= 0 ? Math.min(999, Math.trunc(parsedSort)) : 50,
+                selectInForm: false,
+              })
+            }}
+            className="p-4 rounded-2xl bg-[#FAF6F3] border border-[#F1E7E0] space-y-3"
+          >
+            <div className="text-xs font-extrabold uppercase tracking-wider text-[#211B18]">
+              Add New Category
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="sm:col-span-2">
+                <ClayInput
+                  label="Category Name"
+                  required
+                  value={newCategoryName}
+                  onChange={(e) => setNewCategoryName(e.target.value)}
+                  placeholder="e.g., Traditional Sweets, Beverages"
+                />
+              </div>
+              <ClayInput
+                label="Sort Order"
+                type="number"
+                min="0"
+                max="999"
+                value={newCategorySortOrder}
+                onChange={(e) => setNewCategorySortOrder(e.target.value)}
+              />
+            </div>
+            <ClayInput
+              label="Description (Optional)"
+              value={newCategoryDesc}
+              onChange={(e) => setNewCategoryDesc(e.target.value)}
+              placeholder="Short description shown to admins"
+            />
+            <div className="flex justify-end">
+              <ClayButton
+                type="submit"
+                size="sm"
+                variant="primary"
+                leftIcon={<Plus className="w-3.5 h-3.5" />}
+                isLoading={createCategoryMutation.isPending && !inlineCategoryOpen}
+              >
+                Add Category
+              </ClayButton>
+            </div>
+          </form>
+
+          <div className="space-y-2">
+            <div className="text-xs font-extrabold uppercase tracking-wider text-[#817A75]">
+              Existing Categories ({categories.length})
+            </div>
+            {categories.length === 0 ? (
+              <div className="p-6 text-center text-xs text-[#817A75] border border-dashed border-[#F1E7E0] rounded-xl">
+                No categories found. Add your first category above.
+              </div>
+            ) : (
+              <div className="divide-y divide-[#F1E7E0] rounded-2xl border border-[#F1E7E0] overflow-hidden max-h-80 overflow-y-auto">
+                {categories.map((cat: any) => {
+                  const isEditingThis = editingCategoryId === cat.id
+                  const isActive = cat.isActive !== false
+                  return (
+                    <div key={cat.id} className="p-3 bg-white hover:bg-[#FFF5EE]/40">
+                      {isEditingThis ? (
+                        <div className="space-y-2">
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                            <div className="sm:col-span-2">
+                              <ClayInput
+                                label="Name"
+                                value={editCategoryName}
+                                onChange={(e) => setEditCategoryName(e.target.value)}
+                              />
+                            </div>
+                            <ClayInput
+                              label="Sort Order"
+                              type="number"
+                              min="0"
+                              max="999"
+                              value={editCategorySortOrder}
+                              onChange={(e) => setEditCategorySortOrder(e.target.value)}
+                            />
+                          </div>
+                          <ClayInput
+                            label="Description (Optional)"
+                            value={editCategoryDesc}
+                            onChange={(e) => setEditCategoryDesc(e.target.value)}
+                          />
+                          <div className="flex justify-end gap-2">
+                            <ClayButton
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => setEditingCategoryId(null)}
+                            >
+                              Cancel
+                            </ClayButton>
+                            <ClayButton
+                              type="button"
+                              size="sm"
+                              variant="primary"
+                              isLoading={updateCategoryMutation.isPending}
+                              onClick={() => {
+                                const parsedSort = Number(editCategorySortOrder)
+                                updateCategoryMutation.mutate({
+                                  id: cat.id,
+                                  name: editCategoryName,
+                                  description: editCategoryDesc.trim() || null,
+                                  sortOrder:
+                                    Number.isFinite(parsedSort) && parsedSort >= 0
+                                      ? Math.min(999, Math.trunc(parsedSort))
+                                      : 50,
+                                })
+                              }}
+                            >
+                              Save
+                            </ClayButton>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-sm font-bold text-[#211B18]">{cat.name}</span>
+                              <ClayBadge
+                                variant={isActive ? 'active' : 'disabled'}
+                                label={isActive ? 'Active' : 'Inactive'}
+                                showIcon={false}
+                              />
+                              <span className="text-[11px] font-mono text-[#817A75]">
+                                Order: {cat.sortOrder ?? 0}
+                              </span>
+                            </div>
+                            {cat.description && (
+                              <p className="text-xs text-[#817A75] mt-0.5 truncate">{cat.description}</p>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <ClayButton
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              title={`Edit ${cat.name}`}
+                              onClick={() => {
+                                setEditingCategoryId(cat.id)
+                                setEditCategoryName(cat.name || '')
+                                setEditCategoryDesc(cat.description || '')
+                                setEditCategorySortOrder(String(cat.sortOrder ?? 50))
+                                setCategoryFeedback(null)
+                              }}
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </ClayButton>
+                            <ClayButton
+                              type="button"
+                              size="sm"
+                              variant={isActive ? 'danger' : 'secondary'}
+                              disabled={updateCategoryMutation.isPending}
+                              onClick={() =>
+                                updateCategoryMutation.mutate({
+                                  id: cat.id,
+                                  isActive: !isActive,
+                                })
+                              }
+                            >
+                              {isActive ? 'Deactivate' : 'Activate'}
+                            </ClayButton>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+        </div>
       </ClayModal>
 
       {/* Price Modal */}

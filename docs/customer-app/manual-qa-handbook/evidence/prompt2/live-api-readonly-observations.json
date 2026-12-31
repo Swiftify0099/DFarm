@@ -1,0 +1,192 @@
+﻿[
+    {
+        "Method":  "GET",
+        "Path":  "/health",
+        "Status":  0,
+        "Ms":  25679,
+        "Bytes":  0,
+        "ContentType":  "",
+        "TopKeys":  "",
+        "Note":  "The operation has timed out."
+    },
+    {
+        "Method":  "GET",
+        "Path":  "/api/v1/health/live",
+        "Status":  0,
+        "Ms":  25002,
+        "Bytes":  0,
+        "ContentType":  "",
+        "TopKeys":  "",
+        "Note":  "The operation has timed out."
+    },
+    {
+        "Method":  "GET",
+        "Path":  "/api/v1/health",
+        "Status":  0,
+        "Ms":  25008,
+        "Bytes":  0,
+        "ContentType":  "",
+        "TopKeys":  "",
+        "Note":  "The operation has timed out."
+    },
+    {
+        "Method":  "GET",
+        "Path":  "/api/v1/public/account-deletion/policy",
+        "Status":  200,
+        "Ms":  23220,
+        "Bytes":  594,
+        "ContentType":  "application/json; charset=utf-8",
+        "TopKeys":  "success,data",
+        "Note":  ""
+    },
+    {
+        "Method":  "GET",
+        "Path":  "/api/v1/dairies/nearby?lat=18.5204\u0026lng=73.8567\u0026radiusKm=50",
+        "Status":  200,
+        "Ms":  2315,
+        "Bytes":  1671,
+        "ContentType":  "application/json; charset=utf-8",
+        "TopKeys":  "success,count,data",
+        "Note":  ""
+    },
+    {
+        "Method":  "GET",
+        "Path":  "/api/v1/customers/me",
+        "Status":  401,
+        "Ms":  1481,
+        "Bytes":  112,
+        "ContentType":  "application/json; charset=utf-8",
+        "TopKeys":  "success,code,error",
+        "Note":  "code=UNAUTHORIZED"
+    },
+    {
+        "Method":  "GET",
+        "Path":  "/api/v1/buyer/me",
+        "Status":  401,
+        "Ms":  1687,
+        "Bytes":  112,
+        "ContentType":  "application/json; charset=utf-8",
+        "TopKeys":  "success,code,error",
+        "Note":  "code=UNAUTHORIZED"
+    },
+    {
+        "Method":  "GET",
+        "Path":  "/api/v1/auth/unified/devices",
+        "Status":  401,
+        "Ms":  1565,
+        "Bytes":  112,
+        "ContentType":  "application/json; charset=utf-8",
+        "TopKeys":  "success,code,error",
+        "Note":  "code=UNAUTHORIZED"
+    },
+    {
+        "Method":  "GET",
+        "Path":  "/api/v1/auth/unified/contexts",
+        "Status":  401,
+        "Ms":  1385,
+        "Bytes":  112,
+        "ContentType":  "application/json; charset=utf-8",
+        "TopKeys":  "success,code,error",
+        "Note":  "code=UNAUTHORIZED"
+    },
+    {
+        "Method":  "GET",
+        "Path":  "/api/v1/collections/history",
+        "Status":  401,
+        "Ms":  1977,
+        "Bytes":  112,
+        "ContentType":  "application/json; charset=utf-8",
+        "TopKeys":  "success,code,error",
+        "Note":  "code=UNAUTHORIZED"
+    },
+    {
+        "Method":  "GET",
+        "Path":  "/api/v1/bills",
+        "Status":  401,
+        "Ms":  1379,
+        "Bytes":  112,
+        "ContentType":  "application/json; charset=utf-8",
+        "TopKeys":  "success,code,error",
+        "Note":  "code=UNAUTHORIZED"
+    },
+    {
+        "Method":  "GET",
+        "Path":  "/api/v1/dashboard/metrics",
+        "Status":  401,
+        "Ms":  1628,
+        "Bytes":  112,
+        "ContentType":  "application/json; charset=utf-8",
+        "TopKeys":  "success,code,error",
+        "Note":  "code=UNAUTHORIZED"
+    },
+    {
+        "Method":  "GET",
+        "Path":  "/api/v1/sync/outbox/status",
+        "Status":  401,
+        "Ms":  963,
+        "Bytes":  112,
+        "ContentType":  "application/json; charset=utf-8",
+        "TopKeys":  "success,code,error",
+        "Note":  "code=UNAUTHORIZED"
+    },
+    {
+        "Method":  "GET",
+        "Path":  "/api/v1/identity/face/readiness",
+        "Status":  401,
+        "Ms":  793,
+        "Bytes":  112,
+        "ContentType":  "application/json; charset=utf-8",
+        "TopKeys":  "success,code,error",
+        "Note":  "code=UNAUTHORIZED"
+    },
+    {
+        "Method":  "GET",
+        "Path":  "/api/v1/buyer/catalog/home",
+        "Status":  401,
+        "Ms":  2699,
+        "Bytes":  112,
+        "ContentType":  "application/json; charset=utf-8",
+        "TopKeys":  "success,code,error",
+        "Note":  "code=UNAUTHORIZED"
+    },
+    {
+        "Method":  "GET",
+        "Path":  "/api/v1/dairy-store/access",
+        "Status":  401,
+        "Ms":  1395,
+        "Bytes":  112,
+        "ContentType":  "application/json; charset=utf-8",
+        "TopKeys":  "success,code,error",
+        "Note":  "code=UNAUTHORIZED"
+    },
+    {
+        "Method":  "GET",
+        "Path":  "/api/v1/notifications",
+        "Status":  401,
+        "Ms":  1370,
+        "Bytes":  112,
+        "ContentType":  "application/json; charset=utf-8",
+        "TopKeys":  "success,code,error",
+        "Note":  "code=UNAUTHORIZED"
+    },
+    {
+        "Method":  "GET",
+        "Path":  "/privacy",
+        "Status":  200,
+        "Ms":  3908,
+        "Bytes":  5196,
+        "ContentType":  "text/html; charset=utf-8",
+        "TopKeys":  "(non-json)",
+        "Note":  ""
+    },
+    {
+        "Method":  "GET",
+        "Path":  "/account-deletion",
+        "Status":  200,
+        "Ms":  1427,
+        "Bytes":  6876,
+        "ContentType":  "text/html; charset=utf-8",
+        "TopKeys":  "(non-json)",
+        "Note":  ""
+    }
+]

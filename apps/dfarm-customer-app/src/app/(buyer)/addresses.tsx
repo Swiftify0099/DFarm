@@ -454,7 +454,12 @@ export default function BuyerAddressesScreen() {
       </View>
 
       {/* Manual Add / Edit Address Modal */}
-      <Modal visible={formOpen} animationType="slide" transparent>
+      <Modal
+        visible={formOpen}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setFormOpen(false)}
+      >
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
           style={styles.modalBackdrop}

@@ -627,6 +627,49 @@ export declare class BuyerOrderService {
             createdAt: string | null;
         }[];
     }>;
+    /**
+     * Idempotently mirrors a Dairy buyer order COD cash inflow into the tenant's
+     * dairy_cash_bank_entries register with durable central outbox tracking so
+     * cross-DB transient failures are safely retried without duplicate entries.
+     */
+    mirrorDairyOrderCodToTenantCashBook(params: {
+        orderId: string;
+        orderNumber: string;
+        organizationId: string;
+        amount: number;
+        buyerName?: string | null;
+        actorUserId?: string | null;
+        occurredAt: Date | string;
+    }): Promise<{
+        mirrored: boolean;
+        cashBookEntryId: string | null;
+        syncStatus: 'SYNCED' | 'PENDING';
+    }>;
+    /**
+     * Idempotently mirrors a compensating OUTFLOW entry into the tenant's Cash & Bank Book
+     * when a previously COD-collected Dairy buyer order is cancelled, rejected, or refunded.
+     */
+    mirrorDairyOrderCodReversalToTenantCashBook(params: {
+        orderId: string;
+        orderNumber: string;
+        organizationId: string;
+        amount: number;
+        buyerName?: string | null;
+        reason: string;
+        actorUserId?: string | null;
+        entryType: 'BUYER_ORDER_COD_REVERSAL' | 'BUYER_ORDER_REFUND';
+        idempotencyKey: string;
+    }): Promise<{
+        mirrored: boolean;
+        cashBookEntryId: string | null;
+    }>;
+    /**
+     * Replays any PENDING cross-DB COD Cash Book sync outbox records idempotently.
+     */
+    reconcilePendingCodCashBookMirrors(): Promise<{
+        attempted: number;
+        synced: number;
+    }>;
     confirmCodCollection(params: {
         orderId: string;
         sellerScope: 'DAIRY' | 'DFARM_STORE';

@@ -29,12 +29,27 @@ export function createApp(): Express {
     referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
   }));
   app.use(cors(corsOptions));
-  app.use(express.json({
-    limit: '16mb',
-    verify: (req: any, _res, buf) => {
-      req.rawBody = buf;
-    },
-  }));
+  const captureRawBody = (req: any, _res: any, buf: Buffer) => {
+    req.rawBody = buf;
+  };
+  const largeJsonParser = express.json({ limit: '16mb', verify: captureRawBody });
+  const defaultJsonParser = express.json({ limit: '1mb', verify: captureRawBody });
+
+  // Restrict 16mb JSON payloads strictly to approved OCR / media / biometric / offline bulk-sync endpoints (DA-SEC-009)
+  app.use(
+    [
+      '/api/v1/rate-charts',
+      '/api/v1/dairy-store',
+      '/api/v1/platform/central-store',
+      '/api/v1/support',
+      '/api/v1/collections',
+      '/api/v1/sync',
+      '/api/v1/customers',
+      '/api/v1/identification',
+    ],
+    largeJsonParser
+  );
+  app.use(defaultJsonParser);
   app.use(requestContextMiddleware);
 
   if (process.env['NODE_ENV'] !== 'test') {

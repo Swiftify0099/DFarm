@@ -1,0 +1,22 @@
+appId: com.dfarm.customer
+name: "P0 — Offline Airplane Mode & Reconnect UI Behavior"
+tags:
+  - p0
+  - offline
+  - readonly
+---
+- launchApp:
+    clearState: false
+- waitForAnimationToEnd:
+    timeout: 6000
+- setAirplaneMode: enabled
+- waitForAnimationToEnd:
+    timeout: 3000
+- takeScreenshot: "06-airplane-mode-enabled"
+- tapOn:
+    id: "language-pill-mr"
+- takeScreenshot: "07-offline-locale-switch"
+- setAirplaneMode: disabled
+- waitForAnimationToEnd:
+    timeout: 5000
+- takeScreenshot: "08-reconnected-state"

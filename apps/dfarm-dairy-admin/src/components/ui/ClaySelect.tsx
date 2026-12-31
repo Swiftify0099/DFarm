@@ -37,8 +37,8 @@ export const ClaySelect = forwardRef<HTMLSelectElement, ClaySelectProps>(
                 {placeholder}
               </option>
             )}
-            {options.map((opt) => (
-              <option key={opt.value} value={opt.value} disabled={opt.disabled}>
+            {options.map((opt, idx) => (
+              <option key={opt.value !== undefined && opt.value !== null && String(opt.value) !== '' ? String(opt.value) : `opt-${idx}`} value={opt.value} disabled={opt.disabled}>
                 {opt.label}
               </option>
             ))}

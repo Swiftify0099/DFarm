@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "warning": "SYNTHETIC QA PLACEHOLDERS ONLY — never commit real OTPs, JWTs, phone numbers, or biometric templates.",
+  "environmentPolicy": {
+    "DFARM_QA_TARGET": "local",
+    "DFARM_QA_ALLOW_LIVE": false,
+    "DFARM_QA_ALLOW_LIVE_WRITES": false,
+    "DFARM_QA_ALLOW_EXTERNAL_ACTIONS": false
+  },
+  "syntheticIdentities": [
+    { "alias": "unregistered", "role": "GUEST_FARMER", "phonePlaceholder": "9000000001", "notes": "Discovery & onboarding tests only" },
+    { "alias": "farmer_single", "role": "FARMER_CUSTOMER", "phonePlaceholder": "9000000002", "notes": "Read-only passbook/bills/ledger" },
+    { "alias": "buyer_no_shop", "role": "MILK_BUYER", "phonePlaceholder": "9000000003", "notes": "Verify fresh milk visible when hasOwnShop=false" },
+    { "alias": "buyer_with_shop", "role": "MILK_BUYER", "phonePlaceholder": "9000000006", "notes": "Verify DAIRY_STORE tab visible when hasOwnShop=true" },
+    { "alias": "staff_owner", "role": "DAIRY_OWNER", "phonePlaceholder": "9000000004", "notes": "Org-wide dashboards & calibration gate" },
+    { "alias": "staff_center", "role": "CENTER_MANAGER", "phonePlaceholder": "9000000005", "notes": "Center-scope isolation & Rules of Hooks check" },
+    { "alias": "forbidden_admin", "role": "SUPER_ADMIN", "phonePlaceholder": "9000000099", "notes": "Must be rejected on mobile login" }
+  ],
+  "forbiddenInPrompt2": [
+    "live OTP brute force",
+    "real milk collection writes",
+    "real buyer order placement / payments",
+    "real face enrollment",
+    "real device revocation"
+  ]
+}

@@ -1087,6 +1087,16 @@ router.patch('/:id/config', authenticate, authorizeRoles('SUPER_ADMIN', 'DAIRY_A
             return;
         }
         const body = req.body || {};
+        // hasOwnShop is controlled strictly by Super Admin during Dairy creation/configuration (fixes DA-SEC-005 / DA-BUG-006)
+        if (Object.prototype.hasOwnProperty.call(body, 'hasOwnShop') ||
+            Object.prototype.hasOwnProperty.call(body, 'has_own_shop')) {
+            res.status(400).json({
+                success: false,
+                errorCode: 'HAS_OWN_SHOP_IMMUTABLE',
+                error: 'hasOwnShop cannot be modified through PATCH /dairies/:id/config. It is controlled strictly by Super Admin configuration.',
+            });
+            return;
+        }
         const timezone = typeof body.timezone === 'string' && body.timezone.trim() ? body.timezone.trim() : null;
         if (timezone) {
             try {

@@ -152,7 +152,7 @@ export const Login: React.FC = () => {
       </div>
 
       {/* Heritage Paper Card */}
-      <ClayCard className="w-full max-w-md !p-6 sm:!p-8 border-[#DDE9DC] shadow-xl text-left">
+      <ClayCard className="w-full max-w-lg !p-5 sm:!p-8 border-[#DDE9DC] shadow-xl text-left">
         {/* Role Portal Selector: Staff Roles vs Farmer Producer vs Unified Auto-Detect */}
         <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-[#F7F5EB] border border-[#DDE9DC] mb-5">
           <button

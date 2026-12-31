@@ -1076,27 +1076,78 @@ export class RateService {
         : formatDateInTimeZone(effectiveDate || new Date(), dairyTz);
     const { startUtcIso, endUtcIso } = getTimeZoneDayBounds(cleanDate, dairyTz);
 
-    const res = await client.query(
-      `SELECT rc.id as rate_chart_id, rc.name, rc.milk_category, rc.pricing_type,
-              rc.axes_mode as chart_axes_mode,
-              rcv.id as version_id, rcv.version_number, rcv.status, rcv.effective_from, rcv.effective_to,
-              rcv.pricing_unit, rcv.measurement_unit, rcv.axes_mode as version_axes_mode, rcv.formula_definition, rcv.is_approved
-       FROM rate_charts rc
-       JOIN rate_chart_versions rcv ON rcv.rate_chart_id = rc.id
-       LEFT JOIN rate_applicability_rules rar ON rar.rate_chart_id = rc.id AND rar.center_id = $2 AND rar.is_active = TRUE
-       WHERE rc.organization_id = $1
-         AND (rc.center_id = $2 OR rc.center_id IS NULL OR rar.id IS NOT NULL)
-         AND rc.milk_category = $3
-         AND rc.is_active = TRUE
-         AND rcv.is_approved = TRUE
-         AND (rcv.status IN ('PUBLISHED', 'ACTIVE') OR rcv.status IS NULL)
-         AND (rcv.status IS NULL OR rcv.status NOT IN ('DRAFT', 'SUBMITTED', 'APPROVED', 'REJECTED', 'SUPERSEDED', 'ARCHIVED', 'DEACTIVATED', 'INACTIVE', 'CANCELLED'))
-         AND rcv.effective_from <= $4::timestamptz
-         AND (rcv.effective_to IS NULL OR rcv.effective_to >= $5::timestamptz)
-       ORDER BY rar.priority NULLS LAST, (rc.center_id IS NOT NULL) DESC, rcv.version_number DESC
-       LIMIT 1;`,
-      [organizationId, centerId, milkCategory, endUtcIso, startUtcIso]
-    );
+    let res;
+    const params = [organizationId, centerId, milkCategory, endUtcIso, startUtcIso];
+    try {
+      res = await client.query(
+        `SELECT rc.id as rate_chart_id, rc.name, rc.milk_category, rc.pricing_type,
+                rc.axes_mode as chart_axes_mode,
+                rcv.id as version_id, rcv.version_number, rcv.status, rcv.effective_from, rcv.effective_to,
+                rcv.pricing_unit, rcv.measurement_unit, rcv.axes_mode as version_axes_mode, rcv.formula_definition, rcv.is_approved
+         FROM rate_charts rc
+         JOIN rate_chart_versions rcv ON rcv.rate_chart_id = rc.id
+         LEFT JOIN rate_applicability_rules rar ON rar.rate_chart_id = rc.id AND rar.center_id = $2 AND rar.is_active = TRUE
+         WHERE rc.organization_id = $1
+           AND (rc.center_id = $2 OR rc.center_id IS NULL OR rar.id IS NOT NULL)
+           AND rc.milk_category = $3
+           AND rc.is_active = TRUE
+           AND rcv.is_approved = TRUE
+           AND (rcv.status IN ('PUBLISHED', 'ACTIVE') OR rcv.status IS NULL)
+           AND (rcv.status IS NULL OR rcv.status NOT IN ('DRAFT', 'SUBMITTED', 'APPROVED', 'REJECTED', 'SUPERSEDED', 'ARCHIVED', 'DEACTIVATED', 'INACTIVE', 'CANCELLED'))
+           AND rcv.effective_from <= $4::timestamptz
+           AND (rcv.effective_to IS NULL OR rcv.effective_to >= $5::timestamptz)
+         ORDER BY rar.priority NULLS LAST, (rc.center_id IS NOT NULL) DESC, rcv.version_number DESC
+         LIMIT 1;`,
+        params
+      );
+    } catch (err059: any) {
+      if (!isMissingSchemaError(err059)) throw err059;
+      try {
+        // Pre-059 fallback: omit axes_mode columns from rate_charts & rate_chart_versions
+        res = await client.query(
+          `SELECT rc.id as rate_chart_id, rc.name, rc.milk_category, rc.pricing_type,
+                  NULL::varchar as chart_axes_mode,
+                  rcv.id as version_id, rcv.version_number, rcv.status, rcv.effective_from, rcv.effective_to,
+                  rcv.pricing_unit, rcv.measurement_unit, NULL::varchar as version_axes_mode, rcv.formula_definition, rcv.is_approved
+           FROM rate_charts rc
+           JOIN rate_chart_versions rcv ON rcv.rate_chart_id = rc.id
+           LEFT JOIN rate_applicability_rules rar ON rar.rate_chart_id = rc.id AND rar.center_id = $2 AND rar.is_active = TRUE
+           WHERE rc.organization_id = $1
+             AND (rc.center_id = $2 OR rc.center_id IS NULL OR rar.id IS NOT NULL)
+             AND rc.milk_category = $3
+             AND rc.is_active = TRUE
+             AND rcv.is_approved = TRUE
+             AND (rcv.status IN ('PUBLISHED', 'ACTIVE') OR rcv.status IS NULL)
+             AND (rcv.status IS NULL OR rcv.status NOT IN ('DRAFT', 'SUBMITTED', 'APPROVED', 'REJECTED', 'SUPERSEDED', 'ARCHIVED', 'DEACTIVATED', 'INACTIVE', 'CANCELLED'))
+             AND rcv.effective_from <= $4::timestamptz
+             AND (rcv.effective_to IS NULL OR rcv.effective_to >= $5::timestamptz)
+           ORDER BY rar.priority NULLS LAST, (rc.center_id IS NOT NULL) DESC, rcv.version_number DESC
+           LIMIT 1;`,
+          params
+        );
+      } catch (errLegacy: any) {
+        if (!isMissingSchemaError(errLegacy)) throw errLegacy;
+        // Minimal legacy schema fallback (without rate_applicability_rules / status / unit columns)
+        res = await client.query(
+          `SELECT rc.id as rate_chart_id, rc.name, rc.milk_category, rc.pricing_type,
+                  NULL::varchar as chart_axes_mode,
+                  rcv.id as version_id, rcv.version_number, 'APPROVED' as status, rcv.effective_from, rcv.effective_to,
+                  'PER_LITER' as pricing_unit, 'LITERS' as measurement_unit, NULL::varchar as version_axes_mode, rcv.formula_definition, rcv.is_approved
+           FROM rate_charts rc
+           JOIN rate_chart_versions rcv ON rcv.rate_chart_id = rc.id
+           WHERE rc.organization_id = $1
+             AND (rc.center_id = $2 OR rc.center_id IS NULL)
+             AND rc.milk_category = $3
+             AND rc.is_active = TRUE
+             AND rcv.is_approved = TRUE
+             AND rcv.effective_from <= $4::timestamptz
+             AND (rcv.effective_to IS NULL OR rcv.effective_to >= $5::timestamptz)
+           ORDER BY (CASE WHEN rc.center_id IS NOT NULL THEN 1 ELSE 2 END) ASC, rcv.version_number DESC
+           LIMIT 1;`,
+          params
+        );
+      }
+    }
 
     if (res.rows.length === 0) {
       throw new AppError(

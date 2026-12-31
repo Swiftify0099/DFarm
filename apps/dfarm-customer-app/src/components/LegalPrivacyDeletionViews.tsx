@@ -13,7 +13,7 @@ import {
   DFARM_TYPOGRAPHY,
 } from '../design-system';
 import { useCustomerTranslation } from '../features/i18n/useCustomerLanguage';
-import { API_BASE_URL } from '../services/api-client';
+import { API_BASE_URL, apiClient } from '../services/api-client';
 import { extractApiErrorMessage } from '../utils/apiError';
 import { LanguageSelectorBar } from './LanguageSelectorBar';
 
@@ -147,14 +147,15 @@ export const PublicAccountDeletionPageView: React.FC = () => {
     setBusy(true);
     setFeedback(null);
     try {
-      const res = await fetch(`${API_BASE_URL}/public/account-deletion/otp/request`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mobileNumber: phone, action }),
-      });
-      const json = await res.json().catch(() => ({}));
+      const res = await apiClient.post(
+        '/public/account-deletion/otp/request',
+        { mobileNumber: phone, action },
+        { validateStatus: () => true }
+      );
+      const json = res.data ?? {};
+      const ok = res.status >= 200 && res.status < 300;
       const msg = extractApiErrorMessage(json, 'Verification code status updated.');
-      setFeedback({ ok: res.ok, text: msg });
+      setFeedback({ ok, text: msg });
     } catch (err: any) {
       setFeedback({ ok: false, text: err?.message || 'Network error requesting verification OTP.' });
     } finally {
@@ -166,18 +167,19 @@ export const PublicAccountDeletionPageView: React.FC = () => {
     setSubmitBusy(true);
     setSubmitFeedback(null);
     try {
-      const res = await fetch(`${API_BASE_URL}/public/account-deletion/requests`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const res = await apiClient.post(
+        '/public/account-deletion/requests',
+        {
           mobileNumber: mobileNumber.trim(),
           otp: otp.trim(),
           scope,
           reason: reason.trim() || undefined,
-        }),
-      });
-      const json = await res.json().catch(() => ({}));
-      if (res.ok && json?.data?.referenceCode) {
+        },
+        { validateStatus: () => true }
+      );
+      const json = res.data ?? {};
+      const ok = res.status >= 200 && res.status < 300;
+      if (ok && json?.data?.referenceCode) {
         const ref = String(json.data.referenceCode);
         setStatusRefCode(ref);
         setStatusMobile(mobileNumber.trim());
@@ -202,17 +204,18 @@ export const PublicAccountDeletionPageView: React.FC = () => {
     setStatusBusy(true);
     setStatusFeedback(null);
     try {
-      const res = await fetch(`${API_BASE_URL}/public/account-deletion/status`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const res = await apiClient.post(
+        '/public/account-deletion/status',
+        {
           referenceCode: statusRefCode.trim(),
           mobileNumber: statusMobile.trim(),
           otp: statusOtp.trim(),
-        }),
-      });
-      const json = await res.json().catch(() => ({}));
-      if (res.ok && json?.data?.referenceCode) {
+        },
+        { validateStatus: () => true }
+      );
+      const json = res.data ?? {};
+      const ok = res.status >= 200 && res.status < 300;
+      if (ok && json?.data?.referenceCode) {
         setStatusFeedback({
           ok: true,
           text: `${String(json.data.referenceCode)} · ${String(json.data.status)} · ${String(

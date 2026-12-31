@@ -4793,6 +4793,19 @@ export const api = {
       })
       return res.data
     },
+    updateCategory: async (
+      categoryId: string,
+      payload: { name?: string; description?: string | null; sortOrder?: number; isActive?: boolean }
+    ) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/dairy-store/categories/${encodeURIComponent(categoryId)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        }
+      )
+      return res.data
+    },
     listProducts: async (params?: {
       search?: string
       categoryId?: string

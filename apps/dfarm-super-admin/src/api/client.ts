@@ -1754,6 +1754,15 @@ export const centralStoreApi = {
     return body.data
   },
 
+  async listCategories(): Promise<any[]> {
+    const res = await authorizedSafeFetch(`${getApiRoot()}/platform/central-store/categories`, {
+      headers: getAuthHeaders(),
+    })
+    const body = await res.json()
+    if (!res.ok) throw new Error(body?.error?.message || body?.error || 'Failed to fetch categories')
+    return Array.isArray(body.data) ? body.data : []
+  },
+
   async createCategory(payload: { name: string; description?: string | null; sortOrder?: number }) {
     const res = await authorizedSafeFetch(`${getApiRoot()}/platform/central-store/categories`, {
       method: 'POST',
@@ -1762,6 +1771,23 @@ export const centralStoreApi = {
     })
     const body = await res.json()
     if (!res.ok) throw new Error(body?.error?.message || body?.error || 'Failed to create category')
+    return body.data
+  },
+
+  async updateCategory(
+    categoryId: string,
+    payload: { name?: string; description?: string | null; sortOrder?: number; isActive?: boolean }
+  ) {
+    const res = await authorizedSafeFetch(
+      `${getApiRoot()}/platform/central-store/categories/${encodeURIComponent(categoryId)}`,
+      {
+        method: 'PATCH',
+        headers: getAuthHeaders(),
+        body: JSON.stringify(payload),
+      }
+    )
+    const body = await res.json()
+    if (!res.ok) throw new Error(body?.error?.message || body?.error || 'Failed to update category')
     return body.data
   },
 

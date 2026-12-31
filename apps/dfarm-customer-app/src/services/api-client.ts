@@ -191,6 +191,17 @@ const MAX_DIAGNOSTIC_EVENTS = 50;
 const diagnosticEventsBuffer: BiometricApiDiagnosticEvent[] = [];
 
 export function createCorrelationId(prefix = 'dfarm'): string {
+  const cryptoObj = (globalThis as { crypto?: { getRandomValues?: (arr: Uint8Array) => Uint8Array } })
+    .crypto;
+  if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+    const bytes = new Uint8Array(6);
+    cryptoObj.getRandomValues(bytes);
+    let hex = '';
+    for (let i = 0; i < bytes.length; i += 1) {
+      hex += bytes[i]!.toString(16).padStart(2, '0');
+    }
+    return `${prefix}-${Date.now().toString(36)}-${hex}`;
+  }
   const rand = Math.random().toString(36).slice(2, 10);
   return `${prefix}-${Date.now().toString(36)}-${rand}`;
 }
@@ -524,6 +535,9 @@ const PUBLIC_CUSTOMER_AUTH_ENDPOINTS = new Set([
   '/staff/invitations/validate',
   '/staff/invitations/otp/request',
   '/staff/invitations/activate',
+  '/public/account-deletion/otp/request',
+  '/public/account-deletion/requests',
+  '/public/account-deletion/status',
 ]);
 
 type AuthExpiredListener = () => void;

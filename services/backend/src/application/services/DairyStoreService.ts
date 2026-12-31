@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import {
   DEFAULT_STORE_CATEGORIES,
   PRODUCT_AVAILABILITY_STATUSES,
@@ -48,16 +49,27 @@ function normalizeSku(raw: string): string {
 }
 
 function slugifyCategory(name: string): string {
-  const slug = String(name || '')
-    .trim()
+  const trimmed = String(name || '').trim();
+  if (trimmed.length < 2) {
+    throw new BadRequestError('Category name must be at least 2 characters.', 'INVALID_CATEGORY');
+  }
+  const hasNonAscii = /[^\x00-\x7F]/.test(trimmed);
+  const ascii = trimmed
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 96);
-  if (slug.length < 2) {
-    throw new BadRequestError('Category name must produce a valid slug.', 'INVALID_CATEGORY');
+    .replace(/^-+|-+$/g, '');
+  if (!hasNonAscii && ascii.length >= 2) {
+    return ascii.slice(0, 96);
   }
-  return slug;
+  const hash = crypto
+    .createHash('sha256')
+    .update(trimmed.toLowerCase())
+    .digest('hex')
+    .slice(0, 12);
+  if (ascii.length >= 2) {
+    return `${ascii.slice(0, 80)}-${hash.slice(0, 8)}`;
+  }
+  return `cat-${hash}`;
 }
 
 function assertUuid(val: string, field: string): void {
@@ -312,8 +324,10 @@ export class DairyStoreService {
     const slug = slugifyCategory(cleanName);
     const tenantDb = await tenantDbManager.getStrictTenantDb(params.organizationId);
     const existing = await tenantDb.query(
-      `SELECT id FROM dairy_store_categories WHERE organization_id = $1 AND slug = $2 LIMIT 1;`,
-      [params.organizationId, slug]
+      `SELECT id FROM dairy_store_categories
+       WHERE organization_id = $1 AND (slug = $2 OR LOWER(name) = LOWER($3))
+       LIMIT 1;`,
+      [params.organizationId, slug, cleanName]
     );
     if (existing.rows.length > 0) {
       throw new ConflictError(`Category '${cleanName}' already exists in this Dairy Store.`, 'DUPLICATE_CATEGORY');
@@ -328,6 +342,80 @@ export class DairyStoreService {
         cleanName,
         params.description ? String(params.description).trim() : null,
         Number.isFinite(params.sortOrder) ? Number(params.sortOrder) : 50,
+      ]
+    );
+    return mapCategoryRow(res.rows[0]);
+  }
+
+  public async updateCategory(params: {
+    organizationId: string;
+    categoryId: string;
+    name?: string;
+    description?: string | null;
+    sortOrder?: number;
+    isActive?: boolean;
+  }): Promise<StoreCategoryDTO> {
+    await this.requireShopEnabled(params.organizationId);
+    assertUuid(params.categoryId, 'categoryId');
+    const tenantDb = await tenantDbManager.getStrictTenantDb(params.organizationId);
+    const curRes = await tenantDb.query(
+      `SELECT * FROM dairy_store_categories
+       WHERE id = $1 AND organization_id = $2
+       LIMIT 1;`,
+      [params.categoryId, params.organizationId]
+    );
+    if (curRes.rows.length === 0) {
+      throw new NotFoundError('Dairy Store category not found.', 'CATEGORY_NOT_FOUND');
+    }
+    const cur = curRes.rows[0];
+    const nextName = params.name !== undefined ? String(params.name).trim() : String(cur.name);
+    if (nextName.length < 2 || nextName.length > 120) {
+      throw new BadRequestError('Category name must be between 2 and 120 characters.', 'INVALID_CATEGORY');
+    }
+    const nameChanged = nextName.toLowerCase() !== String(cur.name).toLowerCase();
+    const nextSlug = nameChanged ? slugifyCategory(nextName) : String(cur.slug);
+    if (nameChanged) {
+      const dup = await tenantDb.query(
+        `SELECT id FROM dairy_store_categories
+         WHERE organization_id = $1 AND id <> $2 AND (slug = $3 OR LOWER(name) = LOWER($4))
+         LIMIT 1;`,
+        [params.organizationId, params.categoryId, nextSlug, nextName]
+      );
+      if (dup.rows.length > 0) {
+        throw new ConflictError(`Category '${nextName}' already exists in this Dairy Store.`, 'DUPLICATE_CATEGORY');
+      }
+    }
+    const nextDescription =
+      params.description !== undefined
+        ? params.description
+          ? String(params.description).trim()
+          : null
+        : cur.description;
+    const nextSortOrder =
+      params.sortOrder !== undefined && Number.isFinite(params.sortOrder)
+        ? Number(params.sortOrder)
+        : Number(cur.sort_order ?? 0);
+    const nextIsActive =
+      params.isActive !== undefined ? Boolean(params.isActive) : Boolean(cur.is_active);
+
+    const res = await tenantDb.query(
+      `UPDATE dairy_store_categories
+       SET slug = $1,
+           name = $2,
+           description = $3,
+           sort_order = $4,
+           is_active = $5,
+           updated_at = NOW()
+       WHERE id = $6 AND organization_id = $7
+       RETURNING *;`,
+      [
+        nextSlug,
+        nextName,
+        nextDescription,
+        nextSortOrder,
+        nextIsActive,
+        params.categoryId,
+        params.organizationId,
       ]
     );
     return mapCategoryRow(res.rows[0]);

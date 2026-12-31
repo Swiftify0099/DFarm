@@ -1,0 +1,18 @@
+# DFarm Customer Mobile App — Maestro E2E Configuration (Prompt 2)
+# Target: Dedicated Android emulator or authorized synthetic test device ONLY.
+# Never run against owner's personal device or live production writes.
+appId: com.dfarm.customer
+name: dfarm-customer-app-prompt2-qa
+env:
+  DFARM_QA_TARGET: local
+  DFARM_QA_ALLOW_LIVE: "false"
+  DFARM_QA_ALLOW_LIVE_WRITES: "false"
+  DFARM_QA_ALLOW_EXTERNAL_ACTIONS: "false"
+  QA_SYNTHETIC_PHONE_UNREG: "9000000001"
+  QA_SYNTHETIC_PHONE_FARMER: "9000000002"
+  QA_SYNTHETIC_PHONE_BUYER: "9000000003"
+  QA_SYNTHETIC_PHONE_STAFF_OWNER: "9000000004"
+  QA_SYNTHETIC_PHONE_STAFF_CENTER: "9000000005"
+  # OTP must be injected from environment at runtime (never committed/hardcoded)
+flows:
+  - flows/*.yaml

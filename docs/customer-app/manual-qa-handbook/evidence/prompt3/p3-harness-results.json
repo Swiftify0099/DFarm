@@ -1,0 +1,110 @@
+[
+  {
+    "id": "P3-SQL-001",
+    "title": "Fresh init + repeated init idempotent (5 tables)",
+    "status": "PASS",
+    "evidence": "tables=local_entities,offline_conflicts,outbox_events,schema_migrations,sync_metadata"
+  },
+  {
+    "id": "P3-SQL-002",
+    "title": "schema_migrations tracks v1 checksum exactly once",
+    "status": "PASS",
+    "evidence": "rows=[{\"version\":1,\"checksum\":\"ddfarm-offline-sqlite-v1-001\"}]"
+  },
+  {
+    "id": "P3-SQL-003",
+    "title": "PRAGMA foreign_keys rejects orphan offline_conflicts row",
+    "status": "PASS",
+    "evidence": "fkRejected=true"
+  },
+  {
+    "id": "P3-SQL-004",
+    "title": "SQLite CHECK rejects actor_type=MILK_BUYER (confirms schema gap)",
+    "status": "PASS",
+    "evidence": "buyerCheckRejected=true"
+  },
+  {
+    "id": "P3-SQL-005",
+    "title": "Transaction rollback leaves zero partial rows",
+    "status": "PASS",
+    "evidence": "rolledBack=true"
+  },
+  {
+    "id": "P3-POL-001",
+    "title": "All 14 business/sensitive entities blocked under strictNonSensitiveAllowlistEnforced=true",
+    "status": "PASS",
+    "evidence": "checked=14"
+  },
+  {
+    "id": "P3-POL-002",
+    "title": "Biometrics + financial settlements blocked even with lock lifted",
+    "status": "PASS",
+    "evidence": "all4Blocked=true"
+  },
+  {
+    "id": "P3-POL-003",
+    "title": "OfflineBusinessOperations.enqueueProvisionalMilkCollection fails closed when unencrypted/locked",
+    "status": "PASS",
+    "evidence": "err=SECURITY_PHASE6_ALLOWLIST_LOCK: Storage strict allowlist mode blocks MILK_COLLECTION; enable verified encrypted business mode first."
+  },
+  {
+    "id": "P3-POL-004",
+    "title": "Plaintext PII/financial/length Gorilla guard rejects all 8 unsafe CLIENT_NOTE payloads",
+    "status": "PASS",
+    "evidence": "rejected=8/8"
+  },
+  {
+    "id": "P3-POL-005",
+    "title": "Marathi + Kannada Unicode accepted in plaintext-safe CLIENT_NOTE",
+    "status": "PASS",
+    "evidence": "indicAccepted=true"
+  },
+  {
+    "id": "P3-SYNC-001",
+    "title": "12 events queued atomically + idempotent replay deduped + tampered key rejected",
+    "status": "PASS",
+    "evidence": "pending=12, dupConflictThrown=true, deduplicated=true"
+  },
+  {
+    "id": "P3-SYNC-002",
+    "title": "Cross-org / cross-center event mismatch rejected",
+    "status": "PASS",
+    "evidence": "reason=OrganizationId mismatch between queued event and active session"
+  },
+  {
+    "id": "P3-SYNC-003",
+    "title": "Disk reopen persistence + SYNCING crash recovery to PENDING",
+    "status": "PASS",
+    "evidence": "recovered=1, pendingAfter=12"
+  },
+  {
+    "id": "P3-SYNC-004",
+    "title": "Single-worker mutex + batch 10/2 + missing ACK never marks SYNCED",
+    "status": "PASS",
+    "evidence": "r1=QUEUE_EMPTY, r2=CONCURRENT_SYNC_IN_PROGRESS, batchSizes=[10,2], counts={\"pending\":1,\"syncing\":0,\"synced\":8,\"conflict\":1,\"rejectedAuth\":1,\"rejectedValidation\":1,\"quarantined\":0,\"openConflicts\":2}, ev3=PENDING"
+  },
+  {
+    "id": "P3-SYNC-005",
+    "title": "409 CONFLICT & 403 REJECTED_AUTH persist reviewable conflict rows",
+    "status": "PASS",
+    "evidence": "openConflicts=2"
+  },
+  {
+    "id": "P3-SYNC-006",
+    "title": "Anti-LWW forbids auto override on sensitive business conflict",
+    "status": "PASS",
+    "evidence": "antiLwwBlocked=true"
+  },
+  {
+    "id": "P3-SYNC-007",
+    "title": "Strict actor isolation between STAFF and CUSTOMER outbox queues",
+    "status": "PASS",
+    "evidence": "staffSynced=8, farmerPending=1"
+  },
+  {
+    "id": "P3-SYNC-008",
+    "title": "HTTP 401 pauses sync (PAUSED_AUTH) without deleting outbox row",
+    "status": "PASS",
+    "evidence": "pausedForAuth=true, reason=PAUSED_AUTH, pending=1"
+  }
+]

@@ -1,0 +1,32 @@
+﻿[
+    {
+        "Suite":  "d1-tenant-isolation-regression.test.mjs",
+        "Status":  "PASS",
+        "Pass":  3,
+        "Fail":  0
+    },
+    {
+        "Suite":  "phase4-5-security-remediation.test.mjs",
+        "Status":  "PASS",
+        "Pass":  9,
+        "Fail":  0
+    },
+    {
+        "Suite":  "global-401-auth-regression.test.mjs",
+        "Status":  "PASS",
+        "Pass":  7,
+        "Fail":  0
+    },
+    {
+        "Suite":  "phase4-4-2-center-isolation.test.mjs",
+        "Status":  "PASS",
+        "Pass":  8,
+        "Fail":  0
+    },
+    {
+        "Suite":  "phase8-reports-exports-security.test.mjs",
+        "Status":  "FAIL",
+        "Pass":  0,
+        "Fail":  1
+    }
+]

@@ -200,6 +200,23 @@ export class BuyerPaymentService {
             params.actorUserId || null,
         ]);
         await db.query(`UPDATE buyer_seller_orders SET payment_status = 'REFUND_PENDING', updated_at = NOW() WHERE id = $1;`, [params.sellerOrderId]);
+        // Mirror compensating Cash Book OUTFLOW when refunding a COD-collected Dairy order (fixes DA-BUG-015)
+        if (params.sellerTypeScope === 'DAIRY' &&
+            order.organization_id &&
+            String(order.payment_status) === 'COD_COLLECTED') {
+            const { buyerOrderService } = await import('./BuyerOrderService.js');
+            await buyerOrderService.mirrorDairyOrderCodReversalToTenantCashBook({
+                orderId: order.id,
+                orderNumber: order.order_number,
+                organizationId: String(order.organization_id),
+                amount: cleanAmount,
+                buyerName: order.buyer_name_snapshot || null,
+                reason: cleanReason,
+                actorUserId: params.actorUserId || null,
+                entryType: 'BUYER_ORDER_REFUND',
+                idempotencyKey: `BUYER-ORDER-REFUND-${ins.rows[0].id}`,
+            });
+        }
         await buyerNotificationService.emit({
             dedupeKey: `refund-init:${refundRef}`,
             recipientType: 'BUYER',

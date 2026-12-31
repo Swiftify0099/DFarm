@@ -137,6 +137,17 @@ export function clearFaceEnrollmentSessionSamples(session: FaceEnrollmentSession
 }
 
 export function createIdempotencyKey(prefix: string = 'FACE'): string {
+  const cryptoObj = (globalThis as { crypto?: { getRandomValues?: (arr: Uint8Array) => Uint8Array } })
+    .crypto;
+  if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+    const bytes = new Uint8Array(8);
+    cryptoObj.getRandomValues(bytes);
+    let hex = '';
+    for (let i = 0; i < bytes.length; i += 1) {
+      hex += bytes[i]!.toString(16).padStart(2, '0');
+    }
+    return `${prefix}-${Date.now()}-${hex.toUpperCase()}`;
+  }
   const randomPart = Math.random().toString(36).slice(2, 10).toUpperCase();
   return `${prefix}-${Date.now()}-${randomPart}`;
 }

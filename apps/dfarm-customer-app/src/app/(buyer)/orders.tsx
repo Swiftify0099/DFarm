@@ -339,7 +339,12 @@ export default function BuyerOrdersScreen() {
       </ScrollView>
 
       {/* Order Details / Tracking Timeline Modal */}
-      <Modal visible={Boolean(selectedOrder)} transparent animationType="slide">
+      <Modal
+        visible={Boolean(selectedOrder)}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setSelectedOrder(null)}
+      >
         <View style={styles.modalBackdrop}>
           <View style={styles.modalSheet}>
             {selectedOrder ? (
@@ -471,7 +476,12 @@ export default function BuyerOrdersScreen() {
       </Modal>
 
       {/* Cancel Order Modal */}
-      <Modal visible={Boolean(cancelTarget)} transparent animationType="fade">
+      <Modal
+        visible={Boolean(cancelTarget)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setCancelTarget(null)}
+      >
         <View style={styles.cancelBackdrop}>
           <View style={styles.cancelCard}>
             <Text style={styles.modalTitle}>Cancel #{cancelTarget?.orderNumber}</Text>

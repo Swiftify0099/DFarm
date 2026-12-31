@@ -4,11 +4,14 @@ import {
   type PayrollRun,
   type EmployeePayslip,
   type EmployeeSalaryPayment,
+  DEFAULT_DAIRY_TIMEZONE,
   PayrollRunStatus,
   SalaryPaymentMethod,
   EmployeeAdvanceStatus,
   UserRole,
+  formatDateInTimeZone,
 } from '@dfarm/shared-types';
+import { resolveDairyTimezone } from '../../application/services/DairyTimeService.js';
 import {
   NotFoundError,
   ForbiddenError,
@@ -614,9 +617,51 @@ export class PayrollService {
       );
     }
 
+    const paymentAmount = Number(data.amount);
+    if (!Number.isFinite(paymentAmount) || paymentAmount <= 0) {
+      throw new BadRequestError('Salary disbursement amount must be a positive number.', 'INVALID_PAYMENT_AMOUNT');
+    }
+
+    const rawMethod = String(data.paymentMethod || SalaryPaymentMethod.BANK_TRANSFER).toUpperCase();
+    const allowedCashChannels = new Set(['CASH', 'ONLINE', 'BANK_TRANSFER', 'UPI', 'CHEQUE']);
+    const cashChannel = allowedCashChannels.has(rawMethod) ? rawMethod : 'BANK_TRANSFER';
+
     const paymentRef = `EPAY-${Date.now().toString().slice(-8)}-${crypto.randomInt(100, 1000)}`;
+    const dairyTz = await resolveDairyTimezone(auth.organizationId, null).catch(
+      () => DEFAULT_DAIRY_TIMEZONE
+    );
+    const entryDate = formatDateInTimeZone(new Date(), dairyTz);
 
     return withEmployeeTenantTransaction(auth, async (client, organizationId) => {
+      // Lock payslip row inside transaction to eliminate duplicate disbursement race conditions (DA-BUG-026)
+      const lockedPsRes = await client.query(
+        `SELECT ps.*, pr.status AS run_status, pr.center_id AS run_center_id,
+                pr.year AS run_year, pr.month AS run_month,
+                e.full_name AS employee_name, e.employee_code
+         FROM employee_payslips ps
+         JOIN payroll_runs pr ON ps.payroll_run_id = pr.id
+         JOIN employees e ON ps.employee_id = e.id
+         WHERE ps.id = $1 AND ps.payroll_run_id = $2 AND ps.employee_id = $3 AND pr.organization_id = $4
+         FOR UPDATE OF ps`,
+        [data.payslipId, data.payrollRunId, data.employeeId, organizationId]
+      );
+      if (lockedPsRes.rows.length === 0) {
+        throw new NotFoundError('Payslip record not found', 'PAYSLIP_NOT_FOUND');
+      }
+      const lockedPs = lockedPsRes.rows[0];
+      if (lockedPs.run_status !== PayrollRunStatus.FINALIZED && lockedPs.run_status !== PayrollRunStatus.PAID) {
+        throw new ConflictError(
+          `Cannot disburse salary for payroll run in status '${lockedPs.run_status}'. Must be FINALIZED.`,
+          'PAYROLL_NOT_FINALIZED'
+        );
+      }
+      if (lockedPs.payment_status === 'PAID') {
+        throw new ConflictError(
+          'Payslip has already been marked PAID; duplicate disbursement blocked',
+          'PAYSLIP_ALREADY_PAID'
+        );
+      }
+
       const payRes = await client.query(
         `INSERT INTO employee_salary_payments (
           organization_id, payroll_run_id, payslip_id, employee_id, payment_reference,
@@ -630,8 +675,8 @@ export class PayrollService {
           data.payslipId,
           data.employeeId,
           paymentRef,
-          data.amount,
-          data.paymentMethod || SalaryPaymentMethod.BANK_TRANSFER,
+          paymentAmount,
+          cashChannel,
           data.transactionId || null,
           data.bankName || null,
           data.bankAccountMask || null,
@@ -641,10 +686,39 @@ export class PayrollService {
         ]
       );
 
+      const row = payRes.rows[0];
+
+      // Atomically mirror salary disbursement OUTFLOW into Cash & Bank Book (fixes DA-BUG-026)
+      await client.query(
+        `INSERT INTO dairy_cash_bank_entries (
+          organization_id, center_id, entry_date, entry_type, payment_channel, direction,
+          amount, reference_entity, reference_id, payment_reference, counterparty_name,
+          description, idempotency_key, actor_id, occurred_at
+        ) VALUES (
+          $1, $2, $3::date, 'EMPLOYEE_SALARY_PAYMENT', $4, 'OUTFLOW',
+          $5, 'EMPLOYEE_SALARY_PAYMENT', $6, $7, $8,
+          $9, $10, $11, NOW()
+        )
+        ON CONFLICT (organization_id, idempotency_key) DO NOTHING;`,
+        [
+          organizationId,
+          lockedPs.run_center_id || null,
+          entryDate,
+          cashChannel,
+          paymentAmount,
+          row.id,
+          data.transactionId || paymentRef,
+          lockedPs.employee_name || null,
+          `Salary disbursed (${lockedPs.employee_code || lockedPs.employee_name || 'Employee'}, ${String(lockedPs.run_month).padStart(2, '0')}/${lockedPs.run_year})`,
+          `EMP-SALARY-PAY-${data.payslipId}`,
+          auth.userId,
+        ]
+      );
+
       // Update payslip status to PAID
       await client.query(
         "UPDATE employee_payslips SET payment_status = 'PAID', payment_method = $3, updated_at = NOW() WHERE id = $1 AND payroll_run_id = $2",
-        [data.payslipId, data.payrollRunId, data.paymentMethod || SalaryPaymentMethod.BANK_TRANSFER]
+        [data.payslipId, data.payrollRunId, cashChannel]
       );
 
       // Check if all payslips in run are PAID
@@ -660,7 +734,26 @@ export class PayrollService {
         );
       }
 
-      const row = payRes.rows[0];
+      // Immutable payroll audit trail entry
+      await client.query(
+        `INSERT INTO payroll_audit_logs (
+          organization_id, entity_type, entity_id, action, actor_id, previous_state, new_state, metadata
+        ) VALUES ($1, 'SALARY_PAYMENT', $2, 'DISBURSE', $3, 'PENDING', 'COMPLETED', $4::jsonb)`,
+        [
+          organizationId,
+          row.id,
+          auth.userId,
+          JSON.stringify({
+            payrollRunId: data.payrollRunId,
+            payslipId: data.payslipId,
+            employeeId: data.employeeId,
+            amount: paymentAmount,
+            paymentChannel: cashChannel,
+            cashBookIdempotencyKey: `EMP-SALARY-PAY-${data.payslipId}`,
+          }),
+        ]
+      );
+
       return {
         id: row.id,
         organizationId: row.organization_id,

@@ -74,6 +74,8 @@ export const LiveCollectionCounter: React.FC = () => {
   const [lastDecodedAnalyzer, setLastDecodedAnalyzer] = useState<DecodedAnalyzerReading | null>(null)
   const bleAssemblerRef = useRef(new BleGatewayFrameAssembler())
   const prevAnalyzerFrameRef = useRef<{ rawFrame: string; capturedAtMs: number } | null>(null)
+  // Synchronous submission lock prevents sub-frame double-clicks before React re-renders (fixes DA-BUG-028)
+  const isSubmittingRef = useRef(false)
 
   const { data: customers = [] } = useQuery({
     queryKey: ['customers'],
@@ -197,6 +199,9 @@ export const LiveCollectionCounter: React.FC = () => {
       } else {
         setNotice({ type: 'danger', message: msg || 'Collection intake failed.' })
       }
+    },
+    onSettled: () => {
+      isSubmittingRef.current = false
     },
   })
 
@@ -357,6 +362,10 @@ export const LiveCollectionCounter: React.FC = () => {
             <form
               onSubmit={(e) => {
                 e.preventDefault()
+                if (isSubmittingRef.current || intakeMutation.isPending || !isOnline || !customerId) {
+                  return
+                }
+                isSubmittingRef.current = true
                 const cust = customers.find((c) => c.id === customerId)
                 intakeMutation.mutate({
                   idempotencyKey: createStableIdempotencyKey('UCOLL', [

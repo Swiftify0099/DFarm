@@ -61,7 +61,9 @@ export const DairyOrdersPage: React.FC = () => {
   const [onlineEnabled, setOnlineEnabled] = useState(false)
   const [subsEnabled, setSubsEnabled] = useState(false)
   const [deliveryCharge, setDeliveryCharge] = useState('0')
+  const [freeDeliveryMinOrder, setFreeDeliveryMinOrder] = useState('')
   const [taxRatePercent, setTaxRatePercent] = useState('0')
+  const [slots, setSlots] = useState<Array<{ code: string; label: string; startTime: string; endTime: string; isActive: boolean }>>([])
 
   const ordersQuery = useQuery({
     queryKey: ['dairyOrders', user?.dairyId, statusFilter],
@@ -119,7 +121,18 @@ export const DairyOrdersPage: React.FC = () => {
         onlinePaymentEnabled: onlineEnabled,
         subscriptionsEnabled: subsEnabled,
         deliveryCharge: Number(deliveryCharge || 0),
+        freeDeliveryMinOrder:
+          freeDeliveryMinOrder.trim() === '' ? null : Number(freeDeliveryMinOrder),
         taxRatePercent: Number(taxRatePercent || 0),
+        slots: slots
+          .filter((s) => s.code.trim() && s.label.trim() && s.startTime.trim() && s.endTime.trim())
+          .map((s) => ({
+            code: s.code.trim().toUpperCase(),
+            label: s.label.trim(),
+            startTime: s.startTime.trim(),
+            endTime: s.endTime.trim(),
+            isActive: s.isActive !== false,
+          })),
       }),
     onSuccess: () => {
       invalidate()
@@ -134,10 +147,26 @@ export const DairyOrdersPage: React.FC = () => {
     setDeliveryEnabled(Boolean(p?.deliveryEnabled))
     setPinsText((p?.serviceablePinCodes || []).join(', '))
     setCodEnabled(Boolean(p?.codEnabled))
-    setOnlineEnabled(Boolean(p?.onlinePaymentEnabled))
+    setOnlineEnabled(Boolean(p?.onlinePaymentEnabled ?? p?.onlineEnabled))
     setSubsEnabled(Boolean(p?.subscriptionsEnabled))
     setDeliveryCharge(String(p?.deliveryCharge ?? 0))
+    setFreeDeliveryMinOrder(
+      p?.freeDeliveryMinOrder !== null && p?.freeDeliveryMinOrder !== undefined
+        ? String(p.freeDeliveryMinOrder)
+        : ''
+    )
     setTaxRatePercent(String(p?.taxRatePercent ?? 0))
+    setSlots(
+      Array.isArray(p?.slots)
+        ? p.slots.map((s: any) => ({
+            code: String(s.code || ''),
+            label: String(s.label || ''),
+            startTime: String(s.startTime || ''),
+            endTime: String(s.endTime || ''),
+            isActive: s.isActive !== false,
+          }))
+        : []
+    )
     setPolicyOpen(true)
   }
 
@@ -242,7 +271,14 @@ export const DairyOrdersPage: React.FC = () => {
                       </td>
                       <td className="py-3 px-4">
                         <div className="flex justify-end gap-1.5 flex-wrap">
-                          <ClayButton size="sm" variant="secondary" onClick={() => setDetailOrder(ord)}>
+                          <ClayButton
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => {
+                              setDetailOrder(ord)
+                              setAssigneeName(ord.deliveryAssigneeName || '')
+                            }}
+                          >
                             View
                           </ClayButton>
                           {canManage && nextAct && (
@@ -310,17 +346,49 @@ export const DairyOrdersPage: React.FC = () => {
             </div>
 
             {canManage && (
-              <div className="flex gap-2 flex-wrap justify-end">
-                {detailOrder.paymentMethod === 'COD' && detailOrder.paymentStatus !== 'COD_COLLECTED' && (
-                  <ClayButton size="sm" variant="success" onClick={() => codMutation.mutate(detailOrder.id)}>
-                    Confirm COD Collected
-                  </ClayButton>
+              <div className="space-y-3 border-t border-[#DDE9DC] pt-3">
+                {!['DELIVERED', 'CANCELLED', 'REJECTED'].includes(detailOrder.orderStatus) && (
+                  <div className="flex flex-col sm:flex-row sm:items-end gap-2">
+                    <div className="flex-1">
+                      <ClayInput
+                        label="Delivery Assignee Name (Optional)"
+                        value={assigneeName}
+                        onChange={(e) => setAssigneeName(e.target.value)}
+                        placeholder="e.g., Ramesh Delivery Boy"
+                      />
+                    </div>
+                    {nextActionFor(detailOrder.orderStatus) && (
+                      <ClayButton
+                        size="sm"
+                        variant="primary"
+                        onClick={() => {
+                          const nxt = nextActionFor(detailOrder.orderStatus)
+                          if (nxt) {
+                            transitionMutation.mutate({
+                              orderId: detailOrder.id,
+                              status: nxt.status,
+                              deliveryAssigneeName: assigneeName.trim() || undefined,
+                            })
+                          }
+                        }}
+                      >
+                        {nextActionFor(detailOrder.orderStatus)?.label}
+                      </ClayButton>
+                    )}
+                  </div>
                 )}
-                {['PLACED', 'ACCEPTED', 'PREPARING'].includes(detailOrder.orderStatus) && (
-                  <ClayButton size="sm" variant="danger" onClick={() => setReasonTarget({ order: detailOrder, status: 'CANCELLED' })}>
-                    Cancel Order
-                  </ClayButton>
-                )}
+                <div className="flex gap-2 flex-wrap justify-end">
+                  {detailOrder.paymentMethod === 'COD' && detailOrder.paymentStatus !== 'COD_COLLECTED' && (
+                    <ClayButton size="sm" variant="success" onClick={() => codMutation.mutate(detailOrder.id)}>
+                      Confirm COD Collected
+                    </ClayButton>
+                  )}
+                  {['PLACED', 'ACCEPTED', 'PREPARING'].includes(detailOrder.orderStatus) && (
+                    <ClayButton size="sm" variant="danger" onClick={() => setReasonTarget({ order: detailOrder, status: 'CANCELLED' })}>
+                      Cancel Order
+                    </ClayButton>
+                  )}
+                </div>
               </div>
             )}
           </div>
@@ -391,13 +459,101 @@ export const DairyOrdersPage: React.FC = () => {
             <input type="checkbox" checked={subsEnabled} onChange={(e) => setSubsEnabled(e.target.checked)} />
             Allow Recurring Milk/Product Subscriptions (COD per delivery)
           </label>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <ClayInput label="Delivery Charge (₹)" type="number" min="0" value={deliveryCharge} onChange={(e) => setDeliveryCharge(e.target.value)} />
+            <ClayInput
+              label="Free Delivery Min Order (₹)"
+              type="number"
+              min="0"
+              placeholder="None (optional)"
+              value={freeDeliveryMinOrder}
+              onChange={(e) => setFreeDeliveryMinOrder(e.target.value)}
+            />
             <ClayInput label="Tax Rate (%)" type="number" min="0" max="100" value={taxRatePercent} onChange={(e) => setTaxRatePercent(e.target.value)} />
           </div>
+
+          <div className="space-y-2 border-t border-[#DDE9DC] pt-3">
+            <div className="flex items-center justify-between">
+              <span className="font-bold text-[#173F33]">Delivery Time Slots</span>
+              <ClayButton
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={() =>
+                  setSlots((prev) => [
+                    ...prev,
+                    { code: `SLOT_${prev.length + 1}`, label: '', startTime: '06:00', endTime: '09:00', isActive: true },
+                  ])
+                }
+              >
+                + Add Slot
+              </ClayButton>
+            </div>
+            {slots.length === 0 ? (
+              <p className="text-[11px] text-[#4B6358]">No delivery slots configured yet.</p>
+            ) : (
+              <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                {slots.map((slot, idx) => (
+                  <div key={slot.code || `slot-${idx}`} className="grid grid-cols-12 gap-2 items-end p-2 rounded-lg bg-[#F7F5EB] border border-[#DDE9DC]">
+                    <div className="col-span-3">
+                      <ClayInput
+                        label="Code"
+                        value={slot.code}
+                        onChange={(e) =>
+                          setSlots((prev) => prev.map((s, i) => (i === idx ? { ...s, code: e.target.value.toUpperCase() } : s)))
+                        }
+                        placeholder="MORNING"
+                      />
+                    </div>
+                    <div className="col-span-4">
+                      <ClayInput
+                        label="Label"
+                        value={slot.label}
+                        onChange={(e) =>
+                          setSlots((prev) => prev.map((s, i) => (i === idx ? { ...s, label: e.target.value } : s)))
+                        }
+                        placeholder="Morning Delivery"
+                      />
+                    </div>
+                    <div className="col-span-2">
+                      <ClayInput
+                        label="Start"
+                        value={slot.startTime}
+                        onChange={(e) =>
+                          setSlots((prev) => prev.map((s, i) => (i === idx ? { ...s, startTime: e.target.value } : s)))
+                        }
+                        placeholder="06:00"
+                      />
+                    </div>
+                    <div className="col-span-2">
+                      <ClayInput
+                        label="End"
+                        value={slot.endTime}
+                        onChange={(e) =>
+                          setSlots((prev) => prev.map((s, i) => (i === idx ? { ...s, endTime: e.target.value } : s)))
+                        }
+                        placeholder="09:00"
+                      />
+                    </div>
+                    <div className="col-span-1 flex items-center justify-end pb-1">
+                      <button
+                        type="button"
+                        aria-label={`Remove slot ${slot.code || idx + 1}`}
+                        className="text-rose-600 font-bold text-xs hover:underline cursor-pointer"
+                        onClick={() => setSlots((prev) => prev.filter((_, i) => i !== idx))}
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
           <div className="flex justify-end gap-2">
             <ClayButton variant="secondary" onClick={() => setPolicyOpen(false)}>Cancel</ClayButton>
-            <ClayButton variant="primary" onClick={() => policyMutation.mutate()}>Save Policy</ClayButton>
+            <ClayButton variant="primary" isLoading={policyMutation.isPending} onClick={() => policyMutation.mutate()}>Save Policy</ClayButton>
           </div>
         </div>
       </ClayModal>

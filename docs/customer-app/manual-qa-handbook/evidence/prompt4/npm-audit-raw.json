@@ -1,0 +1,1737 @@
+﻿{
+  "auditReportVersion": 2,
+  "vulnerabilities": {
+    "@expo/fingerprint": {
+      "name": "@expo/fingerprint",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        "minimatch"
+      ],
+      "effects": [
+        "expo"
+      ],
+      "range": ">=0.11.12-canary-20250303-4dba60e",
+      "nodes": [
+        "node_modules/@expo/fingerprint"
+      ],
+      "fixAvailable": {
+        "name": "expo",
+        "version": "52.0.49",
+        "isSemVerMajor": true
+      }
+    },
+    "@expo/ngrok": {
+      "name": "@expo/ngrok",
+      "severity": "moderate",
+      "isDirect": true,
+      "via": [
+        "uuid"
+      ],
+      "effects": [],
+      "range": "*",
+      "nodes": [
+        "node_modules/@expo/ngrok"
+      ],
+      "fixAvailable": false
+    },
+    "@jest/core": {
+      "name": "@jest/core",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        "@jest/reporters",
+        "@jest/transform",
+        "jest-config",
+        "jest-resolve-dependencies",
+        "jest-runner",
+        "jest-runtime",
+        "jest-snapshot"
+      ],
+      "effects": [
+        "jest"
+      ],
+      "range": ">=30.3.0",
+      "nodes": [
+        "apps/dfarm-customer-app/node_modules/@jest/core"
+      ],
+      "fixAvailable": {
+        "name": "jest",
+        "version": "30.2.0",
+        "isSemVerMajor": true
+      }
+    },
+    "@jest/expect": {
+      "name": "@jest/expect",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        "jest-snapshot"
+      ],
+      "effects": [
+        "@jest/globals"
+      ],
+      "range": ">=30.5.0",
+      "nodes": [
+        "apps/dfarm-customer-app/node_modules/@jest/expect"
+      ],
+      "fixAvailable": true
+    },
+    "@jest/globals": {
+      "name": "@jest/globals",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        "@jest/expect"
+      ],
+      "effects": [],
+      "range": ">=30.5.0",
+      "nodes": [
+        "apps/dfarm-customer-app/node_modules/@jest/globals"
+      ],
+      "fixAvailable": true
+    },
+    "@jest/reporters": {
+      "name": "@jest/reporters",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        "@jest/transform",
+        "glob"
+      ],
+      "effects": [
+        "@jest/core"
+      ],
+      "range": ">=30.3.0",
+      "nodes": [
+        "apps/dfarm-customer-app/node_modules/@jest/reporters"
+      ],
+      "fixAvailable": {
+        "name": "jest",
+        "version": "30.2.0",
+        "isSemVerMajor": true
+      }
+    },
+    "@jest/transform": {
+      "name": "@jest/transform",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        "babel-plugin-istanbul"
+      ],
+      "effects": [
+        "@jest/core",
+        "@jest/reporters",
+        "jest-runner",
+        "jest-runtime",
+        "jest-snapshot"
+      ],
+      "range": ">=30.5.0",
+      "nodes": [
+        "apps/dfarm-customer-app/node_modules/@jest/transform"
+      ],
+      "fixAvailable": {
+        "name": "jest",
+        "version": "30.2.0",
+        "isSemVerMajor": true
+      }
+    },
+    "@typescript-eslint/eslint-plugin": {
+      "name": "@typescript-eslint/eslint-plugin",
+      "severity": "moderate",
+      "isDirect": true,
+      "via": [
+        "@typescript-eslint/type-utils",
+        "@typescript-eslint/utils"
+      ],
+      "effects": [],
+      "range": "6.16.0 - 8.72.2",
+      "nodes": [
+        "node_modules/@typescript-eslint/eslint-plugin"
+      ],
+      "fixAvailable": true
+    },
+    "@typescript-eslint/parser": {
+      "name": "@typescript-eslint/parser",
+      "severity": "moderate",
+      "isDirect": true,
+      "via": [
+        "@typescript-eslint/typescript-estree"
+      ],
+      "effects": [],
+      "range": "6.16.0 - 8.72.2",
+      "nodes": [
+        "node_modules/@typescript-eslint/parser"
+      ],
+      "fixAvailable": true
+    },
+    "@typescript-eslint/type-utils": {
+      "name": "@typescript-eslint/type-utils",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        "@typescript-eslint/typescript-estree",
+        "@typescript-eslint/utils"
+      ],
+      "effects": [
+        "@typescript-eslint/eslint-plugin"
+      ],
+      "range": "6.16.0 - 8.72.2",
+      "nodes": [
+        "node_modules/@typescript-eslint/type-utils"
+      ],
+      "fixAvailable": true
+    },
+    "@typescript-eslint/typescript-estree": {
+      "name": "@typescript-eslint/typescript-estree",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        "minimatch"
+      ],
+      "effects": [
+        "@typescript-eslint/parser",
+        "@typescript-eslint/type-utils",
+        "@typescript-eslint/utils"
+      ],
+      "range": "6.16.0 - 8.72.2",
+      "nodes": [
+        "node_modules/@typescript-eslint/typescript-estree"
+      ],
+      "fixAvailable": true
+    },
+    "@typescript-eslint/utils": {
+      "name": "@typescript-eslint/utils",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        "@typescript-eslint/typescript-estree"
+      ],
+      "effects": [],
+      "range": "6.16.0 - 8.72.2",
+      "nodes": [
+        "node_modules/@typescript-eslint/utils"
+      ],
+      "fixAvailable": true
+    },
+    "axios": {
+      "name": "axios",
+      "severity": "moderate",
+      "isDirect": true,
+      "via": [
+        {
+          "source": 1254618,
+          "name": "axios",
+          "dependency": "axios",
+          "title": "Axios: allowAbsoluteUrls bypass can redirect requests from a slash-only baseURL",
+          "url": "https://github.com/advisories/GHSA-26pv-57r2-4g6r",
+          "severity": "moderate",
+          "cwe": [
+            "CWE-918"
+          ],
+          "cvss": {
+            "score": 5.9,
+            "vectorString": "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:H/I:L/A:N"
+          },
+          "range": ">=1.0.0 <1.22.0"
+        }
+      ],
+      "effects": [],
+      "range": "1.0.0 - 1.21.1",
+      "nodes": [
+        "node_modules/axios"
+      ],
+      "fixAvailable": true
+    },
+    "babel-jest": {
+      "name": "babel-jest",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        "@jest/transform",
+        "babel-plugin-istanbul"
+      ],
+      "effects": [
+        "jest-config"
+      ],
+      "range": ">=30.5.0",
+      "nodes": [
+        "apps/dfarm-customer-app/node_modules/babel-jest"
+      ],
+      "fixAvailable": true
+    },
+    "babel-plugin-istanbul": {
+      "name": "babel-plugin-istanbul",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        "test-exclude"
+      ],
+      "effects": [
+        "@jest/transform",
+        "babel-jest"
+      ],
+      "range": ">=8.0.0",
+      "nodes": [
+        "apps/dfarm-customer-app/node_modules/babel-plugin-istanbul"
+      ],
+      "fixAvailable": {
+        "name": "jest",
+        "version": "30.2.0",
+        "isSemVerMajor": true
+      }
+    },
+    "cross-spawn": {
+      "name": "cross-spawn",
+      "severity": "critical",
+      "isDirect": false,
+      "via": [
+        {
+          "source": 1250823,
+          "name": "cross-spawn",
+          "dependency": "cross-spawn",
+          "title": "cross-spawn: Command injection on Windows when spawning batch files",
+          "url": "https://github.com/advisories/GHSA-ghv9-86vm-4v8m",
+          "severity": "critical",
+          "cwe": [
+            "CWE-78"
+          ],
+          "cvss": {
+            "score": 0,
+            "vectorString": null
+          },
+          "range": ">=7.0.0 <7.1.0"
+        },
+        {
+          "source": 1251546,
+          "name": "cross-spawn",
+          "dependency": "cross-spawn",
+          "title": "cross-spawn: Argument injection on Windows via backslashes before a double quote",
+          "url": "https://github.com/advisories/GHSA-m6qr-m48x-3xhh",
+          "severity": "high",
+          "cwe": [
+            "CWE-88"
+          ],
+          "cvss": {
+            "score": 0,
+            "vectorString": null
+          },
+          "range": ">=7.0.4 <7.1.0"
+        },
+        {
+          "source": 1251581,
+          "name": "cross-spawn",
+          "dependency": "cross-spawn",
+          "title": "cross-spawn: Command injection on Windows when the command is not a plain program name or path",
+          "url": "https://github.com/advisories/GHSA-w3gc-668g-rf8f",
+          "severity": "high",
+          "cwe": [
+            "CWE-78"
+          ],
+          "cvss": {
+            "score": 8.1,
+            "vectorString": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H"
+          },
+          "range": ">=7.0.0 <7.1.1"
+        }
+      ],
+      "effects": [],
+      "range": "7.0.0 - 7.1.0",
+      "nodes": [
+        "node_modules/cross-spawn"
+      ],
+      "fixAvailable": true
+    },
+    "css-select": {
+      "name": "css-select",
+      "severity": "high",
+      "isDirect": false,
+      "via": [
+        "css-what",
+        "domutils"
+      ],
+      "effects": [
+        "react-native-svg"
+      ],
+      "range": "<=6.0.0",
+      "nodes": [
+        "node_modules/css-select"
+      ],
+      "fixAvailable": {
+        "name": "react-native-svg",
+        "version": "10.0.0",
+        "isSemVerMajor": true
+      }
+    },
+    "css-what": {
+      "name": "css-what",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        {
+          "source": 1252497,
+          "name": "css-what",
+          "dependency": "css-what",
+          "title": "css-what accepts and re-emits raw CSS structural delimiters in selectors (scope-escape / CSS injection in consumers)",
+          "url": "https://github.com/advisories/GHSA-4x64-245j-54h4",
+          "severity": "moderate",
+          "cwe": [
+            "CWE-116"
+          ],
+          "cvss": {
+            "score": 5.3,
+            "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:L/A:N"
+          },
+          "range": ">=3.0.0 <8.1.0"
+        },
+        {
+          "source": 1252498,
+          "name": "css-what",
+          "dependency": "css-what",
+          "title": "css-what: Deeply nested selectors overflow the parser call stack",
+          "url": "https://github.com/advisories/GHSA-2xp8-p559-r942",
+          "severity": "moderate",
+          "cwe": [
+            "CWE-674"
+          ],
+          "cvss": {
+            "score": 5.3,
+            "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L"
+          },
+          "range": ">=2.0.0 <8.1.0"
+        },
+        {
+          "source": 1252499,
+          "name": "css-what",
+          "dependency": "css-what",
+          "title": "css-what: Serializing deeply nested selector ASTs exhausts the call stack",
+          "url": "https://github.com/advisories/GHSA-9j36-46c5-8qff",
+          "severity": "moderate",
+          "cwe": [
+            "CWE-674"
+          ],
+          "cvss": {
+            "score": 5.3,
+            "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L"
+          },
+          "range": ">=3.0.0 <8.1.0"
+        }
+      ],
+      "effects": [
+        "css-select"
+      ],
+      "range": "2.0.0 - 8.0.0",
+      "nodes": [
+        "node_modules/css-what"
+      ],
+      "fixAvailable": {
+        "name": "react-native-svg",
+        "version": "10.0.0",
+        "isSemVerMajor": true
+      }
+    },
+    "domutils": {
+      "name": "domutils",
+      "severity": "high",
+      "isDirect": false,
+      "via": [
+        {
+          "source": 1254456,
+          "name": "domutils",
+          "dependency": "domutils",
+          "title": "domutils: Many nodes from deeply nested or wide documents cause excessive CPU use in removeSubsets()",
+          "url": "https://github.com/advisories/GHSA-42h4-gpjh-8xhf",
+          "severity": "high",
+          "cwe": [
+            "CWE-407"
+          ],
+          "cvss": {
+            "score": 7.5,
+            "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+          },
+          "range": ">=1.3.0 <=4.0.2"
+        },
+        {
+          "source": 1254457,
+          "name": "domutils",
+          "dependency": "domutils",
+          "title": "domutils: Deeply nested documents make find() and findAll() take quadratic time",
+          "url": "https://github.com/advisories/GHSA-qx47-vpjg-465w",
+          "severity": "moderate",
+          "cwe": [
+            "CWE-407"
+          ],
+          "cvss": {
+            "score": 5.3,
+            "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L"
+          },
+          "range": ">=3.1.0 <=4.0.2"
+        },
+        {
+          "source": 1254458,
+          "name": "domutils",
+          "dependency": "domutils",
+          "title": "domutils: Deeply nested documents overflow the call stack during text extraction",
+          "url": "https://github.com/advisories/GHSA-f3vc-4w2g-4762",
+          "severity": "moderate",
+          "cwe": [
+            "CWE-674"
+          ],
+          "cvss": {
+            "score": 5.3,
+            "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L"
+          },
+          "range": ">=1.1.0 <=4.0.2"
+        },
+        {
+          "source": 1254459,
+          "name": "domutils",
+          "dependency": "domutils",
+          "title": "domutils: Deeply nested documents overflow the call stack in findOne(), existsOne() and getElementById()",
+          "url": "https://github.com/advisories/GHSA-5pwf-qwq7-cwxj",
+          "severity": "moderate",
+          "cwe": [
+            "CWE-674"
+          ],
+          "cvss": {
+            "score": 5.3,
+            "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L"
+          },
+          "range": ">=1.0.0 <=4.0.2"
+        },
+        {
+          "source": 1254460,
+          "name": "domutils",
+          "dependency": "domutils",
+          "title": "domutils: Comparing the positions of deeply nested nodes takes quadratic time",
+          "url": "https://github.com/advisories/GHSA-pvqx-4ghw-x6gp",
+          "severity": "moderate",
+          "cwe": [
+            "CWE-407"
+          ],
+          "cvss": {
+            "score": 5.3,
+            "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L"
+          },
+          "range": ">=1.5.0 <=4.0.2"
+        },
+        {
+          "source": 1254538,
+          "name": "domutils",
+          "dependency": "domutils",
+          "title": "domutils: Nested feed items multiply media objects in getFeed()",
+          "url": "https://github.com/advisories/GHSA-67qx-9g9r-35qr",
+          "severity": "high",
+          "cwe": [
+            "CWE-770"
+          ],
+          "cvss": {
+            "score": 7.5,
+            "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+          },
+          "range": ">=2.8.0 <=4.0.2"
+        }
+      ],
+      "effects": [
+        "css-select"
+      ],
+      "range": "<=4.0.2",
+      "nodes": [
+        "node_modules/domutils"
+      ],
+      "fixAvailable": {
+        "name": "react-native-svg",
+        "version": "10.0.0",
+        "isSemVerMajor": true
+      }
+    },
+    "expo": {
+      "name": "expo",
+      "severity": "moderate",
+      "isDirect": true,
+      "via": [
+        "@expo/fingerprint"
+      ],
+      "effects": [],
+      "range": ">=53.0.0-canary-20241211-61c49bd",
+      "nodes": [
+        "node_modules/expo"
+      ],
+      "fixAvailable": {
+        "name": "expo",
+        "version": "52.0.49",
+        "isSemVerMajor": true
+      }
+    },
+    "glob": {
+      "name": "glob",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        {
+          "source": 1250742,
+          "name": "glob",
+          "dependency": "glob",
+          "title": "Glob: AbortSignal cancellation bypass allows post-timeout filesystem traversal",
+          "url": "https://github.com/advisories/GHSA-3g3m-2fjr-6pw4",
+          "severity": "moderate",
+          "cwe": [
+            "CWE-400"
+          ],
+          "cvss": {
+            "score": 0,
+            "vectorString": null
+          },
+          "range": ">=9.0.0 <13.0.7"
+        },
+        {
+          "source": 1250818,
+          "name": "glob",
+          "dependency": "glob",
+          "title": "Glob : `ignore` patterns lack the braceExpandMax limit applied to `pattern`",
+          "url": "https://github.com/advisories/GHSA-qxr8-q827-836c",
+          "severity": "moderate",
+          "cwe": [
+            "CWE-400",
+            "CWE-405",
+            "CWE-770"
+          ],
+          "cvss": {
+            "score": 0,
+            "vectorString": null
+          },
+          "range": ">=13.0.5 <=14.0.5"
+        },
+        {
+          "source": 1255212,
+          "name": "glob",
+          "dependency": "glob",
+          "title": "Glob: includeChildMatches:false ignore pattern built from unescaped directory name leaks children and suppresses siblings",
+          "url": "https://github.com/advisories/GHSA-ph72-6qx5-m2gq",
+          "severity": "moderate",
+          "cwe": [
+            "CWE-707"
+          ],
+          "cvss": {
+            "score": 0,
+            "vectorString": null
+          },
+          "range": ">=10.4.0 <=15.0.4"
+        },
+        {
+          "source": 1255221,
+          "name": "glob",
+          "dependency": "glob",
+          "title": "Glob: Bypass of childrenIgnored() in GlobWalker.#step() and Processor.processPatterns() for Literal Path Prefixes",
+          "url": "https://github.com/advisories/GHSA-w4g8-mp59-hhc3",
+          "severity": "low",
+          "cwe": [
+            "CWE-863"
+          ],
+          "cvss": {
+            "score": 3.7,
+            "vectorString": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N"
+          },
+          "range": ">=9.2.0 <15.0.14"
+        },
+        "minimatch"
+      ],
+      "effects": [
+        "@jest/reporters",
+        "jest-config",
+        "jest-runtime",
+        "test-exclude"
+      ],
+      "range": "9.0.0 - 15.0.13",
+      "nodes": [
+        "apps/dfarm-customer-app/node_modules/glob",
+        "apps/dfarm-customer-app/node_modules/test-exclude/node_modules/glob"
+      ],
+      "fixAvailable": {
+        "name": "jest",
+        "version": "30.2.0",
+        "isSemVerMajor": true
+      }
+    },
+    "jest": {
+      "name": "jest",
+      "severity": "moderate",
+      "isDirect": true,
+      "via": [
+        "@jest/core",
+        "jest-cli"
+      ],
+      "effects": [],
+      "range": ">=30.3.0",
+      "nodes": [
+        "apps/dfarm-customer-app/node_modules/jest"
+      ],
+      "fixAvailable": {
+        "name": "jest",
+        "version": "30.2.0",
+        "isSemVerMajor": true
+      }
+    },
+    "jest-circus": {
+      "name": "jest-circus",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        "@jest/expect",
+        "jest-runtime",
+        "jest-snapshot"
+      ],
+      "effects": [],
+      "range": ">=30.3.0",
+      "nodes": [
+        "apps/dfarm-customer-app/node_modules/jest-circus"
+      ],
+      "fixAvailable": true
+    },
+    "jest-cli": {
+      "name": "jest-cli",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        "@jest/core",
+        "jest-config"
+      ],
+      "effects": [],
+      "range": ">=30.3.0",
+      "nodes": [
+        "apps/dfarm-customer-app/node_modules/jest-cli"
+      ],
+      "fixAvailable": true
+    },
+    "jest-config": {
+      "name": "jest-config",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        "babel-jest",
+        "glob",
+        "jest-circus",
+        "jest-runner"
+      ],
+      "effects": [
+        "jest-cli"
+      ],
+      "range": ">=30.3.0",
+      "nodes": [
+        "apps/dfarm-customer-app/node_modules/jest-config"
+      ],
+      "fixAvailable": true
+    },
+    "jest-resolve-dependencies": {
+      "name": "jest-resolve-dependencies",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        "jest-snapshot"
+      ],
+      "effects": [],
+      "range": ">=30.5.0",
+      "nodes": [
+        "apps/dfarm-customer-app/node_modules/jest-resolve-dependencies"
+      ],
+      "fixAvailable": true
+    },
+    "jest-runner": {
+      "name": "jest-runner",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        "@jest/transform",
+        "jest-runtime"
+      ],
+      "effects": [],
+      "range": ">=30.3.0",
+      "nodes": [
+        "apps/dfarm-customer-app/node_modules/jest-runner"
+      ],
+      "fixAvailable": true
+    },
+    "jest-runtime": {
+      "name": "jest-runtime",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        "@jest/globals",
+        "@jest/transform",
+        "glob",
+        "jest-snapshot"
+      ],
+      "effects": [
+        "jest-circus",
+        "jest-runner"
+      ],
+      "range": ">=30.3.0",
+      "nodes": [
+        "apps/dfarm-customer-app/node_modules/jest-runtime"
+      ],
+      "fixAvailable": true
+    },
+    "jest-snapshot": {
+      "name": "jest-snapshot",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        "@jest/transform"
+      ],
+      "effects": [
+        "@jest/expect",
+        "jest-circus",
+        "jest-resolve-dependencies"
+      ],
+      "range": ">=30.5.0",
+      "nodes": [
+        "apps/dfarm-customer-app/node_modules/jest-snapshot"
+      ],
+      "fixAvailable": true
+    },
+    "js-yaml": {
+      "name": "js-yaml",
+      "severity": "high",
+      "isDirect": false,
+      "via": [
+        {
+          "source": 1255210,
+          "name": "js-yaml",
+          "dependency": "js-yaml",
+          "title": "js-yaml: Uncontrolled Resource Consumption",
+          "url": "https://github.com/advisories/GHSA-2xrw-5p2q-h55j",
+          "severity": "high",
+          "cwe": [
+            "CWE-400",
+            "CWE-407"
+          ],
+          "cvss": {
+            "score": 7.5,
+            "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+          },
+          "range": ">=4.0.0 <4.3.3"
+        },
+        {
+          "source": 1255211,
+          "name": "js-yaml",
+          "dependency": "js-yaml",
+          "title": "js-yaml: Uncontrolled Resource Consumption",
+          "url": "https://github.com/advisories/GHSA-2xrw-5p2q-h55j",
+          "severity": "high",
+          "cwe": [
+            "CWE-400",
+            "CWE-407"
+          ],
+          "cvss": {
+            "score": 7.5,
+            "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+          },
+          "range": ">=3.0.0 <3.15.3"
+        }
+      ],
+      "effects": [],
+      "range": "3.0.0 - 3.15.2 || 4.0.0 - 4.3.2",
+      "nodes": [
+        "node_modules/@istanbuljs/load-nyc-config/node_modules/js-yaml",
+        "node_modules/js-yaml"
+      ],
+      "fixAvailable": true
+    },
+    "minimatch": {
+      "name": "minimatch",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        {
+          "source": 1244623,
+          "name": "minimatch",
+          "dependency": "minimatch",
+          "title": "minimatch has potential denial of service via globparts amplification",
+          "url": "https://github.com/advisories/GHSA-g3hv-75wg-m249",
+          "severity": "moderate",
+          "cwe": [
+            "CWE-405"
+          ],
+          "cvss": {
+            "score": 0,
+            "vectorString": null
+          },
+          "range": ">=7.0.0 <11.0.1"
+        },
+        {
+          "source": 1251034,
+          "name": "minimatch",
+          "dependency": "minimatch",
+          "title": "minimatch: minimatch.escape() output matches more or less than the literal input",
+          "url": "https://github.com/advisories/GHSA-c859-jr93-m5j4",
+          "severity": "moderate",
+          "cwe": [
+            "CWE-116"
+          ],
+          "cvss": {
+            "score": 5.4,
+            "vectorString": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:L/I:L/A:N"
+          },
+          "range": ">=7.4.0 <=11.0.7"
+        }
+      ],
+      "effects": [
+        "@expo/fingerprint",
+        "@typescript-eslint/typescript-estree",
+        "glob"
+      ],
+      "range": "7.0.0 - 11.0.7",
+      "nodes": [
+        "apps/dfarm-customer-app/node_modules/minimatch",
+        "apps/dfarm-customer-app/node_modules/test-exclude/node_modules/glob/node_modules/minimatch",
+        "node_modules/@expo/fingerprint/node_modules/minimatch",
+        "node_modules/@typescript-eslint/typescript-estree/node_modules/minimatch"
+      ],
+      "fixAvailable": {
+        "name": "expo",
+        "version": "52.0.49",
+        "isSemVerMajor": true
+      }
+    },
+    "node-forge": {
+      "name": "node-forge",
+      "severity": "high",
+      "isDirect": false,
+      "via": [
+        {
+          "source": 1251036,
+          "name": "node-forge",
+          "dependency": "node-forge",
+          "title": "Forge: RSA multi-prime private keys are read as two-prime keys, and signatures leak a factor of the modulus",
+          "url": "https://github.com/advisories/GHSA-w73w-hhm4-q25p",
+          "severity": "low",
+          "cwe": [
+            "CWE-20",
+            "CWE-325"
+          ],
+          "cvss": {
+            "score": 3.7,
+            "vectorString": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N"
+          },
+          "range": "<=1.4.3"
+        },
+        {
+          "source": 1254820,
+          "name": "node-forge",
+          "dependency": "node-forge",
+          "title": "Forge: Certificates can be changed without invalidating their signature through another encoding",
+          "url": "https://github.com/advisories/GHSA-4f24-j528-49r3",
+          "severity": "low",
+          "cwe": [
+            "CWE-347"
+          ],
+          "cvss": {
+            "score": 3.7,
+            "vectorString": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:L/A:N"
+          },
+          "range": "<1.5.0"
+        },
+        {
+          "source": 1254871,
+          "name": "node-forge",
+          "dependency": "node-forge",
+          "title": "Forge: X.509 name constraints are not applied to SmtpUTF8Mailbox names",
+          "url": "https://github.com/advisories/GHSA-8vcw-c7rf-mfwq",
+          "severity": "low",
+          "cwe": [
+            "CWE-295"
+          ],
+          "cvss": {
+            "score": 3.7,
+            "vectorString": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:L/A:N"
+          },
+          "range": ">=1.4.3 <1.5.0"
+        },
+        {
+          "source": 1254902,
+          "name": "node-forge",
+          "dependency": "node-forge",
+          "title": "Forge: Certificates can be issued for a different name if a name has characters above 0xFF",
+          "url": "https://github.com/advisories/GHSA-v27q-xm59-5w47",
+          "severity": "moderate",
+          "cwe": [
+            "CWE-20",
+            "CWE-347"
+          ],
+          "cvss": {
+            "score": 5.9,
+            "vectorString": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:H/A:N"
+          },
+          "range": "<=1.4.5"
+        },
+        {
+          "source": 1254936,
+          "name": "node-forge",
+          "dependency": "node-forge",
+          "title": "Forge: Restrictions of an issuer in the CA store are not enforced by verifyCertificateChain()",
+          "url": "https://github.com/advisories/GHSA-j9p8-jr9h-jf4f",
+          "severity": "moderate",
+          "cwe": [
+            "CWE-295"
+          ],
+          "cvss": {
+            "score": 5.9,
+            "vectorString": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:H/A:N"
+          },
+          "range": "<1.5.0"
+        },
+        {
+          "source": 1254937,
+          "name": "node-forge",
+          "dependency": "node-forge",
+          "title": "Forge: Host name check of forge.http ignores the names in subjectAltName",
+          "url": "https://github.com/advisories/GHSA-9qhm-wq3j-j774",
+          "severity": "high",
+          "cwe": [
+            "CWE-297"
+          ],
+          "cvss": {
+            "score": 7.4,
+            "vectorString": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:N"
+          },
+          "range": ">=1.4.3 <1.5.0"
+        },
+        {
+          "source": 1254938,
+          "name": "node-forge",
+          "dependency": "node-forge",
+          "title": " Forge: Certificates can be changed without invalidating their signature through a misplaced \"=\" in base64 data",
+          "url": "https://github.com/advisories/GHSA-q5xr-2c22-5qfr",
+          "severity": "high",
+          "cwe": [
+            "CWE-20",
+            "CWE-295"
+          ],
+          "cvss": {
+            "score": 7.4,
+            "vectorString": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:N"
+          },
+          "range": "<=1.4.5"
+        },
+        {
+          "source": 1254939,
+          "name": "node-forge",
+          "dependency": "node-forge",
+          "title": "Forge: X.509 name constraints bypass via multi-valued RDNs in directory names",
+          "url": "https://github.com/advisories/GHSA-cr65-7wx4-q5vw",
+          "severity": "low",
+          "cwe": [
+            "CWE-295"
+          ],
+          "cvss": {
+            "score": 3.7,
+            "vectorString": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:L/A:N"
+          },
+          "range": ">=1.4.3 <=1.4.5"
+        },
+        {
+          "source": 1255016,
+          "name": "node-forge",
+          "dependency": "node-forge",
+          "title": "Forge: X.509 name constraints of a trust anchor not applied when the chain ends in a self-issued certificate",
+          "url": "https://github.com/advisories/GHSA-m29p-c7xq-xwj3",
+          "severity": "high",
+          "cwe": [
+            "CWE-295"
+          ],
+          "cvss": {
+            "score": 7.4,
+            "vectorString": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:N"
+          },
+          "range": ">=1.4.3 <1.4.5"
+        },
+        {
+          "source": 1255017,
+          "name": "node-forge",
+          "dependency": "node-forge",
+          "title": "Forge: basicConstraints bypass via duplicate extensions in verifyCertificateChain()",
+          "url": "https://github.com/advisories/GHSA-4f2g-8g52-xpr2",
+          "severity": "high",
+          "cwe": [
+            "CWE-295"
+          ],
+          "cvss": {
+            "score": 7.4,
+            "vectorString": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:N"
+          },
+          "range": "<=1.4.4"
+        },
+        {
+          "source": 1255022,
+          "name": "node-forge",
+          "dependency": "node-forge",
+          "title": "Forge: Prototype pollution in forge.form.serialize() via form field names",
+          "url": "https://github.com/advisories/GHSA-c2f4-jhh5-6jxf",
+          "severity": "moderate",
+          "cwe": [
+            "CWE-1321"
+          ],
+          "cvss": {
+            "score": 4.2,
+            "vectorString": "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:N/I:L/A:L"
+          },
+          "range": "<=1.4.4"
+        },
+        {
+          "source": 1255023,
+          "name": "node-forge",
+          "dependency": "node-forge",
+          "title": "Forge: TLS crash on resuming a session whose handshake did not complete",
+          "url": "https://github.com/advisories/GHSA-7748-3pxh-4r6r",
+          "severity": "moderate",
+          "cwe": [
+            "CWE-248",
+            "CWE-476"
+          ],
+          "cvss": {
+            "score": 5.9,
+            "vectorString": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:N/A:H"
+          },
+          "range": "<=1.4.4"
+        },
+        {
+          "source": 1255024,
+          "name": "node-forge",
+          "dependency": "node-forge",
+          "title": "Forge: TLS client crash on a TLS 1.1 record shorter than the explicit IV",
+          "url": "https://github.com/advisories/GHSA-mvv2-m5qf-cfcc",
+          "severity": "moderate",
+          "cwe": [
+            "CWE-248",
+            "CWE-1284"
+          ],
+          "cvss": {
+            "score": 5.9,
+            "vectorString": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:N/A:H"
+          },
+          "range": ">=0.9.1 <=1.4.4"
+        },
+        {
+          "source": 1255025,
+          "name": "node-forge",
+          "dependency": "node-forge",
+          "title": "Forge: AES-GCM accepts an empty IV and reads unsupported IV types as empty",
+          "url": "https://github.com/advisories/GHSA-x728-49rf-gm68",
+          "severity": "moderate",
+          "cwe": [
+            "CWE-20",
+            "CWE-323"
+          ],
+          "cvss": {
+            "score": 6.5,
+            "vectorString": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:H/A:N"
+          },
+          "range": "<=1.4.4"
+        },
+        {
+          "source": 1255026,
+          "name": "node-forge",
+          "dependency": "node-forge",
+          "title": "Forge: X.509 name constraints bypass via directoryName string types",
+          "url": "https://github.com/advisories/GHSA-fx9c-v7fv-x2gr",
+          "severity": "moderate",
+          "cwe": [
+            "CWE-295",
+            "CWE-436"
+          ],
+          "cvss": {
+            "score": 5.9,
+            "vectorString": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:H/A:N"
+          },
+          "range": ">=1.4.3 <=1.4.4"
+        },
+        {
+          "source": 1255027,
+          "name": "node-forge",
+          "dependency": "node-forge",
+          "title": "Forge: X.509 name constraints bypass via the deprecated subjectAltName extension OID",
+          "url": "https://github.com/advisories/GHSA-3749-gxg9-4qm7",
+          "severity": "high",
+          "cwe": [
+            "CWE-295"
+          ],
+          "cvss": {
+            "score": 7.4,
+            "vectorString": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:N"
+          },
+          "range": ">=1.4.3 <=1.4.4"
+        },
+        {
+          "source": 1255072,
+          "name": "node-forge",
+          "dependency": "node-forge",
+          "title": "Forge: Denial of service in RSA key generation with an even public exponent or an invalid key size",
+          "url": "https://github.com/advisories/GHSA-ch2x-r546-f75q",
+          "severity": "low",
+          "cwe": [
+            "CWE-400",
+            "CWE-835"
+          ],
+          "cvss": {
+            "score": 2.9,
+            "vectorString": "CVSS:3.1/AV:L/AC:H/PR:N/UI:N/S:U/C:N/I:N/A:L"
+          },
+          "range": "<=1.4.4"
+        },
+        {
+          "source": 1255101,
+          "name": "node-forge",
+          "dependency": "node-forge",
+          "title": " Forge: Name constraints bypass via a trailing dot in host names in verifyCertificateChain()",
+          "url": "https://github.com/advisories/GHSA-g43v-85q5-vxpx",
+          "severity": "high",
+          "cwe": [
+            "CWE-295",
+            "CWE-436"
+          ],
+          "cvss": {
+            "score": 7.4,
+            "vectorString": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:N"
+          },
+          "range": ">=1.4.3 <=1.4.4"
+        },
+        {
+          "source": 1255102,
+          "name": "node-forge",
+          "dependency": "node-forge",
+          "title": "Forge: Name constraints bypass via wildcard dNSNames in verifyCertificateChain()",
+          "url": "https://github.com/advisories/GHSA-v534-89xw-5wvm",
+          "severity": "high",
+          "cwe": [
+            "CWE-295"
+          ],
+          "cvss": {
+            "score": 7.4,
+            "vectorString": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:N"
+          },
+          "range": ">=1.4.3 <=1.4.4"
+        },
+        {
+          "source": 1255103,
+          "name": "node-forge",
+          "dependency": "node-forge",
+          "title": "Forge: ASN.1 quadratic parsing time via BIT STRING decoding",
+          "url": "https://github.com/advisories/GHSA-hvfg-x766-5wj9",
+          "severity": "high",
+          "cwe": [
+            "CWE-400",
+            "CWE-407"
+          ],
+          "cvss": {
+            "score": 7.5,
+            "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+          },
+          "range": "<=1.4.4"
+        },
+        {
+          "source": 1255104,
+          "name": "node-forge",
+          "dependency": "node-forge",
+          "title": "Forge: Denial of service via unbounded PBE iteration counts in PKCS#12 and encrypted private keys",
+          "url": "https://github.com/advisories/GHSA-6pgf-8pq2-6hv6",
+          "severity": "high",
+          "cwe": [
+            "CWE-400",
+            "CWE-834"
+          ],
+          "cvss": {
+            "score": 7.5,
+            "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+          },
+          "range": "<=1.4.4"
+        },
+        {
+          "source": 1255105,
+          "name": "node-forge",
+          "dependency": "node-forge",
+          "title": "Forge: ASN.1 OID arcs not validated as decimal numbers in asn1.oidToDer",
+          "url": "https://github.com/advisories/GHSA-c8g7-6j84-27x3",
+          "severity": "low",
+          "cwe": [
+            "CWE-20",
+            "CWE-190",
+            "CWE-1289"
+          ],
+          "cvss": {
+            "score": 3.7,
+            "vectorString": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:L/A:N"
+          },
+          "range": "<=1.4.4"
+        },
+        {
+          "source": 1255106,
+          "name": "node-forge",
+          "dependency": "node-forge",
+          "title": "Forge: RSA public-key operations accept keys of any size",
+          "url": "https://github.com/advisories/GHSA-fmgx-xj44-xhxr",
+          "severity": "high",
+          "cwe": [
+            "CWE-400",
+            "CWE-770"
+          ],
+          "cvss": {
+            "score": 7.5,
+            "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+          },
+          "range": "<=1.4.4"
+        },
+        {
+          "source": 1255107,
+          "name": "node-forge",
+          "dependency": "node-forge",
+          "title": "Forge: Incomplete PKCS#7 padding validation in RC2 decryption",
+          "url": "https://github.com/advisories/GHSA-2j99-9xr9-8qvj",
+          "severity": "low",
+          "cwe": [
+            "CWE-20",
+            "CWE-354"
+          ],
+          "cvss": {
+            "score": 3.7,
+            "vectorString": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:L/A:N"
+          },
+          "range": "<=1.4.4"
+        },
+        {
+          "source": 1255151,
+          "name": "node-forge",
+          "dependency": "node-forge",
+          "title": "Forge: pem.decode() reads a different PEM message than other parsers",
+          "url": "https://github.com/advisories/GHSA-2c5r-wgj8-9fr5",
+          "severity": "low",
+          "cwe": [
+            "CWE-436"
+          ],
+          "cvss": {
+            "score": 3.7,
+            "vectorString": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:L/A:N"
+          },
+          "range": "<1.5.0"
+        },
+        {
+          "source": 1255152,
+          "name": "node-forge",
+          "dependency": "node-forge",
+          "title": "Forge: Denial of service via many signature checks in certificate chain verification",
+          "url": "https://github.com/advisories/GHSA-6jp5-wpxx-g65c",
+          "severity": "high",
+          "cwe": [
+            "CWE-400"
+          ],
+          "cvss": {
+            "score": 7.5,
+            "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+          },
+          "range": "<1.5.0"
+        },
+        {
+          "source": 1255153,
+          "name": "node-forge",
+          "dependency": "node-forge",
+          "title": "Forge: PKCS#12 and X.509 authentication bypass via ASN.1 BMPString values accepted as OCTET STRINGs",
+          "url": "https://github.com/advisories/GHSA-gf9w-p28v-g2cc",
+          "severity": "moderate",
+          "cwe": [
+            "CWE-347",
+            "CWE-1287"
+          ],
+          "cvss": {
+            "score": 5.9,
+            "vectorString": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:H/A:N"
+          },
+          "range": "<=1.4.5"
+        },
+        {
+          "source": 1255154,
+          "name": "node-forge",
+          "dependency": "node-forge",
+          "title": "Forge: TLS client certificate requirement bypass via session resumption",
+          "url": "https://github.com/advisories/GHSA-w9q8-q27m-pgqx",
+          "severity": "moderate",
+          "cwe": [
+            "CWE-287"
+          ],
+          "cvss": {
+            "score": 4.8,
+            "vectorString": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:L/A:N"
+          },
+          "range": "<=1.4.5"
+        },
+        {
+          "source": 1255155,
+          "name": "node-forge",
+          "dependency": "node-forge",
+          "title": "Forge: TLS server certificate verification bypass via sessions of other hosts",
+          "url": "https://github.com/advisories/GHSA-wh4r-fjr5-fj52",
+          "severity": "high",
+          "cwe": [
+            "CWE-295"
+          ],
+          "cvss": {
+            "score": 7.4,
+            "vectorString": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:N"
+          },
+          "range": "<=1.4.5"
+        },
+        {
+          "source": 1255156,
+          "name": "node-forge",
+          "dependency": "node-forge",
+          "title": "Forge: TLS certificate verification bypass when replies are processed synchronously",
+          "url": "https://github.com/advisories/GHSA-7v6x-962f-pq9p",
+          "severity": "high",
+          "cwe": [
+            "CWE-295",
+            "CWE-696"
+          ],
+          "cvss": {
+            "score": 7.4,
+            "vectorString": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:N"
+          },
+          "range": "<=1.4.5"
+        }
+      ],
+      "effects": [],
+      "range": "<=1.4.6",
+      "nodes": [
+        "node_modules/node-forge"
+      ],
+      "fixAvailable": true
+    },
+    "react-native-svg": {
+      "name": "react-native-svg",
+      "severity": "moderate",
+      "isDirect": true,
+      "via": [
+        "css-select"
+      ],
+      "effects": [],
+      "range": ">=10.1.0",
+      "nodes": [
+        "node_modules/react-native-svg"
+      ],
+      "fixAvailable": {
+        "name": "react-native-svg",
+        "version": "10.0.0",
+        "isSemVerMajor": true
+      }
+    },
+    "terser": {
+      "name": "terser",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        {
+          "source": 1251040,
+          "name": "terser",
+          "dependency": "terser",
+          "title": "Terser: Input sourcemap sourcesContent leaks, revealing input source code",
+          "url": "https://github.com/advisories/GHSA-6jpm-p5cq-9q44",
+          "severity": "moderate",
+          "cwe": [
+            "CWE-540"
+          ],
+          "cvss": {
+            "score": 5.3,
+            "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N"
+          },
+          "range": ">=5.0.0 <5.51.3"
+        }
+      ],
+      "effects": [],
+      "range": "5.0.0 - 5.51.2",
+      "nodes": [
+        "node_modules/terser"
+      ],
+      "fixAvailable": true
+    },
+    "test-exclude": {
+      "name": "test-exclude",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        "glob",
+        "minimatch"
+      ],
+      "effects": [
+        "babel-plugin-istanbul"
+      ],
+      "range": ">=7.0.0",
+      "nodes": [
+        "apps/dfarm-customer-app/node_modules/test-exclude"
+      ],
+      "fixAvailable": {
+        "name": "jest",
+        "version": "30.2.0",
+        "isSemVerMajor": true
+      }
+    },
+    "ua-parser-js": {
+      "name": "ua-parser-js",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        {
+          "source": 1255078,
+          "name": "ua-parser-js",
+          "dependency": "ua-parser-js",
+          "title": "UAParser.js: Polynomial ReDoS (Regular-Expression Denial-of-Service) in Naver and Archos detection",
+          "url": "https://github.com/advisories/GHSA-xmcr-vgrj-vxj8",
+          "severity": "moderate",
+          "cwe": [
+            "CWE-1333"
+          ],
+          "cvss": {
+            "score": 5.3,
+            "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L"
+          },
+          "range": ">=1.0.0 <=1.0.41"
+        }
+      ],
+      "effects": [],
+      "range": "1.0.1 - 1.0.41",
+      "nodes": [
+        "node_modules/ua-parser-js"
+      ],
+      "fixAvailable": true
+    },
+    "uuid": {
+      "name": "uuid",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        {
+          "source": 1119441,
+          "name": "uuid",
+          "dependency": "uuid",
+          "title": "uuid: Missing buffer bounds check in v3/v5/v6 when buf is provided",
+          "url": "https://github.com/advisories/GHSA-w5hq-g745-h8pq",
+          "severity": "moderate",
+          "cwe": [
+            "CWE-787",
+            "CWE-1285"
+          ],
+          "cvss": {
+            "score": 7.5,
+            "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N"
+          },
+          "range": "<11.1.1"
+        }
+      ],
+      "effects": [
+        "@expo/ngrok"
+      ],
+      "range": "<11.1.1",
+      "nodes": [
+        "node_modules/@expo/ngrok/node_modules/uuid"
+      ],
+      "fixAvailable": false
+    },
+    "ws": {
+      "name": "ws",
+      "severity": "high",
+      "isDirect": false,
+      "via": [
+        {
+          "source": 1255200,
+          "name": "ws",
+          "dependency": "ws",
+          "title": "ws: Memory exhaustion DoS via retained backing buffers",
+          "url": "https://github.com/advisories/GHSA-rx28-c24h-x234",
+          "severity": "high",
+          "cwe": [
+            "CWE-400",
+            "CWE-770"
+          ],
+          "cvss": {
+            "score": 7.5,
+            "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+          },
+          "range": ">=8.0.0 <8.23.2"
+        },
+        {
+          "source": 1255201,
+          "name": "ws",
+          "dependency": "ws",
+          "title": "ws: Memory exhaustion DoS via retained backing buffers",
+          "url": "https://github.com/advisories/GHSA-rx28-c24h-x234",
+          "severity": "high",
+          "cwe": [
+            "CWE-400",
+            "CWE-770"
+          ],
+          "cvss": {
+            "score": 7.5,
+            "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+          },
+          "range": ">=7.0.0 <7.5.15"
+        },
+        {
+          "source": 1255213,
+          "name": "ws",
+          "dependency": "ws",
+          "title": "ws: DoS via uncaught TypeError when parsing WebSocket frames",
+          "url": "https://github.com/advisories/GHSA-w7p6-25gg-jppr",
+          "severity": "high",
+          "cwe": [
+            "CWE-476"
+          ],
+          "cvss": {
+            "score": 7.5,
+            "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+          },
+          "range": ">=8.0.0 <8.23.2"
+        },
+        {
+          "source": 1255214,
+          "name": "ws",
+          "dependency": "ws",
+          "title": "ws: DoS via uncaught TypeError when parsing WebSocket frames",
+          "url": "https://github.com/advisories/GHSA-w7p6-25gg-jppr",
+          "severity": "high",
+          "cwe": [
+            "CWE-476"
+          ],
+          "cvss": {
+            "score": 7.5,
+            "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+          },
+          "range": ">=7.0.0 <7.5.15"
+        },
+        {
+          "source": 1255226,
+          "name": "ws",
+          "dependency": "ws",
+          "title": "ws: DoS via unaborted decompression after payload limit exceeded",
+          "url": "https://github.com/advisories/GHSA-8862-65x6-997w",
+          "severity": "high",
+          "cwe": [
+            "CWE-409"
+          ],
+          "cvss": {
+            "score": 7.5,
+            "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+          },
+          "range": ">=8.0.0 <8.23.4"
+        },
+        {
+          "source": 1255227,
+          "name": "ws",
+          "dependency": "ws",
+          "title": "ws: DoS via unaborted decompression after payload limit exceeded",
+          "url": "https://github.com/advisories/GHSA-8862-65x6-997w",
+          "severity": "high",
+          "cwe": [
+            "CWE-409"
+          ],
+          "cvss": {
+            "score": 7.5,
+            "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+          },
+          "range": ">=7.0.0 <7.5.16"
+        },
+        {
+          "source": 1255230,
+          "name": "ws",
+          "dependency": "ws",
+          "title": "ws: DoS via event loop blocking when parsing WebSocket frames",
+          "url": "https://github.com/advisories/GHSA-25qv-j4h4-x525",
+          "severity": "high",
+          "cwe": [
+            "CWE-400",
+            "CWE-407"
+          ],
+          "cvss": {
+            "score": 7.5,
+            "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+          },
+          "range": ">=8.0.0 <8.23.4"
+        },
+        {
+          "source": 1255231,
+          "name": "ws",
+          "dependency": "ws",
+          "title": "ws: DoS via event loop blocking when parsing WebSocket frames",
+          "url": "https://github.com/advisories/GHSA-25qv-j4h4-x525",
+          "severity": "high",
+          "cwe": [
+            "CWE-400",
+            "CWE-407"
+          ],
+          "cvss": {
+            "score": 7.5,
+            "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+          },
+          "range": ">=7.0.0 <7.5.16"
+        }
+      ],
+      "effects": [],
+      "range": "7.0.0 - 7.5.15 || 8.0.0 - 8.23.3",
+      "nodes": [
+        "node_modules/@expo/metro/node_modules/ws",
+        "node_modules/@react-native/dev-middleware/node_modules/ws",
+        "node_modules/metro/node_modules/ws",
+        "node_modules/react-devtools-core/node_modules/ws",
+        "node_modules/react-native/node_modules/ws",
+        "node_modules/ws"
+      ],
+      "fixAvailable": true
+    },
+    "zod": {
+      "name": "zod",
+      "severity": "high",
+      "isDirect": true,
+      "via": [
+        {
+          "source": 1243066,
+          "name": "zod",
+          "dependency": "zod",
+          "title": "Zod can exhaust memory while validating oversized constrained collections",
+          "url": "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5",
+          "severity": "high",
+          "cwe": [
+            "CWE-770"
+          ],
+          "cvss": {
+            "score": 7.5,
+            "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+          },
+          "range": "<4.6.6"
+        }
+      ],
+      "effects": [],
+      "range": "<4.6.6",
+      "nodes": [
+        "node_modules/zod"
+      ],
+      "fixAvailable": {
+        "name": "zod",
+        "version": "4.6.7",
+        "isSemVerMajor": true
+      }
+    }
+  },
+  "metadata": {
+    "vulnerabilities": {
+      "info": 0,
+      "low": 0,
+      "moderate": 32,
+      "high": 6,
+      "critical": 1,
+      "total": 39
+    },
+    "dependencies": {
+      "prod": 809,
+      "dev": 670,
+      "optional": 179,
+      "peer": 109,
+      "peerOptional": 0,
+      "total": 1549
+    }
+  }
+}

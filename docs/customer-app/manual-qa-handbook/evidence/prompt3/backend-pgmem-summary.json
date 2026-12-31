@@ -1,0 +1,62 @@
+﻿[
+    {
+        "Suite":  "d4-offline-outbox-sync.test.mjs",
+        "Status":  "TIMEOUT_90S",
+        "Pass":  0,
+        "Fail":  0
+    },
+    {
+        "Suite":  "phase5-offline-outbox-idempotency.test.mjs",
+        "Status":  "FAIL()",
+        "Pass":  5,
+        "Fail":  0
+    },
+    {
+        "Suite":  "offline-sync-provisional-rfid-ledger.test.mjs",
+        "Status":  "FAIL()",
+        "Pass":  4,
+        "Fail":  0
+    },
+    {
+        "Suite":  "unified-auth-and-device-security.test.mjs",
+        "Status":  "FAIL()",
+        "Pass":  7,
+        "Fail":  0
+    },
+    {
+        "Suite":  "milk-buyer-identity-and-auth.test.mjs",
+        "Status":  "FAIL()",
+        "Pass":  6,
+        "Fail":  0
+    },
+    {
+        "Suite":  "prompt2-shop-config-and-buyer-registration.test.mjs",
+        "Status":  "FAIL()",
+        "Pass":  4,
+        "Fail":  0
+    },
+    {
+        "Suite":  "prompt3-stores-and-catalog.test.mjs",
+        "Status":  "FAIL()",
+        "Pass":  3,
+        "Fail":  0
+    },
+    {
+        "Suite":  "prompt4-buyer-catalog-and-addresses.test.mjs",
+        "Status":  "FAIL()",
+        "Pass":  3,
+        "Fail":  0
+    },
+    {
+        "Suite":  "prompt5-orders-payments-subscriptions.test.mjs",
+        "Status":  "FAIL()",
+        "Pass":  3,
+        "Fail":  0
+    },
+    {
+        "Suite":  "account-deletion-compliance.test.mjs",
+        "Status":  "FAIL()",
+        "Pass":  9,
+        "Fail":  0
+    }
+]

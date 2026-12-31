@@ -167,6 +167,12 @@ export const DairyProfilePage: React.FC = () => {
     enabled: Boolean(dairyId),
   })
 
+  const { data: storeAccess } = useQuery({
+    queryKey: ['dairyStoreAccess', dairyId],
+    queryFn: () => api.dairyStore.getAccess(),
+    enabled: Boolean(dairyId),
+  })
+
   useEffect(() => {
     if (liveEntitlement) {
       setLiveAmcEntitlement(liveEntitlement)
@@ -357,6 +363,15 @@ export const DairyProfilePage: React.FC = () => {
                   <span className="font-mono font-bold text-[#211B18]">{entitlement.expiryDate}</span>
                 </div>
               )}
+              <div className="flex items-center justify-between text-[#817A75]">
+                <span>Dairy Shop (Read-Only):</span>
+                <ClayBadge variant={storeAccess?.hasOwnShop ? 'approved' : 'neutral'}>
+                  {storeAccess?.hasOwnShop ? 'Own Shop Enabled' : 'DFarm Store Only'}
+                </ClayBadge>
+              </div>
+              <p className="text-[11px] text-[#817A75] leading-snug">
+                Managed by Super Admin during Dairy configuration. Fresh Milk, Buyers &amp; Orders stay active independently.
+              </p>
               <div className="flex items-center gap-2 text-[#817A75]">
                 <Phone size={15} className="text-[#FF6A00] shrink-0" />
                 <span>+91 {phoneInput}</span>

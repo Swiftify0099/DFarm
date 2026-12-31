@@ -109,34 +109,44 @@ export const RetailDispatchModuleView: React.FC<RetailDispatchModuleViewProps> =
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  if (!gates.dataScope.isOrganizationWide) {
-    return <>{ScopeRestrictedView}</>;
-  }
-
   const ratesQuery = useQuery({
     queryKey: ['phase6-sales-rates', session?.dairyId],
-    enabled: Boolean(session?.token && gates.canQueryRetailSummary && !isOffline),
+    enabled: Boolean(
+      gates.dataScope.isOrganizationWide && session?.token && gates.canQueryRetailSummary && !isOffline
+    ),
     staleTime: 30_000,
     queryFn: () => dairyBusinessService.listDairySalesRates(),
   });
 
   const retailListQuery = useQuery({
     queryKey: ['phase6-retail-list', session?.dairyId],
-    enabled: Boolean(session?.token && gates.canQueryRetailSummary && !isOffline),
+    enabled: Boolean(
+      gates.dataScope.isOrganizationWide && session?.token && gates.canQueryRetailSummary && !isOffline
+    ),
     staleTime: 30_000,
     queryFn: () => dairyBusinessService.listRetailSales(),
   });
 
   const bulkBuyersQuery = useQuery({
     queryKey: ['phase6-bulk-buyers', session?.dairyId],
-    enabled: Boolean(session?.token && gates.canQueryBulkDispatchSummary && !isOffline),
+    enabled: Boolean(
+      gates.dataScope.isOrganizationWide &&
+        session?.token &&
+        gates.canQueryBulkDispatchSummary &&
+        !isOffline
+    ),
     staleTime: 30_000,
     queryFn: () => dairyBusinessService.listBulkBuyers(),
   });
 
   const bulkListQuery = useQuery({
     queryKey: ['phase6-bulk-list', session?.dairyId],
-    enabled: Boolean(session?.token && gates.canQueryBulkDispatchSummary && !isOffline),
+    enabled: Boolean(
+      gates.dataScope.isOrganizationWide &&
+        session?.token &&
+        gates.canQueryBulkDispatchSummary &&
+        !isOffline
+    ),
     staleTime: 30_000,
     queryFn: () => dairyBusinessService.listBulkDispatches(),
   });
@@ -269,6 +279,10 @@ export const RetailDispatchModuleView: React.FC<RetailDispatchModuleViewProps> =
 
   const retail = retailSummaryQuery.data;
   const bulk = bulkDispatchSummaryQuery.data;
+
+  if (!gates.dataScope.isOrganizationWide) {
+    return <>{ScopeRestrictedView}</>;
+  }
 
   return (
     <>

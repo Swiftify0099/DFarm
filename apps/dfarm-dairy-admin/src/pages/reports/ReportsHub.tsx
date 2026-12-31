@@ -130,7 +130,7 @@ export const ReportsHub: React.FC = () => {
         endpointPath: '/reports/collections',
         exportType: 'collections',
         supportsDates: true,
-        requiredAnyPermissions: ['reports:dairy_read', 'reports:read', 'collections:view_all', 'collections:view_session', 'billing:read'],
+        requiredAnyPermissions: ['reports:dairy_read', 'collections:read', 'billing:read'],
       },
       {
         id: 'shift-summary',
@@ -181,7 +181,7 @@ export const ReportsHub: React.FC = () => {
         endpointPath: '/reports/profit-loss',
         exportType: 'profit-loss',
         supportsDates: true,
-        requiredAnyPermissions: ['reports:dairy_read', 'reports:read', 'billing:read', 'billing:manage'],
+        requiredAnyPermissions: ['reports:dairy_read', 'billing:read', 'billing:manage'],
       },
       {
         id: 'billing-obligations',
@@ -191,7 +191,7 @@ export const ReportsHub: React.FC = () => {
         endpointPath: '/reports/billing-obligations',
         exportType: 'billing-obligations',
         supportsDates: true,
-        requiredAnyPermissions: ['reports:dairy_read', 'billing:read', 'payments:read'],
+        requiredAnyPermissions: ['reports:dairy_read', 'billing:read', 'payouts:maker', 'payouts:approve'],
       },
       {
         id: 'cash-bank-book',
@@ -243,7 +243,7 @@ export const ReportsHub: React.FC = () => {
         icon: <Package className="w-4 h-4" />,
         endpointPath: '/reports/feed',
         supportsDates: true,
-        requiredAnyPermissions: ['reports:dairy_read', 'reports:read', 'feed:read', 'feed:manage'],
+        requiredAnyPermissions: ['reports:dairy_read', 'feed:manage', 'feed:sale'],
       },
       {
         id: 'staff-activity',
@@ -268,7 +268,7 @@ export const ReportsHub: React.FC = () => {
         icon: <CheckCircle2 className="w-4 h-4" />,
         endpointPath: '/reports/pending-approvals',
         exportType: 'pending-approvals',
-        requiredAnyPermissions: ['reports:dairy_read', 'customers:approve', 'advances:approve', 'rate_charts:approve', 'rate_charts:manage'],
+        requiredAnyPermissions: ['reports:dairy_read', 'customers:approve', 'advances:approve', 'APPROVE_RATE_CHART', 'rate_charts:manage'],
       },
       {
         id: 'rate-charts',
@@ -286,7 +286,7 @@ export const ReportsHub: React.FC = () => {
         icon: <UserCheck className="w-4 h-4" />,
         endpointPath: '/reports/registration-directory',
         exportType: 'registration-directory',
-        requiredAnyPermissions: ['reports:dairy_read', 'customers:read', 'customers:register', 'customers:approve'],
+        requiredAnyPermissions: ['reports:dairy_read', 'customers:read', 'customers:register_provisional', 'customers:approve'],
       },
       {
         id: 'audit-history',
@@ -305,7 +305,7 @@ export const ReportsHub: React.FC = () => {
         icon: <FileText className="w-4 h-4" />,
         endpointPath: '/reports/farmer-documents',
         supportsDates: true,
-        requiredAnyPermissions: ['reports:dairy_read', 'customers:read', 'billing:read', 'ledger:read', 'payments:read', 'advances:read', 'bonus:read'],
+        requiredAnyPermissions: ['reports:dairy_read', 'customers:read', 'billing:read', 'ledger:read', 'payouts:maker', 'payouts:approve', 'advances:read', 'bonus:read'],
       },
     ],
     []
@@ -423,7 +423,6 @@ export const ReportsHub: React.FC = () => {
 
   const canViewPnlOverview =
     hasPermission('reports:dairy_read') ||
-    hasPermission('reports:read') ||
     hasPermission('billing:read') ||
     hasPermission('billing:manage')
 

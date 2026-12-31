@@ -11,6 +11,12 @@ const CreateCategorySchema = z.object({
     description: z.string().trim().max(300).optional().nullable(),
     sortOrder: z.number().int().min(0).max(999).optional(),
 });
+const UpdateCategorySchema = z.object({
+    name: z.string().trim().min(2).max(120).optional(),
+    description: z.string().trim().max(300).optional().nullable(),
+    sortOrder: z.number().int().min(0).max(999).optional(),
+    isActive: z.boolean().optional(),
+});
 const CreateProductSchema = z.object({
     name: z.string().trim().min(2).max(160),
     sku: z.string().trim().min(2).max(64),
@@ -140,6 +146,24 @@ router.post('/categories', authorizePermission('central_store:manage'), async (r
             actorRole: String(req.user.role || 'SUPER_ADMIN'),
         });
         res.status(201).json({ success: true, data });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.patch('/categories/:categoryId', authorizePermission('central_store:manage'), async (req, res, next) => {
+    try {
+        const parsed = UpdateCategorySchema.parse(req.body);
+        const data = await centralStoreService.updateCategory({
+            categoryId: getParam(req, 'categoryId'),
+            name: parsed.name,
+            description: parsed.description,
+            sortOrder: parsed.sortOrder,
+            isActive: parsed.isActive,
+            actorUserId: String(req.user.userId),
+            actorRole: String(req.user.role || 'SUPER_ADMIN'),
+        });
+        res.status(200).json({ success: true, data });
     }
     catch (err) {
         next(err);

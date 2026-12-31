@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
-import { ALLOWED_ORDER_STATUS_TRANSITIONS, roundHalfUp, } from '@dfarm/shared-types';
+import { ALLOWED_ORDER_STATUS_TRANSITIONS, DEFAULT_DAIRY_TIMEZONE, formatDateInTimeZone, roundHalfUp, } from '@dfarm/shared-types';
+import { resolveDairyTimezone } from './DairyTimeService.js';
 import { db } from '../../infrastructure/database/PostgresPool.js';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
 import { AppError, BadRequestError, ConflictError, ForbiddenError, NotFoundError, } from '../../shared/errors/app-error.js';
@@ -841,6 +842,19 @@ export class BuyerOrderService {
         ]);
         if (params.targetStatus === 'CANCELLED' || params.targetStatus === 'REJECTED') {
             await this.releaseOrderReservationsIdempotent(params.orderId, `Order ${order.order_number} ${params.targetStatus}: ${params.reason || ''}`);
+            if (order.seller_type === 'DAIRY' && order.organization_id && order.payment_status === 'COD_COLLECTED') {
+                await this.mirrorDairyOrderCodReversalToTenantCashBook({
+                    orderId: order.id,
+                    orderNumber: order.order_number,
+                    organizationId: String(order.organization_id),
+                    amount: roundHalfUp(Number(order.total_amount), 2),
+                    buyerName: order.buyer_name_snapshot || null,
+                    reason: `Order ${params.targetStatus}: ${params.reason || 'Cancelled after COD collection'}`,
+                    actorUserId: params.actorUserId || null,
+                    entryType: 'BUYER_ORDER_COD_REVERSAL',
+                    idempotencyKey: `BUYER-ORDER-COD-REV-${order.id}`,
+                });
+            }
         }
         // Recompute parent checkout summary status (never incorrectly flips other sellers!)
         const sibRes = await db.query(`SELECT order_status FROM buyer_seller_orders WHERE checkout_id = $1;`, [order.checkout_id]);
@@ -872,6 +886,297 @@ export class BuyerOrderService {
         });
         return this.hydrateSellerOrder(upd.rows[0]);
     }
+    /**
+     * Idempotently mirrors a Dairy buyer order COD cash inflow into the tenant's
+     * dairy_cash_bank_entries register with durable central outbox tracking so
+     * cross-DB transient failures are safely retried without duplicate entries.
+     */
+    async mirrorDairyOrderCodToTenantCashBook(params) {
+        const cleanAmount = roundHalfUp(Number(params.amount), 2);
+        const dedupeKey = `cod-cashbook-sync:${params.orderId}`;
+        const idempotencyKey = `BUYER-ORDER-COD-${params.orderId}`;
+        const occurredDate = params.occurredAt instanceof Date ? params.occurredAt : new Date(params.occurredAt);
+        const safeOccurredIso = Number.isNaN(occurredDate.getTime()) ? new Date().toISOString() : occurredDate.toISOString();
+        if (!(cleanAmount > 0)) {
+            return { mirrored: false, cashBookEntryId: null, syncStatus: 'SYNCED' };
+        }
+        try {
+            const dairyTz = await resolveDairyTimezone(params.organizationId, null).catch(() => DEFAULT_DAIRY_TIMEZONE);
+            const entryDate = formatDateInTimeZone(safeOccurredIso, dairyTz);
+            const tenantDb = await tenantDbManager.getStrictTenantDb(params.organizationId);
+            // Avoid cross-DB FK error if actor user is not mirrored in tenant users table
+            let tenantActorId = null;
+            if (params.actorUserId && UUID_RE.test(params.actorUserId)) {
+                const actorRes = await tenantDb
+                    .query(`SELECT id FROM users WHERE id = $1 LIMIT 1;`, [params.actorUserId])
+                    .catch(() => ({ rows: [] }));
+                tenantActorId = actorRes.rows.length > 0 ? String(actorRes.rows[0].id) : null;
+            }
+            // Check existing entry first so pg-mem and Postgres both skip duplicate audit logs on idempotent retry
+            const preExisting = await tenantDb.query(`SELECT id FROM dairy_cash_bank_entries
+         WHERE organization_id = $1 AND idempotency_key = $2 LIMIT 1;`, [params.organizationId, idempotencyKey]);
+            let entryId = preExisting.rows[0]?.id ? String(preExisting.rows[0].id) : null;
+            let newlyCreated = false;
+            if (!entryId) {
+                const insRes = await tenantDb.query(`INSERT INTO dairy_cash_bank_entries (
+             organization_id, center_id, entry_date, entry_type, payment_channel, direction,
+             amount, reference_entity, reference_id, payment_reference, counterparty_name,
+             description, idempotency_key, actor_id, occurred_at
+           ) VALUES (
+             $1, NULL, $2::date, 'BUYER_ORDER_COD_COLLECTION', 'CASH', 'INFLOW',
+             $3, 'BUYER_ORDER', $4, $5, $6,
+             $7, $8, $9, $10::timestamptz
+           )
+           ON CONFLICT (organization_id, idempotency_key) DO NOTHING
+           RETURNING id;`, [
+                    params.organizationId,
+                    entryDate,
+                    cleanAmount,
+                    params.orderId,
+                    params.orderNumber,
+                    params.buyerName || null,
+                    `Buyer order COD collected (${params.orderNumber})`,
+                    idempotencyKey,
+                    tenantActorId,
+                    safeOccurredIso,
+                ]);
+                entryId = insRes.rows[0]?.id ? String(insRes.rows[0].id) : null;
+                newlyCreated = Boolean(entryId);
+                if (!entryId) {
+                    const existingRes = await tenantDb.query(`SELECT id FROM dairy_cash_bank_entries
+             WHERE organization_id = $1 AND idempotency_key = $2 LIMIT 1;`, [params.organizationId, idempotencyKey]);
+                    entryId = existingRes.rows[0]?.id ? String(existingRes.rows[0].id) : null;
+                }
+            }
+            if (newlyCreated) {
+                await tenantDb
+                    .query(`INSERT INTO audit_logs (organization_id, user_id, action, entity_type, entity_id, new_values)
+             VALUES ($1, $2, 'BUYER_ORDER_COD_MIRRORED', 'BUYER_ORDER', $3, $4::jsonb);`, [
+                    params.organizationId,
+                    tenantActorId,
+                    params.orderId,
+                    JSON.stringify({
+                        orderNumber: params.orderNumber,
+                        cashBookEntryId: entryId,
+                        amount: cleanAmount,
+                        entryDate,
+                        paymentChannel: 'CASH',
+                        direction: 'INFLOW',
+                        idempotencyKey,
+                    }),
+                ])
+                    .catch(() => { });
+            }
+            // Record durable outbox row marked SYNCED in Central DB
+            await db
+                .query(`INSERT INTO buyer_notification_outbox (
+             dedupe_key, recipient_type, recipient_org_id, event_type,
+             title, message, payload_json, delivery_status
+           ) VALUES ($1, 'DAIRY_ADMIN', $2, 'COD_CASHBOOK_SYNC', $3, $4, $5::jsonb, 'SYNCED')
+           ON CONFLICT (dedupe_key) DO UPDATE
+             SET delivery_status = 'SYNCED',
+                 payload_json = EXCLUDED.payload_json;`, [
+                dedupeKey,
+                params.organizationId,
+                `COD synced: ${params.orderNumber}`,
+                `COD collection of ₹${cleanAmount.toFixed(2)} mirrored to Dairy Cash & Bank Book.`,
+                JSON.stringify({
+                    orderId: params.orderId,
+                    orderNumber: params.orderNumber,
+                    organizationId: params.organizationId,
+                    amount: cleanAmount,
+                    buyerName: params.buyerName || null,
+                    actorUserId: params.actorUserId || null,
+                    occurredAt: safeOccurredIso,
+                    cashBookEntryId: entryId,
+                    idempotencyKey,
+                }),
+            ])
+                .catch(() => { });
+            return { mirrored: true, cashBookEntryId: entryId, syncStatus: 'SYNCED' };
+        }
+        catch (syncErr) {
+            // Durable retry outbox entry so scheduler/retry heals the mirror without losing accounting state
+            await db
+                .query(`INSERT INTO buyer_notification_outbox (
+             dedupe_key, recipient_type, recipient_org_id, event_type,
+             title, message, payload_json, delivery_status
+           ) VALUES ($1, 'DAIRY_ADMIN', $2, 'COD_CASHBOOK_SYNC', $3, $4, $5::jsonb, 'PENDING')
+           ON CONFLICT (dedupe_key) DO UPDATE
+             SET delivery_status = 'PENDING',
+                 payload_json = EXCLUDED.payload_json;`, [
+                dedupeKey,
+                params.organizationId,
+                `COD mirror pending: ${params.orderNumber}`,
+                `COD collection of ₹${cleanAmount.toFixed(2)} awaiting Cash Book sync retry.`,
+                JSON.stringify({
+                    orderId: params.orderId,
+                    orderNumber: params.orderNumber,
+                    organizationId: params.organizationId,
+                    amount: cleanAmount,
+                    buyerName: params.buyerName || null,
+                    actorUserId: params.actorUserId || null,
+                    occurredAt: safeOccurredIso,
+                    lastError: String(syncErr?.message || 'Tenant Cash Book sync failed').slice(0, 240),
+                    idempotencyKey,
+                }),
+            ])
+                .catch(() => { });
+            return { mirrored: false, cashBookEntryId: null, syncStatus: 'PENDING' };
+        }
+    }
+    /**
+     * Idempotently mirrors a compensating OUTFLOW entry into the tenant's Cash & Bank Book
+     * when a previously COD-collected Dairy buyer order is cancelled, rejected, or refunded.
+     */
+    async mirrorDairyOrderCodReversalToTenantCashBook(params) {
+        const cleanAmount = roundHalfUp(Number(params.amount), 2);
+        if (!(cleanAmount > 0))
+            return { mirrored: false, cashBookEntryId: null };
+        const occurredIso = new Date().toISOString();
+        const dedupeKey = `cod-cashbook-rev:${params.idempotencyKey}`;
+        try {
+            const dairyTz = await resolveDairyTimezone(params.organizationId, null).catch(() => DEFAULT_DAIRY_TIMEZONE);
+            const entryDate = formatDateInTimeZone(occurredIso, dairyTz);
+            const tenantDb = await tenantDbManager.getStrictTenantDb(params.organizationId);
+            let tenantActorId = null;
+            if (params.actorUserId && UUID_RE.test(params.actorUserId)) {
+                const actorRes = await tenantDb
+                    .query(`SELECT id FROM users WHERE id = $1 LIMIT 1;`, [params.actorUserId])
+                    .catch(() => ({ rows: [] }));
+                tenantActorId = actorRes.rows.length > 0 ? String(actorRes.rows[0].id) : null;
+            }
+            const preExisting = await tenantDb.query(`SELECT id FROM dairy_cash_bank_entries
+         WHERE organization_id = $1 AND idempotency_key = $2 LIMIT 1;`, [params.organizationId, params.idempotencyKey]);
+            let entryId = preExisting.rows[0]?.id ? String(preExisting.rows[0].id) : null;
+            let newlyCreated = false;
+            if (!entryId) {
+                const insRes = await tenantDb.query(`INSERT INTO dairy_cash_bank_entries (
+             organization_id, center_id, entry_date, entry_type, payment_channel, direction,
+             amount, reference_entity, reference_id, payment_reference, counterparty_name,
+             description, idempotency_key, actor_id, occurred_at
+           ) VALUES (
+             $1, NULL, $2::date, $3, 'CASH', 'OUTFLOW',
+             $4, 'BUYER_ORDER', $5, $6, $7,
+             $8, $9, $10, $11::timestamptz
+           )
+           ON CONFLICT (organization_id, idempotency_key) DO NOTHING
+           RETURNING id;`, [
+                    params.organizationId,
+                    entryDate,
+                    params.entryType,
+                    cleanAmount,
+                    params.orderId,
+                    params.orderNumber,
+                    params.buyerName || null,
+                    `Buyer order COD reversal (${params.orderNumber}): ${params.reason}`.slice(0, 500),
+                    params.idempotencyKey,
+                    tenantActorId,
+                    occurredIso,
+                ]);
+                entryId = insRes.rows[0]?.id ? String(insRes.rows[0].id) : null;
+                newlyCreated = Boolean(entryId);
+                if (!entryId) {
+                    const existingRes = await tenantDb.query(`SELECT id FROM dairy_cash_bank_entries
+             WHERE organization_id = $1 AND idempotency_key = $2 LIMIT 1;`, [params.organizationId, params.idempotencyKey]);
+                    entryId = existingRes.rows[0]?.id ? String(existingRes.rows[0].id) : null;
+                }
+            }
+            if (newlyCreated) {
+                await tenantDb
+                    .query(`INSERT INTO audit_logs (organization_id, user_id, action, entity_type, entity_id, new_values)
+             VALUES ($1, $2, 'BUYER_ORDER_COD_REVERSED', 'BUYER_ORDER', $3, $4::jsonb);`, [
+                    params.organizationId,
+                    tenantActorId,
+                    params.orderId,
+                    JSON.stringify({
+                        orderNumber: params.orderNumber,
+                        cashBookEntryId: entryId,
+                        amount: cleanAmount,
+                        entryDate,
+                        entryType: params.entryType,
+                        reason: params.reason,
+                        idempotencyKey: params.idempotencyKey,
+                    }),
+                ])
+                    .catch(() => { });
+            }
+            await db
+                .query(`INSERT INTO buyer_notification_outbox (
+             dedupe_key, recipient_type, recipient_org_id, event_type,
+             title, message, payload_json, delivery_status
+           ) VALUES ($1, 'DAIRY_ADMIN', $2, 'COD_CASHBOOK_REVERSAL_SYNC', $3, $4, $5::jsonb, 'SYNCED')
+           ON CONFLICT (dedupe_key) DO UPDATE SET delivery_status = 'SYNCED';`, [
+                dedupeKey,
+                params.organizationId,
+                `COD reversal synced: ${params.orderNumber}`,
+                `Reversal of ₹${cleanAmount.toFixed(2)} mirrored to Dairy Cash & Bank Book.`,
+                JSON.stringify({ ...params, cashBookEntryId: entryId, occurredAt: occurredIso }),
+            ])
+                .catch(() => { });
+            return { mirrored: true, cashBookEntryId: entryId };
+        }
+        catch (err) {
+            await db
+                .query(`INSERT INTO buyer_notification_outbox (
+             dedupe_key, recipient_type, recipient_org_id, event_type,
+             title, message, payload_json, delivery_status
+           ) VALUES ($1, 'DAIRY_ADMIN', $2, 'COD_CASHBOOK_REVERSAL_SYNC', $3, $4, $5::jsonb, 'PENDING')
+           ON CONFLICT (dedupe_key) DO UPDATE SET delivery_status = 'PENDING', payload_json = EXCLUDED.payload_json;`, [
+                dedupeKey,
+                params.organizationId,
+                `COD reversal mirror pending: ${params.orderNumber}`,
+                `Reversal of ₹${cleanAmount.toFixed(2)} awaiting Cash Book sync retry.`,
+                JSON.stringify({ ...params, occurredAt: occurredIso, lastError: String(err?.message || '').slice(0, 240) }),
+            ])
+                .catch(() => { });
+            return { mirrored: false, cashBookEntryId: null };
+        }
+    }
+    /**
+     * Replays any PENDING cross-DB COD Cash Book sync outbox records idempotently.
+     */
+    async reconcilePendingCodCashBookMirrors() {
+        const res = await db.query(`SELECT payload_json, event_type
+       FROM buyer_notification_outbox
+       WHERE event_type IN ('COD_CASHBOOK_SYNC', 'COD_CASHBOOK_REVERSAL_SYNC')
+         AND delivery_status = 'PENDING'
+       ORDER BY created_at ASC
+       LIMIT 50;`);
+        let synced = 0;
+        for (const row of res.rows) {
+            const p = parseJsonObject(row.payload_json);
+            if (row.event_type === 'COD_CASHBOOK_SYNC' && p.orderId && p.organizationId) {
+                const out = await this.mirrorDairyOrderCodToTenantCashBook({
+                    orderId: String(p.orderId),
+                    orderNumber: String(p.orderNumber || ''),
+                    organizationId: String(p.organizationId),
+                    amount: Number(p.amount || 0),
+                    buyerName: p.buyerName ? String(p.buyerName) : null,
+                    actorUserId: p.actorUserId ? String(p.actorUserId) : null,
+                    occurredAt: p.occurredAt ? String(p.occurredAt) : new Date().toISOString(),
+                });
+                if (out.mirrored)
+                    synced += 1;
+            }
+            else if (row.event_type === 'COD_CASHBOOK_REVERSAL_SYNC' && p.orderId && p.organizationId && p.idempotencyKey) {
+                const out = await this.mirrorDairyOrderCodReversalToTenantCashBook({
+                    orderId: String(p.orderId),
+                    orderNumber: String(p.orderNumber || ''),
+                    organizationId: String(p.organizationId),
+                    amount: Number(p.amount || 0),
+                    buyerName: p.buyerName ? String(p.buyerName) : null,
+                    reason: String(p.reason || 'COD reversal'),
+                    actorUserId: p.actorUserId ? String(p.actorUserId) : null,
+                    entryType: p.entryType === 'BUYER_ORDER_REFUND' ? 'BUYER_ORDER_REFUND' : 'BUYER_ORDER_COD_REVERSAL',
+                    idempotencyKey: String(p.idempotencyKey),
+                });
+                if (out.mirrored)
+                    synced += 1;
+            }
+        }
+        return { attempted: res.rows.length, synced };
+    }
     async confirmCodCollection(params) {
         const res = await db.query(`SELECT * FROM buyer_seller_orders WHERE id = $1 LIMIT 1;`, [params.orderId]);
         if (res.rows.length === 0)
@@ -886,17 +1191,54 @@ export class BuyerOrderService {
             throw new BadRequestError('Order payment method is not COD.', 'NOT_COD_ORDER');
         }
         if (order.payment_status === 'COD_COLLECTED') {
+            // Idempotent retry heals any pending cross-DB Cash Book mirror without duplicating entries (DA-BUG-015)
+            if (params.sellerScope === 'DAIRY' && order.organization_id) {
+                await this.mirrorDairyOrderCodToTenantCashBook({
+                    orderId: order.id,
+                    orderNumber: order.order_number,
+                    organizationId: String(order.organization_id),
+                    amount: roundHalfUp(Number(order.total_amount), 2),
+                    buyerName: order.buyer_name_snapshot || null,
+                    actorUserId: params.actorUserId || null,
+                    occurredAt: order.cod_collected_at || new Date(),
+                });
+            }
             return this.hydrateSellerOrder(order);
         }
         const upd = await db.query(`UPDATE buyer_seller_orders
        SET payment_status = 'COD_COLLECTED', cod_collected_at = NOW(), cod_collected_by = $1, updated_at = NOW()
        WHERE id = $2
        RETURNING *;`, [params.actorUserId || null, params.orderId]);
+        const updatedOrder = upd.rows[0];
         await db.query(`UPDATE buyer_payment_allocations SET allocation_status = 'PAID', updated_at = NOW() WHERE seller_order_id = $1;`, [params.orderId]);
+        let mirrorOutcome = null;
+        if (params.sellerScope === 'DAIRY' && updatedOrder.organization_id) {
+            mirrorOutcome = await this.mirrorDairyOrderCodToTenantCashBook({
+                orderId: updatedOrder.id,
+                orderNumber: updatedOrder.order_number,
+                organizationId: String(updatedOrder.organization_id),
+                amount: roundHalfUp(Number(updatedOrder.total_amount), 2),
+                buyerName: updatedOrder.buyer_name_snapshot || null,
+                actorUserId: params.actorUserId || null,
+                occurredAt: updatedOrder.cod_collected_at || new Date(),
+            });
+        }
         await db.query(`INSERT INTO buyer_order_status_history (
-         seller_order_id, previous_status, new_status, actor_type, actor_role, actor_user_id, reason
-       ) VALUES ($1, $2, $2, 'STAFF', $3, $4, 'COD payment collection confirmed');`, [params.orderId, order.order_status, params.actorRole, params.actorUserId || null]);
-        return this.hydrateSellerOrder(upd.rows[0]);
+         seller_order_id, previous_status, new_status, actor_type, actor_role, actor_user_id, reason, metadata
+       ) VALUES ($1, $2, $2, 'STAFF', $3, $4, 'COD payment collection confirmed', $5::jsonb);`, [
+            params.orderId,
+            order.order_status,
+            params.actorRole,
+            params.actorUserId || null,
+            JSON.stringify(mirrorOutcome
+                ? {
+                    cashBookMirrored: mirrorOutcome.mirrored,
+                    cashBookSyncStatus: mirrorOutcome.syncStatus,
+                    cashBookEntryId: mirrorOutcome.cashBookEntryId,
+                }
+                : {}),
+        ]);
+        return this.hydrateSellerOrder(updatedOrder);
     }
     async releaseExpiredReservationsOnce() {
         const res = await db.query(`SELECT DISTINCT seller_order_id

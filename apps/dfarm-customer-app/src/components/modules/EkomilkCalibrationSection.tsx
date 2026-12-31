@@ -121,6 +121,9 @@ export const EkomilkCalibrationSection: React.FC<EkomilkCalibrationSectionProps>
     return () => {
       unsub();
       appStateSub?.remove?.();
+      setPasscode1('');
+      setPasscode2('');
+      setPasscode3('');
       sharedCollectionHardwareOrchestrator.handleAppBackground();
     };
   }, [isOwnerOrAdmin]);
@@ -163,6 +166,9 @@ export const EkomilkCalibrationSection: React.FC<EkomilkCalibrationSectionProps>
       refreshData();
     },
     onError: (err: any) => {
+      setPasscode1('');
+      setPasscode2('');
+      setPasscode3('');
       setBannerSuccess(null);
       setBannerError(extractApiErrorMessage(err, 'Failed to save passcodes.'));
     },
@@ -528,6 +534,7 @@ export const EkomilkCalibrationSection: React.FC<EkomilkCalibrationSectionProps>
                       setConfirmAfterByAuditId((prev) => ({ ...prev, [entry.id]: txt }))
                     }
                     placeholder="4.60"
+                    keyboardType="decimal-pad"
                   />
                   <ClayButton
                     title="Confirm"

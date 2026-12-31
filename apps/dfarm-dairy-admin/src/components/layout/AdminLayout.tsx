@@ -73,7 +73,7 @@ export const AdminLayout: React.FC = () => {
     if (hasPermission('advances:read' as any) || hasPermission('advances:disburse' as any) || hasPermission('advances:approve' as any)) {
       tabs.push({ to: '/advances', label: 'Advances', icon: <HandCoins size={18} /> })
     }
-    if (hasPermission('reports:dairy_read' as any) || hasPermission('reports:read' as any)) {
+    if (hasPermission('reports:dairy_read' as any)) {
       tabs.push({ to: '/reports', label: 'Reports', icon: <BarChart3 size={18} /> })
     }
     if (tabs.length < 4) {

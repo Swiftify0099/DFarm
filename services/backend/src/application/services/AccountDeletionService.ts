@@ -1300,6 +1300,15 @@ export class AccountDeletionService {
            AND m.membership_status IN ('APPROVED', 'PENDING_APPROVAL');`,
         [e164, clean10]
       );
+      const remBuyer = await db.query(
+        `SELECT bm.id
+         FROM customer_buyer_memberships bm
+         JOIN global_customer_identities g ON g.id = bm.global_customer_id
+         WHERE (g.normalized_mobile_number = $1 OR g.normalized_mobile_number = $2)
+           AND bm.membership_status IN ('ACTIVE', 'PENDING_APPROVAL')
+           AND bm.revoked_at IS NULL;`,
+        [e164, clean10]
+      );
       const remStaff = await db.query(
         `SELECT id
          FROM users
@@ -1308,7 +1317,7 @@ export class AccountDeletionService {
         [e164, clean10]
       );
 
-      if (remMem.rows.length === 0 && remStaff.rows.length === 0) {
+      if (remMem.rows.length === 0 && remBuyer.rows.length === 0 && remStaff.rows.length === 0) {
         const devRev = await personalDeviceService.revokeAllDevicesForAccountDeletion({
           phone: e164,
           reason: params.reason,

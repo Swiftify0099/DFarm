@@ -1,0 +1,122 @@
+[
+    {
+        "Suite":  "prompt5-account-deletion-buyer-device.test.mjs",
+        "Status":  "PASS",
+        "Tests":  1,
+        "Pass":  1,
+        "Fail":  0,
+        "Skipped":  0
+    },
+    {
+        "Suite":  "account-deletion-compliance.test.mjs",
+        "Status":  "PASS",
+        "Tests":  9,
+        "Pass":  9,
+        "Fail":  0,
+        "Skipped":  0
+    },
+    {
+        "Suite":  "milk-buyer-identity-and-auth.test.mjs",
+        "Status":  "PASS",
+        "Tests":  6,
+        "Pass":  6,
+        "Fail":  0,
+        "Skipped":  0
+    },
+    {
+        "Suite":  "unified-auth-and-device-security.test.mjs",
+        "Status":  "PASS",
+        "Tests":  7,
+        "Pass":  7,
+        "Fail":  0,
+        "Skipped":  0
+    },
+    {
+        "Suite":  "prompt2-shop-config-and-buyer-registration.test.mjs",
+        "Status":  "PASS",
+        "Tests":  4,
+        "Pass":  4,
+        "Fail":  0,
+        "Skipped":  0
+    },
+    {
+        "Suite":  "prompt3-stores-and-catalog.test.mjs",
+        "Status":  "PASS",
+        "Tests":  3,
+        "Pass":  3,
+        "Fail":  0,
+        "Skipped":  0
+    },
+    {
+        "Suite":  "prompt4-buyer-catalog-and-addresses.test.mjs",
+        "Status":  "PASS",
+        "Tests":  3,
+        "Pass":  3,
+        "Fail":  0,
+        "Skipped":  0
+    },
+    {
+        "Suite":  "prompt5-orders-payments-subscriptions.test.mjs",
+        "Status":  "PASS",
+        "Tests":  3,
+        "Pass":  3,
+        "Fail":  0,
+        "Skipped":  0
+    },
+    {
+        "Suite":  "d1-tenant-isolation-regression.test.mjs",
+        "Status":  "PASS",
+        "Tests":  3,
+        "Pass":  3,
+        "Fail":  0,
+        "Skipped":  0
+    },
+    {
+        "Suite":  "phase4-5-security-remediation.test.mjs",
+        "Status":  "PASS",
+        "Tests":  9,
+        "Pass":  9,
+        "Fail":  0,
+        "Skipped":  0
+    },
+    {
+        "Suite":  "global-401-auth-regression.test.mjs",
+        "Status":  "PASS",
+        "Tests":  7,
+        "Pass":  7,
+        "Fail":  0,
+        "Skipped":  0
+    },
+    {
+        "Suite":  "phase4-4-2-center-isolation.test.mjs",
+        "Status":  "PASS",
+        "Tests":  8,
+        "Pass":  8,
+        "Fail":  0,
+        "Skipped":  0
+    },
+    {
+        "Suite":  "phase5-offline-outbox-idempotency.test.mjs",
+        "Status":  "PASS",
+        "Tests":  5,
+        "Pass":  5,
+        "Fail":  0,
+        "Skipped":  0
+    },
+    {
+        "Suite":  "offline-sync-provisional-rfid-ledger.test.mjs",
+        "Status":  "PASS",
+        "Tests":  4,
+        "Pass":  4,
+        "Fail":  0,
+        "Skipped":  0
+    },
+    {
+        "Suite":  "phase8-reports-exports-security.test.mjs",
+        "Status":  "PASS",
+        "Tests":  4,
+        "Pass":  4,
+        "Fail":  0,
+        "Skipped":  0
+    }
+]

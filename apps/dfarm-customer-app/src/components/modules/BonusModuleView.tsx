@@ -75,13 +75,14 @@ export const BonusModuleView: React.FC<BonusModuleViewProps> = ({
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  if (!gates.dataScope.isOrganizationWide) {
-    return <>{ScopeRestrictedView}</>;
-  }
-
   const schemesQuery = useQuery({
     queryKey: ['phase6-bonus-schemes', session?.dairyId],
-    enabled: Boolean(session?.token && gates.canQueryBonusSummary && !isOffline),
+    enabled: Boolean(
+      gates.dataScope.isOrganizationWide &&
+        session?.token &&
+        gates.canQueryBonusSummary &&
+        !isOffline
+    ),
     staleTime: 30_000,
     queryFn: () => dairyBusinessService.listBonusSchemes(),
   });
@@ -140,6 +141,10 @@ export const BonusModuleView: React.FC<BonusModuleViewProps> = ({
   const summary = bonusSummaryQuery.data;
   const periods = bonusPeriodsQuery.data || [];
   const schemes = schemesQuery.data || [];
+
+  if (!gates.dataScope.isOrganizationWide) {
+    return <>{ScopeRestrictedView}</>;
+  }
 
   return (
     <>

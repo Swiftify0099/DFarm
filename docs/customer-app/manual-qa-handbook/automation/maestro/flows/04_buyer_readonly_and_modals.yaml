@@ -1,0 +1,23 @@
+appId: com.dfarm.customer
+name: "P1 — Buyer Read-Only Fresh Milk, hasOwnShop & Modal Back Check"
+tags:
+  - p1
+  - buyer
+  - readonly
+---
+# Precondition: Authenticated synthetic MILK_BUYER on local/staging (DO NOT place real orders)
+- launchApp:
+    clearState: false
+- waitForAnimationToEnd:
+    timeout: 6000
+- takeScreenshot: "15-buyer-home-fresh-milk"
+- assertVisible: "Fresh Milk"
+- tapOn: "Explore"
+- takeScreenshot: "16-buyer-explore-en-check"
+- tapOn: "Orders"
+- takeScreenshot: "17-buyer-orders"
+- tapOn: "Profile"
+- takeScreenshot: "18-buyer-profile-missing-device-security"
+# Verify Android Back button on Buyer Profile modal (BUG: missing onRequestClose)
+- back
+- takeScreenshot: "19-buyer-after-back"

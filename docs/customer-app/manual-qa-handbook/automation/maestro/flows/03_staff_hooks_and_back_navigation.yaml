@@ -1,0 +1,48 @@
+appId: com.dfarm.customer
+name: "P0 — Staff Modules Rules-of-Hooks Regression & Android Back"
+tags:
+  - p0
+  - staff
+  - regression
+---
+# Precondition: Authenticated synthetic CENTER_MANAGER or DAIRY_OWNER on staging/local
+- launchApp:
+    clearState: false
+- waitForAnimationToEnd:
+    timeout: 6000
+- takeScreenshot: "09-staff-home"
+- runFlow:
+    when:
+      visible: "Billing & Payments"
+    commands:
+      - tapOn: "Billing & Payments"
+      - takeScreenshot: "10-staff-billing-hooks-check"
+      - back
+- runFlow:
+    when:
+      visible: "Advances"
+    commands:
+      - tapOn: "Advances"
+      - takeScreenshot: "11-staff-advances-hooks-check"
+      - back
+- runFlow:
+    when:
+      visible: "Ledger"
+    commands:
+      - tapOn: "Ledger"
+      - takeScreenshot: "12-staff-ledger-hooks-check"
+      - back
+- runFlow:
+    when:
+      visible: "Bonus"
+    commands:
+      - tapOn: "Bonus"
+      - takeScreenshot: "13-staff-bonus-hooks-check"
+      - back
+- runFlow:
+    when:
+      visible: "Retail & Dispatch"
+    commands:
+      - tapOn: "Retail & Dispatch"
+      - takeScreenshot: "14-staff-retail-hooks-check"
+      - back

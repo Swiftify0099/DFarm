@@ -11,6 +11,15 @@ export declare class CentralStoreService {
         actorUserId: string;
         actorRole: string;
     }): Promise<StoreCategoryDTO>;
+    updateCategory(params: {
+        categoryId: string;
+        name?: string;
+        description?: string | null;
+        sortOrder?: number;
+        isActive?: boolean;
+        actorUserId: string;
+        actorRole: string;
+    }): Promise<StoreCategoryDTO>;
     listProducts(params: {
         search?: string;
         categoryId?: string;

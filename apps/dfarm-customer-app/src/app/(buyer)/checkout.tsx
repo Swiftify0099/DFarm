@@ -33,10 +33,10 @@ import {
 import { useBuyerCartStore } from '../../features/buyer/buyerCartStore';
 import { formatPackUnit, formatRupees } from '../../features/buyer/buyerFormat';
 import { getBuyerProductImageSource } from '../../features/buyer/buyerMedia';
+import { createOperationIdempotencyKey } from '../../features/business/queryLifecycle';
 
 function buildIdempotencyKey(): string {
-  const rand = Math.random().toString(36).slice(2, 10);
-  return `chk-${Date.now()}-${rand}`;
+  return createOperationIdempotencyKey('chk');
 }
 
 function getApiErrorMessage(err: any, fallback: string): string {

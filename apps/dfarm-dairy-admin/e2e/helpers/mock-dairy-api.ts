@@ -370,7 +370,7 @@ export async function attachFailClosedMockSandbox(
       return json(route, {
         success: true,
         data: options.zeroDevices ? [] : [
-          { id: 'dev-1', deviceIdentifier: 'QA-AMCU-01', name: 'QA Counter Kiosk', deviceType: 'KIOSK', centerId: QA_CENTER_ID, centerName: 'Main QA Center', status: 'ONLINE', isBlocked: false, lastSeenAt: '2026-12-31T06:44:00.000Z', appVersion: '1.4.2' },
+          { id: 'dev-1', deviceId: 'dev-1', deviceIdentifier: 'QA-AMCU-01', name: 'QA Counter Kiosk', deviceType: 'KIOSK', centerId: QA_CENTER_ID, centerName: 'Main QA Center', status: 'ONLINE', isBlocked: false, lastSeenAt: '2026-12-31T06:44:00.000Z', appVersion: '1.4.2' },
         ],
       })
     }
@@ -379,7 +379,7 @@ export async function attachFailClosedMockSandbox(
       return json(route, {
         success: true,
         data: options.zeroDevices ? [] : [
-          { id: 'dev-1', deviceIdentifier: 'QA-AMCU-01', name: 'QA Counter Kiosk', deviceType: 'KIOSK', centerId: QA_CENTER_ID, centerName: 'Main QA Center', status: 'ONLINE', isBlocked: false, lastSeenAt: '2026-12-31T06:44:00.000Z' },
+          { id: 'dev-1', deviceId: 'dev-1', deviceIdentifier: 'QA-AMCU-01', name: 'QA Counter Kiosk', deviceType: 'KIOSK', centerId: QA_CENTER_ID, centerName: 'Main QA Center', status: 'ONLINE', isBlocked: false, lastSeenAt: '2026-12-31T06:44:00.000Z' },
         ],
       })
     }
@@ -405,8 +405,8 @@ export async function attachFailClosedMockSandbox(
       return json(route, {
         success: true,
         data: [
-          { category: 'COW', displayName: 'Fresh Cow Milk', ratePerLiter: 52, availableLiters: 180, available: true, source: 'DAIRY_MILK' },
-          { category: 'BUFFALO', displayName: 'Fresh Buffalo Milk', ratePerLiter: 68, availableLiters: 140, available: true, source: 'DAIRY_MILK' },
+          { milkCategory: 'COW', category: 'COW', displayName: 'Fresh Cow Milk', ratePerLiter: 52, availableStockQuantity: 180, availableLiters: 180, measurementUnit: 'L', hasActiveRate: true, available: true, source: 'DAIRY_MILK' },
+          { milkCategory: 'BUFFALO', category: 'BUFFALO', displayName: 'Fresh Buffalo Milk', ratePerLiter: 68, availableStockQuantity: 140, availableLiters: 140, measurementUnit: 'L', hasActiveRate: true, available: true, source: 'DAIRY_MILK' },
         ],
       })
     }
@@ -430,7 +430,27 @@ export async function attachFailClosedMockSandbox(
     }
     if (apiPath === '/dairy-store/delivery-policy') {
       record(200)
-      return json(route, { success: true, data: { deliveryEnabled: true, serviceablePinCodes: ['411001'], codEnabled: true, onlineEnabled: true, subscriptionsEnabled: true, deliveryCharge: 20, taxRatePercent: 0 } })
+      if (method === 'PUT') {
+        const body = route.request().postDataJSON() || {}
+        return json(route, { success: true, data: body })
+      }
+      return json(route, {
+        success: true,
+        data: {
+          deliveryEnabled: true,
+          serviceablePinCodes: ['411001'],
+          codEnabled: true,
+          onlinePaymentEnabled: true,
+          onlineEnabled: true,
+          subscriptionsEnabled: true,
+          deliveryCharge: 20,
+          freeDeliveryMinOrder: 500,
+          taxRatePercent: 0,
+          slots: [
+            { code: 'MORNING', label: 'Morning Slot', startTime: '06:00', endTime: '09:00', isActive: true },
+          ],
+        },
+      })
     }
     if (apiPath === '/dairy-store/orders') {
       record(200)

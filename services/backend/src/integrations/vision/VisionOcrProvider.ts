@@ -818,7 +818,6 @@ function sleepWithAbort(delayMs: number, signal?: AbortSignal): Promise<void> {
       signal?.removeEventListener('abort', onAbort);
       resolve();
     }, delayMs);
-    timer.unref?.();
     const onAbort = () => {
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);

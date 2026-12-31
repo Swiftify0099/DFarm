@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { CENTRAL_PRODUCT_VISIBILITIES, DEFAULT_STORE_CATEGORIES, PRODUCT_AVAILABILITY_STATUSES, PRODUCT_UNITS, roundHalfUp, } from '@dfarm/shared-types';
 import { db } from '../../infrastructure/database/PostgresPool.js';
 import { BadRequestError, ConflictError, ForbiddenError, NotFoundError, } from '../../shared/errors/app-error.js';
@@ -27,16 +28,27 @@ function normalizeSku(raw) {
     return clean;
 }
 function slugifyCategory(name) {
-    const slug = String(name || '')
-        .trim()
+    const trimmed = String(name || '').trim();
+    if (trimmed.length < 2) {
+        throw new BadRequestError('Category name must be at least 2 characters.', 'INVALID_CATEGORY');
+    }
+    const hasNonAscii = /[^\x00-\x7F]/.test(trimmed);
+    const ascii = trimmed
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-+|-+$/g, '')
-        .slice(0, 96);
-    if (slug.length < 2) {
-        throw new BadRequestError('Category name must produce a valid slug.', 'INVALID_CATEGORY');
+        .replace(/^-+|-+$/g, '');
+    if (!hasNonAscii && ascii.length >= 2) {
+        return ascii.slice(0, 96);
     }
-    return slug;
+    const hash = crypto
+        .createHash('sha256')
+        .update(trimmed.toLowerCase())
+        .digest('hex')
+        .slice(0, 12);
+    if (ascii.length >= 2) {
+        return `${ascii.slice(0, 80)}-${hash.slice(0, 8)}`;
+    }
+    return `cat-${hash}`;
 }
 async function withControlPlaneTx(fn) {
     const client = await db.getClient();
@@ -199,7 +211,7 @@ export class CentralStoreService {
             throw new BadRequestError('Category name must be between 2 and 120 characters.', 'INVALID_CATEGORY');
         }
         const slug = slugifyCategory(cleanName);
-        const existing = await db.query(`SELECT id FROM central_store_categories WHERE slug = $1 LIMIT 1;`, [slug]);
+        const existing = await db.query(`SELECT id FROM central_store_categories WHERE slug = $1 OR LOWER(name) = LOWER($2) LIMIT 1;`, [slug, cleanName]);
         if (existing.rows.length > 0) {
             throw new ConflictError(`Central category '${cleanName}' already exists.`, 'DUPLICATE_CATEGORY');
         }
@@ -218,6 +230,53 @@ export class CentralStoreService {
             details: { slug, name: cleanName },
         });
         return mapCategoryRow(res.rows[0]);
+    }
+    async updateCategory(params) {
+        assertUuid(params.categoryId, 'categoryId');
+        const curRes = await db.query(`SELECT * FROM central_store_categories WHERE id = $1 LIMIT 1;`, [params.categoryId]);
+        if (curRes.rows.length === 0) {
+            throw new NotFoundError('Central Store category not found.', 'CATEGORY_NOT_FOUND');
+        }
+        const cur = curRes.rows[0];
+        const nextName = params.name !== undefined ? String(params.name).trim() : String(cur.name);
+        if (nextName.length < 2 || nextName.length > 120) {
+            throw new BadRequestError('Category name must be between 2 and 120 characters.', 'INVALID_CATEGORY');
+        }
+        const nameChanged = nextName.toLowerCase() !== String(cur.name).toLowerCase();
+        const nextSlug = nameChanged ? slugifyCategory(nextName) : String(cur.slug);
+        if (nameChanged) {
+            const dup = await db.query(`SELECT id FROM central_store_categories
+         WHERE id <> $1 AND (slug = $2 OR LOWER(name) = LOWER($3))
+         LIMIT 1;`, [params.categoryId, nextSlug, nextName]);
+            if (dup.rows.length > 0) {
+                throw new ConflictError(`Central category '${nextName}' already exists.`, 'DUPLICATE_CATEGORY');
+            }
+        }
+        const nextDescription = params.description !== undefined
+            ? params.description
+                ? String(params.description).trim()
+                : null
+            : cur.description;
+        const nextSortOrder = params.sortOrder !== undefined && Number.isFinite(params.sortOrder)
+            ? Number(params.sortOrder)
+            : Number(cur.sort_order ?? 0);
+        const nextIsActive = params.isActive !== undefined ? Boolean(params.isActive) : Boolean(cur.is_active);
+        const upd = await db.query(`UPDATE central_store_categories
+       SET slug = $1,
+           name = $2,
+           description = $3,
+           sort_order = $4,
+           is_active = $5,
+           updated_at = NOW()
+       WHERE id = $6
+       RETURNING *;`, [nextSlug, nextName, nextDescription, nextSortOrder, nextIsActive, params.categoryId]);
+        await this.recordAudit(db, {
+            eventType: 'CENTRAL_CATEGORY_UPDATED',
+            actorUserId: params.actorUserId,
+            actorRole: params.actorRole,
+            details: { categoryId: params.categoryId, slug: nextSlug, name: nextName, isActive: nextIsActive },
+        });
+        return mapCategoryRow(upd.rows[0]);
     }
     async listProducts(params) {
         const [categories, locations] = await Promise.all([

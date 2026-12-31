@@ -89,14 +89,11 @@ export const AdvancesModuleView: React.FC<AdvancesModuleViewProps> = ({
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  if (!gates.dataScope.isOrganizationWide) {
-    return <>{ScopeRestrictedView}</>;
-  }
-
   const farmerPickerQuery = useQuery({
     queryKey: ['phase6-adv-farmers', session?.dairyId, farmerSearch],
     enabled: Boolean(
-      canRequest &&
+      gates.dataScope.isOrganizationWide &&
+        canRequest &&
         canSearchFarmers &&
         session?.token &&
         !isOffline &&
@@ -199,6 +196,10 @@ export const AdvancesModuleView: React.FC<AdvancesModuleViewProps> = ({
 
   const summary = advancesReportQuery.data;
   const records = advancesListQuery.data || [];
+
+  if (!gates.dataScope.isOrganizationWide) {
+    return <>{ScopeRestrictedView}</>;
+  }
 
   return (
     <>

@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { roundHalfUp, } from '@dfarm/shared-types';
+import { DEFAULT_DAIRY_TIMEZONE, formatDateInTimeZone, roundHalfUp, } from '@dfarm/shared-types';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
 import { BadRequestError, ConflictError, ForbiddenError, NotFoundError, } from '../../shared/errors/app-error.js';
 import { realtimePublisher } from '../../infrastructure/realtime/RealtimeEventPublisher.js';
@@ -834,17 +834,23 @@ export class AdvanceService {
          VALUES ($1, $2, 'CASH_BANK', 'DEBIT', $3),
                 ($1, $4, 'CUSTOMER_PAYABLE', 'CREDIT', $3);`, [ledgerTxnId, adv.center_id, recoverAmount, accountId]);
             const channel = input.recoveryMode === 'MANUAL_CASH' ? 'CASH' : 'ONLINE';
+            const tzRes = await tx
+                .query(`SELECT timezone FROM organizations WHERE id = $1 LIMIT 1;`, [organizationId])
+                .catch(() => ({ rows: [] }));
+            const dairyTz = String(tzRes.rows[0]?.timezone || '').trim() || DEFAULT_DAIRY_TIMEZONE;
+            const recoveryEntryDate = formatDateInTimeZone(new Date(), dairyTz);
             const cashRes = await tx.query(`INSERT INTO dairy_cash_bank_entries (
           organization_id, center_id, entry_date, entry_type, payment_channel, direction,
           amount, reference_entity, reference_id, payment_reference,
           description, idempotency_key, actor_id, occurred_at
         ) VALUES (
-          $1, $2, CURRENT_DATE, 'ADVANCE_RECOVERY_RECEIPT', $3, 'INFLOW',
-          $4, 'ADVANCE_RECOVERY', $5, $6,
-          $7, $8, $9, NOW()
+          $1, $2, $3::date, 'ADVANCE_RECOVERY_RECEIPT', $4, 'INFLOW',
+          $5, 'ADVANCE_RECOVERY', $6, $7,
+          $8, $9, $10, NOW()
         ) RETURNING id;`, [
                 organizationId,
                 adv.center_id,
+                recoveryEntryDate,
                 channel,
                 recoverAmount,
                 advanceId,
@@ -1108,17 +1114,23 @@ export class AdvanceService {
          VALUES ($1, $2, 'CUSTOMER_PAYABLE', 'DEBIT', $3),
                 ($1, $4, 'CASH_BANK', 'CREDIT', $3);`, [revLedgerTxnId, accountId, recAmount, rec.center_id]);
             const channel = rec.recovery_mode === 'MANUAL_CASH' ? 'CASH' : 'ONLINE';
+            const tzRes = await tx
+                .query(`SELECT timezone FROM organizations WHERE id = $1 LIMIT 1;`, [organizationId])
+                .catch(() => ({ rows: [] }));
+            const dairyTz = String(tzRes.rows[0]?.timezone || '').trim() || DEFAULT_DAIRY_TIMEZONE;
+            const reversalEntryDate = formatDateInTimeZone(new Date(), dairyTz);
             const revCashRes = await tx.query(`INSERT INTO dairy_cash_bank_entries (
           organization_id, center_id, entry_date, entry_type, payment_channel, direction,
           amount, reference_entity, reference_id, payment_reference,
           description, idempotency_key, actor_id, occurred_at
         ) VALUES (
-          $1, $2, CURRENT_DATE, 'ADVANCE_RECOVERY_REVERSAL', $3, 'OUTFLOW',
-          $4, 'ADVANCE_RECOVERY', $5, $6,
-          $7, $8, $9, NOW()
+          $1, $2, $3::date, 'ADVANCE_RECOVERY_REVERSAL', $4, 'OUTFLOW',
+          $5, 'ADVANCE_RECOVERY', $6, $7,
+          $8, $9, $10, NOW()
         ) RETURNING id;`, [
                 organizationId,
                 rec.center_id,
+                reversalEntryDate,
                 channel,
                 recAmount,
                 rec.id,

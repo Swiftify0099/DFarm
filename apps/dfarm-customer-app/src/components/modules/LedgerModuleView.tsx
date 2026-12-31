@@ -85,14 +85,14 @@ export const LedgerModuleView: React.FC<LedgerModuleViewProps> = ({
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  if (!gates.dataScope.isOrganizationWide) {
-    return <>{ScopeRestrictedView}</>;
-  }
-
   const farmerPickerQuery = useQuery({
     queryKey: ['phase6-led-farmers', session?.dairyId, farmerSearch],
     enabled: Boolean(
-      canSearchFarmers && session?.token && !isOffline && farmerSearch.trim().length > 0
+      gates.dataScope.isOrganizationWide &&
+        canSearchFarmers &&
+        session?.token &&
+        !isOffline &&
+        farmerSearch.trim().length > 0
     ),
     staleTime: 15_000,
     queryFn: async () => {
@@ -105,7 +105,9 @@ export const LedgerModuleView: React.FC<LedgerModuleViewProps> = ({
 
   const farmerSnapshotQuery = useQuery({
     queryKey: ['phase6-led-snapshot', session?.dairyId, selectedFarmer?.id],
-    enabled: Boolean(selectedFarmer?.id && session?.token && !isOffline),
+    enabled: Boolean(
+      gates.dataScope.isOrganizationWide && selectedFarmer?.id && session?.token && !isOffline
+    ),
     staleTime: 15_000,
     queryFn: () => dairyBusinessService.getCustomerLedgerSnapshot(selectedFarmer!.id),
   });
@@ -172,6 +174,10 @@ export const LedgerModuleView: React.FC<LedgerModuleViewProps> = ({
 
   const cb = cashBankBookQuery.data;
   const snap = farmerSnapshotQuery.data;
+
+  if (!gates.dataScope.isOrganizationWide) {
+    return <>{ScopeRestrictedView}</>;
+  }
 
   return (
     <>

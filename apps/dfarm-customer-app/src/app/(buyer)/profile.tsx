@@ -197,7 +197,12 @@ export default function BuyerProfileScreen() {
       </ScrollView>
 
       {/* Settings / Language Modal */}
-      <Modal visible={settingsOpen} transparent animationType="fade">
+      <Modal
+        visible={settingsOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setSettingsOpen(false)}
+      >
         <View style={styles.modalBackdrop}>
           <View style={styles.modalCard}>
             <Text style={styles.modalTitle}>Preferences</Text>
@@ -234,7 +239,12 @@ export default function BuyerProfileScreen() {
       </Modal>
 
       {/* Help & Support Modal */}
-      <Modal visible={helpOpen} transparent animationType="fade">
+      <Modal
+        visible={helpOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setHelpOpen(false)}
+      >
         <View style={styles.modalBackdrop}>
           <View style={styles.modalCard}>
             <Text style={styles.modalTitle}>Help & Support</Text>
@@ -262,7 +272,12 @@ export default function BuyerProfileScreen() {
       </Modal>
 
       {/* About DFarm Modal */}
-      <Modal visible={aboutOpen} transparent animationType="fade">
+      <Modal
+        visible={aboutOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setAboutOpen(false)}
+      >
         <View style={styles.modalBackdrop}>
           <View style={styles.modalCard}>
             <View style={styles.aboutBrandRow}>

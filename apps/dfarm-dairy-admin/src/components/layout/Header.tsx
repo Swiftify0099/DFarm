@@ -68,9 +68,9 @@ export const Header: React.FC<HeaderProps> = ({ onToggleMobileSidebar }) => {
   }, [])
 
   return (
-    <header className="sticky top-0 z-30 flex items-center justify-between h-16 px-4 sm:px-6 bg-[#FFFEFA]/95 backdrop-blur-md border-b border-[#DDE9DC] shadow-xs gap-2">
+    <header className="sticky top-0 z-30 flex flex-wrap sm:flex-nowrap items-center justify-between min-h-16 py-2 sm:py-0 px-3 sm:px-6 bg-[#FFFEFA]/95 backdrop-blur-md border-b border-[#DDE9DC] shadow-xs gap-x-2 gap-y-1">
       {/* Left: Mobile Toggle & Tenant Identifier */}
-      <div className="flex items-center gap-3 min-w-0">
+      <div className="flex items-center gap-2 sm:gap-3 min-w-[140px] flex-1">
         <button
           onClick={onToggleMobileSidebar}
           aria-label="Open navigation menu"
@@ -81,11 +81,11 @@ export const Header: React.FC<HeaderProps> = ({ onToggleMobileSidebar }) => {
           </svg>
         </button>
 
-        <div className="flex items-center gap-2.5 min-w-0">
+        <div className="flex items-center gap-2.5 min-w-0 flex-1">
           <DfarmLogo size={28} className="hidden sm:block shrink-0" />
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <span className="font-extrabold text-sm sm:text-base text-[#173F33] tracking-tight truncate">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="font-extrabold text-[13px] sm:text-base text-[#173F33] tracking-tight leading-tight line-clamp-2 sm:truncate">
                 {user?.dairyName || 'DFarm Dairy Platform'}
               </span>
               {user?.dairyCode && (

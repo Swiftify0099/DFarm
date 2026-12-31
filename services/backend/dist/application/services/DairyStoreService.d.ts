@@ -29,6 +29,14 @@ export declare class DairyStoreService {
         description?: string | null;
         sortOrder?: number;
     }): Promise<StoreCategoryDTO>;
+    updateCategory(params: {
+        organizationId: string;
+        categoryId: string;
+        name?: string;
+        description?: string | null;
+        sortOrder?: number;
+        isActive?: boolean;
+    }): Promise<StoreCategoryDTO>;
     listProducts(params: {
         organizationId: string;
         search?: string;

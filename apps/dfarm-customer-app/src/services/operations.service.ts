@@ -1,6 +1,7 @@
 import { Platform } from 'react-native';
 import { File, Paths } from 'expo-file-system';
 import { apiClient, API_BASE_URL } from './api-client';
+import { createOperationIdempotencyKey } from '../features/business/queryLifecycle';
 import { secureStorage } from './secure-storage';
 import {
   translateMessage,
@@ -127,7 +128,7 @@ export interface CustomerKbArticle {
 }
 
 function makeIdempotencyKey(prefix: string): string {
-  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  return createOperationIdempotencyKey(prefix);
 }
 
 export const customerOperationsService = {

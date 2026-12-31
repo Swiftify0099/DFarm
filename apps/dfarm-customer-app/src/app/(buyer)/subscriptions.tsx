@@ -273,7 +273,12 @@ export default function BuyerSubscriptionsScreen() {
         )}
       </ScrollView>
 
-      <Modal visible={createOpen} transparent animationType="slide">
+      <Modal
+        visible={createOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setCreateOpen(false)}
+      >
         <View style={styles.modalBackdrop}>
           <View style={styles.modalCard}>
             <Text style={styles.heading}>New Subscription</Text>
@@ -387,7 +392,12 @@ export default function BuyerSubscriptionsScreen() {
         </View>
       </Modal>
 
-      <Modal visible={Boolean(skipTarget)} transparent animationType="fade">
+      <Modal
+        visible={Boolean(skipTarget)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setSkipTarget(null)}
+      >
         <View style={styles.modalBackdrop}>
           <View style={styles.modalCard}>
             <Text style={styles.heading}>Skip Delivery Date</Text>

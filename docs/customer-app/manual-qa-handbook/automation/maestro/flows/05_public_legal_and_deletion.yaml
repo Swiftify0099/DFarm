@@ -1,0 +1,23 @@
+appId: com.dfarm.customer
+name: "P2 — Public Privacy & Account Deletion Compliance Views"
+tags:
+  - p2
+  - legal
+  - readonly
+---
+- launchApp:
+    clearState: false
+- openLink: "dfarm://privacy"
+- waitForAnimationToEnd:
+    timeout: 4000
+- takeScreenshot: "20-public-privacy"
+- openLink: "dfarm://account-deletion"
+- waitForAnimationToEnd:
+    timeout: 4000
+- takeScreenshot: "21-public-account-deletion"
+- tapOn:
+    id: "language-pill-mr"
+- takeScreenshot: "22-public-deletion-marathi"
+- tapOn:
+    id: "language-pill-kn"
+- takeScreenshot: "23-public-deletion-kannada"

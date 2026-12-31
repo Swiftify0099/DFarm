@@ -31,9 +31,11 @@ export default function PendingApprovalScreen() {
   const { t } = useCustomerTranslation();
   const [privacyModalOpen, setPrivacyModalOpen] = useState(false);
   const params = useLocalSearchParams<{
+    dairyId?: string;
     dairyName?: string;
     farmerName?: string;
     customerId?: string;
+    mobileNumber?: string;
   }>();
 
   const { status, isCheckingStatus, refetchStatus } = useRegistration({ enableStatusPolling: true });
@@ -68,7 +70,15 @@ export default function PendingApprovalScreen() {
   };
 
   const handleReapply = () => {
-    router.replace('/(onboarding)/register');
+    const resolvedDairyName = status?.assignedDairyName || params.dairyName || '';
+    router.replace({
+      pathname: '/(onboarding)/register',
+      params: {
+        ...(params.dairyId ? { dairyId: params.dairyId } : {}),
+        ...(resolvedDairyName ? { dairyName: resolvedDairyName } : {}),
+        ...(params.mobileNumber ? { mobileNumber: params.mobileNumber } : {}),
+      },
+    } as any);
   };
 
   const timelineSteps = isApproved

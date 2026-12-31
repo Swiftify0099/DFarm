@@ -12,7 +12,6 @@ import {
 } from 'react-native';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
-import * as ImagePicker from 'expo-image-picker';
 import {
   ClayBadge,
   ClayButton,
@@ -72,6 +71,11 @@ export const DairyStoreMobileView: React.FC = () => {
   const [priceTarget, setPriceTarget] = useState<any | null>(null);
   const [newPrice, setNewPrice] = useState('');
 
+  const [createdCategories, setCreatedCategories] = useState<any[]>([]);
+  const [inlineCategoryOpen, setInlineCategoryOpen] = useState(false);
+  const [newCategoryName, setNewCategoryName] = useState('');
+  const [categoryError, setCategoryError] = useState<string | null>(null);
+
   const accessQuery = useQuery({
     queryKey: ['dairyStoreAccess', session?.dairyId],
     queryFn: async () => {
@@ -117,6 +121,17 @@ export const DairyStoreMobileView: React.FC = () => {
   };
 
   const pickProductImage = async (targetProductId?: string) => {
+    let ImagePicker: typeof import('expo-image-picker');
+    try {
+      // Lazy require prevents Jest/CJS parse errors and mirrors RateChartsModuleView.tsx
+      ImagePicker = require('expo-image-picker') as typeof import('expo-image-picker');
+    } catch {
+      setFeedback({
+        type: 'error',
+        text: 'Native image picker module is unavailable in this build.',
+      });
+      return;
+    }
     const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!perm.granted) {
       setFeedback({ type: 'error', text: 'Photo library permission is required to select a product image.' });
@@ -180,9 +195,13 @@ export const DairyStoreMobileView: React.FC = () => {
       if (!Number.isFinite(priceNum) || priceNum < 0) {
         throw new Error('Enter a valid non-negative selling price.');
       }
+      const cleanSku = sku.trim().toUpperCase();
+      if (!cleanSku || cleanSku.length < 2) {
+        throw new Error('Enter a valid product SKU (min 2 chars).');
+      }
       const res = await apiClient.post('/dairy-store/products', {
         name: name.trim(),
-        sku: sku.trim().toUpperCase(),
+        sku: cleanSku,
         description: description.trim() || null,
         categoryId: categoryId || null,
         sellingPrice: priceNum,
@@ -263,6 +282,30 @@ export const DairyStoreMobileView: React.FC = () => {
     onError: (err: any) => setFeedback({ type: 'error', text: err?.message || 'Failed to update status.' }),
   });
 
+  const createCategoryMutation = useMutation({
+    mutationFn: async (rawName: string) => {
+      const cleanName = rawName.trim();
+      if (cleanName.length < 2 || cleanName.length > 120) {
+        throw new Error('Category name must be 2–120 characters.');
+      }
+      const res = await apiClient.post('/dairy-store/categories', { name: cleanName });
+      return res.data?.data;
+    },
+    onSuccess: (created: any) => {
+      if (created?.id) {
+        setCreatedCategories((prev) => [...prev.filter((c) => c.id !== created.id), created]);
+        setCategoryId(created.id);
+      }
+      setNewCategoryName('');
+      setCategoryError(null);
+      setInlineCategoryOpen(false);
+      invalidate();
+    },
+    onError: (err: any) => {
+      setCategoryError(err?.message || 'Unable to add category.');
+    },
+  });
+
   const openAdd = () => {
     setEditing(null);
     setName('');
@@ -275,6 +318,9 @@ export const DairyStoreMobileView: React.FC = () => {
     setOpeningStock('0');
     setLowThreshold('5');
     setPickedImage(null);
+    setInlineCategoryOpen(false);
+    setNewCategoryName('');
+    setCategoryError(null);
     setFormVisible(true);
   };
 
@@ -290,10 +336,29 @@ export const DairyStoreMobileView: React.FC = () => {
     setOpeningStock(String(p.stockQuantity ?? 0));
     setLowThreshold(String(p.lowStockThreshold ?? 5));
     setPickedImage(null);
+    setInlineCategoryOpen(false);
+    setNewCategoryName('');
+    setCategoryError(null);
     setFormVisible(true);
   };
 
-  const categories = productsQuery.data?.categories || [];
+  const serverCategories = productsQuery.data?.categories || [];
+  const categories = useMemo(() => {
+    const byId = new Map<string, any>();
+    for (const c of serverCategories) {
+      if (c?.id) byId.set(c.id, c);
+    }
+    for (const c of createdCategories) {
+      if (c?.id && !byId.has(c.id)) byId.set(c.id, c);
+    }
+    return Array.from(byId.values()).sort(
+      (a, b) => Number(a.sortOrder ?? 0) - Number(b.sortOrder ?? 0) || String(a.name || '').localeCompare(String(b.name || ''))
+    );
+  }, [serverCategories, createdCategories]);
+  const formCategories = useMemo(
+    () => categories.filter((c: any) => c.isActive !== false || c.id === categoryId),
+    [categories, categoryId]
+  );
   const products = productsQuery.data?.products || [];
   const summary = productsQuery.data?.summary || {
     totalProducts: 0,
@@ -521,7 +586,12 @@ export const DairyStoreMobileView: React.FC = () => {
       )}
 
       {/* Add/Edit Product Modal */}
-      <Modal visible={formVisible} animationType="slide" transparent>
+      <Modal
+        visible={formVisible}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setFormVisible(false)}
+      >
         <View style={styles.modalBackdrop}>
           <ScrollView contentContainerStyle={styles.modalCard}>
             <Text style={styles.modalTitle}>{editing ? 'Edit Product' : 'Add Dairy Store Product'}</Text>
@@ -557,6 +627,64 @@ export const DairyStoreMobileView: React.FC = () => {
                   keyboardType="decimal-pad"
                 />
               </>
+            ) : null}
+
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+              <Text style={styles.label}>Category</Text>
+              {canManage ? (
+                <Pressable
+                  onPress={() => {
+                    setCategoryError(null);
+                    setInlineCategoryOpen((v) => !v);
+                  }}
+                >
+                  <Text style={[styles.label, { color: DFARM_COLORS.forest }]}>
+                    {inlineCategoryOpen ? 'Close' : '+ New Category'}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
+              <Pressable
+                onPress={() => setCategoryId('')}
+                style={[styles.chip, categoryId === '' && styles.chipActive]}
+              >
+                <Text style={[styles.chipText, categoryId === '' && styles.chipTextActive]}>None</Text>
+              </Pressable>
+              {formCategories.map((c: any) => (
+                <Pressable
+                  key={c.id}
+                  onPress={() => setCategoryId(c.id)}
+                  style={[styles.chip, categoryId === c.id && styles.chipActive]}
+                >
+                  <Text style={[styles.chipText, categoryId === c.id && styles.chipTextActive]}>
+                    {c.isActive === false ? `${c.name} (Inactive)` : c.name}
+                  </Text>
+                </Pressable>
+              ))}
+            </ScrollView>
+            {inlineCategoryOpen ? (
+              <View style={{ gap: 6, marginBottom: 4 }}>
+                <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+                  <TextInput
+                    style={[styles.input, { flex: 1 }]}
+                    value={newCategoryName}
+                    onChangeText={(val) => {
+                      setNewCategoryName(val);
+                      if (categoryError) setCategoryError(null);
+                    }}
+                    placeholder="New category name (e.g., Sweets)"
+                  />
+                  <ClayButton
+                    title={createCategoryMutation.isPending ? 'Adding...' : 'Add'}
+                    size="sm"
+                    variant="primary"
+                    disabled={createCategoryMutation.isPending}
+                    onPress={() => createCategoryMutation.mutate(newCategoryName)}
+                  />
+                </View>
+                {categoryError ? <Text style={styles.errorText}>{categoryError}</Text> : null}
+              </View>
             ) : null}
 
             <Text style={styles.label}>Unit</Text>
@@ -607,7 +735,12 @@ export const DairyStoreMobileView: React.FC = () => {
       </Modal>
 
       {/* Price Modal */}
-      <Modal visible={Boolean(priceTarget)} animationType="fade" transparent>
+      <Modal
+        visible={Boolean(priceTarget)}
+        animationType="fade"
+        transparent
+        onRequestClose={() => setPriceTarget(null)}
+      >
         <View style={styles.modalBackdrop}>
           <View style={styles.modalCard}>
             <Text style={styles.modalTitle}>Update Price: {priceTarget?.name}</Text>
@@ -631,7 +764,12 @@ export const DairyStoreMobileView: React.FC = () => {
       </Modal>
 
       {/* Stock Modal */}
-      <Modal visible={Boolean(stockTarget)} animationType="fade" transparent>
+      <Modal
+        visible={Boolean(stockTarget)}
+        animationType="fade"
+        transparent
+        onRequestClose={() => setStockTarget(null)}
+      >
         <View style={styles.modalBackdrop}>
           <View style={styles.modalCard}>
             <Text style={styles.modalTitle}>

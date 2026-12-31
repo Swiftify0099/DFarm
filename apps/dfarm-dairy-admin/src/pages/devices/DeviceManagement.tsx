@@ -599,7 +599,7 @@ export const DeviceManagement: React.FC = () => {
         <ClayTable
           columns={columns}
           data={filteredStations}
-          keyExtractor={(d) => d.deviceId}
+          keyExtractor={(d) => d.deviceId || (d as any).id || d.deviceIdentifier}
           isLoading={isLoading}
           emptyMessage="No collection stations match the selected filters."
         />

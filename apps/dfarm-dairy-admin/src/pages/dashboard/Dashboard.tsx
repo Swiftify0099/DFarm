@@ -75,12 +75,9 @@ export const Dashboard: React.FC = () => {
     Boolean(user?.dairyId) &&
     isOnline !== false &&
     (scope.isOrganizationWide || scope.assignedCenterIds.length > 0) &&
-    (hasPermission('VIEW_DASHBOARD' as any) ||
-      hasPermission('collections:read' as any) ||
-      hasPermission('collections:view_all' as any) ||
-      hasPermission('collections:view_session' as any) ||
-      hasPermission('reports:dairy_read' as any) ||
-      hasPermission('VIEW_REPORTS' as any))
+    (hasPermission('collections:read' as any) ||
+      hasPermission('collections:intake' as any) ||
+      hasPermission('reports:dairy_read' as any))
 
   const canReadCenters =
     Boolean(user?.dairyId) &&
@@ -88,23 +85,22 @@ export const Dashboard: React.FC = () => {
     (hasPermission('dairy:read_staff' as any) ||
       hasPermission('dairy:manage_staff' as any) ||
       hasPermission('MANAGE_RATE_CHART_PERMISSIONS' as any) ||
-      hasPermission('sessions:open' as any) ||
-      hasPermission('collections:view_all' as any))
+      hasPermission('sessions:manage' as any) ||
+      hasPermission('collections:read' as any))
 
   const canReadSummary =
     Boolean(user?.dairyId) &&
     isOnline !== false &&
     (hasPermission('reports:dairy_read' as any) ||
       hasPermission('dairy:read_staff' as any) ||
-      hasPermission('collections:view_all' as any) ||
+      hasPermission('collections:read' as any) ||
       hasPermission('billing:read' as any))
 
   const canReadTrends =
     Boolean(user?.dairyId) &&
     isOnline !== false &&
     (hasPermission('reports:dairy_read' as any) ||
-      hasPermission('reports:read' as any) ||
-      hasPermission('collections:view_all' as any) ||
+      hasPermission('collections:read' as any) ||
       hasPermission('billing:read' as any))
 
   const filterParams = useMemo(

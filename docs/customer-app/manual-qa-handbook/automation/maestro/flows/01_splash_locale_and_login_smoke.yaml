@@ -1,0 +1,32 @@
+appId: com.dfarm.customer
+name: "P0 — Cold Start, Splash, Language Switch & Login Validation"
+tags:
+  - p0
+  - smoke
+  - readonly
+---
+- launchApp:
+    clearState: false
+- waitForAnimationToEnd:
+    timeout: 10000
+- takeScreenshot: "01-cold-start-splash-or-login"
+- tapOn:
+    id: "language-pill-mr"
+- assertVisible:
+    id: "language-pill-mr"
+- takeScreenshot: "02-login-marathi"
+- tapOn:
+    id: "language-pill-kn"
+- assertVisible:
+    id: "language-pill-kn"
+- takeScreenshot: "03-login-kannada"
+- tapOn:
+    id: "language-pill-en"
+- takeScreenshot: "04-login-english-restored"
+# Stop app & relaunch to verify locale persistence (no clearState!)
+- stopApp
+- launchApp:
+    clearState: false
+- waitForAnimationToEnd:
+    timeout: 6000
+- takeScreenshot: "05-relaunch-locale-persisted"

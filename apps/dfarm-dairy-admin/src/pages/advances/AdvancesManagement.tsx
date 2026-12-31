@@ -46,16 +46,11 @@ export const AdvancesManagement: React.FC = () => {
   const [overrideReason, setOverrideReason] = useState('')
 
   const userRole = String(user?.role || '').trim().toUpperCase()
-  const canApprove =
-    hasPermission('advances:approve' as any) ||
-    hasPermission('MANAGE_STAFF' as any) ||
-    ['PRIMARY_DAIRY_ADMIN', 'DAIRY_OWNER', 'DAIRY_ADMIN', 'CENTER_MANAGER', 'SUPERVISOR'].includes(userRole)
-  const canDisburse =
-    hasPermission('advances:disburse' as any) ||
-    hasPermission('billing:manage' as any) ||
-    ['PRIMARY_DAIRY_ADMIN', 'DAIRY_OWNER', 'DAIRY_ADMIN', 'ACCOUNTANT', 'CENTER_MANAGER'].includes(userRole) ||
-    canApprove
-  const canRecover = hasPermission('advances:recover' as any) || canDisburse
+  void userRole
+  // Strict server-issued permissions only — no client-side role fallback (fixes DA-BUG-016 / DA-SEC-006)
+  const canApprove = hasPermission('advances:approve')
+  const canDisburse = hasPermission('advances:disburse')
+  const canRecover = hasPermission('advances:recover')
 
   const { data: advances = [], isLoading } = useQuery({
     queryKey: ['advances', user?.dairyId, statusFilter, search],

@@ -184,7 +184,7 @@ export const QualityAnalytics: React.FC = () => {
             <LineChart data={chartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
               <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#F1E7E0" />
               <XAxis dataKey="time" tick={{ fill: '#817A75', fontSize: 11 }} />
-              <YAxis domain={[3.0, 10.0]} tick={{ fill: '#817A75', fontSize: 11 }} />
+              <YAxis domain={['auto', 'auto']} tick={{ fill: '#817A75', fontSize: 11 }} />
               <Tooltip />
               <Legend iconType="circle" />
               <Line type="monotone" dataKey="fat" name="Fat %" stroke="#FF6A00" strokeWidth={2.5} dot={{ r: 4 }} />

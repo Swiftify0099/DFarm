@@ -102,14 +102,14 @@ export const BillingPaymentsModuleView: React.FC<BillingPaymentsModuleViewProps>
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  if (!gates.dataScope.isOrganizationWide) {
-    return <>{ScopeRestrictedView}</>;
-  }
-
   const payableQuery = useQuery({
     queryKey: ['phase6-payable-customers', session?.dairyId],
     enabled: Boolean(
-      session?.token && gates.moduleAllowed && gates.canQueryPaymentBatches && !isOffline
+      gates.dataScope.isOrganizationWide &&
+        session?.token &&
+        gates.moduleAllowed &&
+        gates.canQueryPaymentBatches &&
+        !isOffline
     ),
     staleTime: 20_000,
     queryFn: () => dairyBusinessService.listPayableCustomers(),
@@ -118,7 +118,8 @@ export const BillingPaymentsModuleView: React.FC<BillingPaymentsModuleViewProps>
   const billFarmerQuery = useQuery({
     queryKey: ['phase6-bill-farmers', session?.dairyId, billFarmerSearch],
     enabled: Boolean(
-      canGenerate &&
+      gates.dataScope.isOrganizationWide &&
+        canGenerate &&
         canSearchFarmers &&
         session?.token &&
         !isOffline &&
@@ -232,6 +233,10 @@ export const BillingPaymentsModuleView: React.FC<BillingPaymentsModuleViewProps>
   const batchesData = paymentBatchesQuery.data;
   const bills = billsQuery.data || [];
   const payables = payableQuery.data || [];
+
+  if (!gates.dataScope.isOrganizationWide) {
+    return <>{ScopeRestrictedView}</>;
+  }
 
   return (
     <>

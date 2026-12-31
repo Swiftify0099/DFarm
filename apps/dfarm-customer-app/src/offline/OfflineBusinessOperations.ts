@@ -428,6 +428,23 @@ export class OfflineBusinessOperations {
     if (!Number.isFinite(input.netWeight) || input.netWeight <= 0) {
       throw new Error('OFFLINE_INVALID_COLLECTION_QTY: netWeight must be positive.');
     }
+    if (!Number.isFinite(input.fatPercentage) || input.fatPercentage < 0) {
+      throw new Error('OFFLINE_INVALID_COLLECTION_FAT: fatPercentage must be a finite non-negative number.');
+    }
+    if (
+      input.snfPercentage !== undefined &&
+      input.snfPercentage !== null &&
+      (!Number.isFinite(input.snfPercentage) || input.snfPercentage < 0)
+    ) {
+      throw new Error('OFFLINE_INVALID_COLLECTION_SNF: snfPercentage must be a finite non-negative number.');
+    }
+    if (
+      input.degreeValue !== undefined &&
+      input.degreeValue !== null &&
+      (!Number.isFinite(input.degreeValue) || input.degreeValue < 0)
+    ) {
+      throw new Error('OFFLINE_INVALID_COLLECTION_DEGREE: degreeValue must be a finite non-negative number.');
+    }
 
     const aggregateId = input.collectionId || generateUuidV4();
     const idempotencyKey =

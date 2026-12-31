@@ -267,35 +267,35 @@ export function App() {
 
                 {/* Permission-Scoped Staff Operational Routes (Blocked for FARMER_CUSTOMER) */}
                 <Route path="dashboard" element={<StaffOnlyRoute><Dashboard /></StaffOnlyRoute>} />
-                <Route path="customers/approvals" element={<StaffOnlyRoute requiredAnyPermissions={['customers:approve', 'customers:reconcile', 'APPROVE_REGISTRATIONS']}><PendingApprovals /></StaffOnlyRoute>} />
+                <Route path="customers/approvals" element={<StaffOnlyRoute requiredAnyPermissions={['customers:approve', 'customers:reconcile']}><PendingApprovals /></StaffOnlyRoute>} />
                 <Route path="customers/directory" element={<StaffOnlyRoute requiredAnyPermissions={['customers:read']}><CustomerDirectory /></StaffOnlyRoute>} />
                 <Route path="customers/buyers" element={<StaffOnlyRoute requiredAnyPermissions={['customers:buyer_read', 'customers:buyer_manage']}><BuyerManagement /></StaffOnlyRoute>} />
                 <Route path="customers/detail/:id" element={<StaffOnlyRoute requiredAnyPermissions={['customers:read']}><CustomerDetail /></StaffOnlyRoute>} />
-                <Route path="biometrics/face-enrollment" element={<StaffOnlyRoute requiredAnyPermissions={['biometrics:manage', 'customers:identify_face', 'MANAGE_FACE_ENROLLMENT']}><FaceEnrollmentList /></StaffOnlyRoute>} />
-                <Route path="rfid/cards" element={<StaffOnlyRoute requiredAnyPermissions={['rfid:manage', 'rfid:manage_dairy_debit_cards', 'MANAGE_RFID']}><RfidManagement /></StaffOnlyRoute>} />
-                <Route path="collection/live" element={<StaffOnlyRoute requiredAnyPermissions={['collections:intake', 'MANAGE_COLLECTIONS']}><LiveCollectionCounter /></StaffOnlyRoute>} />
+                <Route path="biometrics/face-enrollment" element={<StaffOnlyRoute requiredAnyPermissions={['biometrics:manage', 'customers:identify_face']}><FaceEnrollmentList /></StaffOnlyRoute>} />
+                <Route path="rfid/cards" element={<StaffOnlyRoute requiredAnyPermissions={['rfid:manage', 'rfid:manage_dairy_debit_cards']}><RfidManagement /></StaffOnlyRoute>} />
+                <Route path="collection/live" element={<StaffOnlyRoute requiredAnyPermissions={['collections:intake']}><LiveCollectionCounter /></StaffOnlyRoute>} />
                 <Route path="collection/sessions" element={<StaffOnlyRoute requiredAnyPermissions={['sessions:manage', 'collections:read', 'collections:intake']}><CollectionSessions /></StaffOnlyRoute>} />
-                <Route path="collection/register" element={<StaffOnlyRoute requiredAnyPermissions={['collections:read', 'collections:intake', 'collections:view_all']}><MilkCollectionRegister /></StaffOnlyRoute>} />
+                <Route path="collection/register" element={<StaffOnlyRoute requiredAnyPermissions={['collections:read', 'collections:intake']}><MilkCollectionRegister /></StaffOnlyRoute>} />
                 <Route path="milk-sales" element={<StaffOnlyRoute requiredAnyPermissions={['sales:read', 'sales:retail', 'sales:milk_debit', 'dispatch:read', 'dispatch:manage']}><MilkSalesAndDispatch /></StaffOnlyRoute>} />
-                <Route path="quality/analytics" element={<StaffOnlyRoute requiredAnyPermissions={['collections:read', 'collections:view_all', 'reports:dairy_read']}><QualityAnalytics /></StaffOnlyRoute>} />
-                <Route path="rate-charts" element={<StaffOnlyRoute requiredAnyPermissions={['VIEW_RATE_CHARTS', 'rate_charts:read', 'rate_charts:manage', 'MANAGE_RATE_CHARTS']}><RateChartManagement /></StaffOnlyRoute>} />
+                <Route path="quality/analytics" element={<StaffOnlyRoute requiredAnyPermissions={['collections:read', 'reports:dairy_read']}><QualityAnalytics /></StaffOnlyRoute>} />
+                <Route path="rate-charts" element={<StaffOnlyRoute requiredAnyPermissions={['VIEW_RATE_CHARTS', 'rate_charts:read', 'rate_charts:manage']}><RateChartManagement /></StaffOnlyRoute>} />
                 <Route path="advances" element={<StaffOnlyRoute requiredAnyPermissions={['advances:read', 'advances:disburse', 'advances:approve', 'billing:manage']}><AdvancesManagement /></StaffOnlyRoute>} />
                 <Route path="bonus" element={<StaffOnlyRoute requiredAnyPermissions={['bonus:read', 'bonus:manage', 'bonus:approve', 'billing:manage']}><AnnualBonusManagement /></StaffOnlyRoute>} />
-                <Route path="ledger" element={<StaffOnlyRoute requiredAnyPermissions={['ledger:read', 'billing:manage', 'VIEW_LEDGER']}><CustomerLedgerView /></StaffOnlyRoute>} />
-                <Route path="billing" element={<StaffOnlyRoute requiredAnyPermissions={['billing:read', 'billing:manage', 'GENERATE_BILLS']}><BillingManagement /></StaffOnlyRoute>} />
-                <Route path="payments" element={<StaffOnlyRoute requiredAnyPermissions={['billing:read', 'payouts:maker', 'payouts:approve', 'RECONCILE_PAYMENTS']}><PaymentRegister /></StaffOnlyRoute>} />
+                <Route path="ledger" element={<StaffOnlyRoute requiredAnyPermissions={['ledger:read', 'billing:manage']}><CustomerLedgerView /></StaffOnlyRoute>} />
+                <Route path="billing" element={<StaffOnlyRoute requiredAnyPermissions={['billing:read', 'billing:manage']}><BillingManagement /></StaffOnlyRoute>} />
+                <Route path="payments" element={<StaffOnlyRoute requiredAnyPermissions={['billing:read', 'payouts:maker', 'payouts:approve']}><PaymentRegister /></StaffOnlyRoute>} />
                 <Route path="cash-bank-book" element={<StaffOnlyRoute requiredAnyPermissions={['accounts:cashbook_read', 'reports:dairy_read', 'billing:read']}><CashBankBook /></StaffOnlyRoute>} />
-                <Route path="feed/inventory" element={<StaffOnlyRoute requiredAnyPermissions={['feed:manage', 'feed:sale', 'feed:read', 'MANAGE_FEED_INVENTORY']}><FeedInventory /></StaffOnlyRoute>} />
-                <Route path="feed/sales" element={<StaffOnlyRoute requiredAnyPermissions={['feed:sale', 'feed:manage', 'feed:sell', 'RECORD_FEED_SALES']}><FeedInventory /></StaffOnlyRoute>} />
+                <Route path="feed/inventory" element={<StaffOnlyRoute requiredAnyPermissions={['feed:manage', 'feed:sale']}><FeedInventory /></StaffOnlyRoute>} />
+                <Route path="feed/sales" element={<StaffOnlyRoute requiredAnyPermissions={['feed:sale', 'feed:manage']}><FeedInventory /></StaffOnlyRoute>} />
                 <Route path="dairy-store/products" element={<StaffOnlyRoute requiredAnyPermissions={['dairy_store:read', 'dairy_store:manage']}><DairyStoreProducts /></StaffOnlyRoute>} />
                 <Route path="dairy-store/orders" element={<StaffOnlyRoute requiredAnyPermissions={['dairy_orders:read', 'dairy_orders:manage']}><DairyOrdersPage /></StaffOnlyRoute>} />
-                <Route path="devices" element={<StaffOnlyRoute requiredAnyPermissions={['devices:read', 'devices:manage', 'collections:intake', 'MANAGE_DEVICES']}><DeviceManagement /></StaffOnlyRoute>} />
-                <Route path="reports" element={<StaffOnlyRoute requiredAnyPermissions={['reports:dairy_read', 'reports:read', 'VIEW_REPORTS']}><ReportsHub /></StaffOnlyRoute>} />
-                <Route path="staff" element={<StaffOnlyRoute requiredAnyPermissions={['dairy:read_staff', 'dairy:manage_staff', 'MANAGE_STAFF']}><StaffManagement /></StaffOnlyRoute>} />
-                <Route path="hr/employees" element={<StaffOnlyRoute requiredAnyPermissions={['dairy:read_staff', 'dairy:manage_staff', 'MANAGE_STAFF', 'accounts:cashbook_read', 'collections:adjust']}><EmployeesDirectory /></StaffOnlyRoute>} />
-                <Route path="hr/attendance" element={<StaffOnlyRoute requiredAnyPermissions={['dairy:read_staff', 'dairy:manage_staff', 'MANAGE_STAFF', 'accounts:cashbook_read', 'collections:adjust']}><AttendanceManagement /></StaffOnlyRoute>} />
-                <Route path="hr/payroll" element={<StaffOnlyRoute requiredAnyPermissions={['dairy:read_staff', 'dairy:manage_staff', 'MANAGE_STAFF', 'accounts:cashbook_read', 'billing:manage']}><PayrollManagement /></StaffOnlyRoute>} />
-                <Route path="audit" element={<StaffOnlyRoute requiredAnyPermissions={['audit:read', 'VIEW_AUDIT_LOGS']}><AuditLogViewer /></StaffOnlyRoute>} />
+                <Route path="devices" element={<StaffOnlyRoute requiredAnyPermissions={['devices:read', 'devices:manage', 'collections:intake']}><DeviceManagement /></StaffOnlyRoute>} />
+                <Route path="reports" element={<StaffOnlyRoute requiredAnyPermissions={['reports:dairy_read']}><ReportsHub /></StaffOnlyRoute>} />
+                <Route path="staff" element={<StaffOnlyRoute requiredAnyPermissions={['dairy:read_staff', 'dairy:manage_staff']}><StaffManagement /></StaffOnlyRoute>} />
+                <Route path="hr/employees" element={<StaffOnlyRoute requiredAnyPermissions={['dairy:read_staff', 'dairy:manage_staff', 'accounts:cashbook_read', 'collections:adjust']}><EmployeesDirectory /></StaffOnlyRoute>} />
+                <Route path="hr/attendance" element={<StaffOnlyRoute requiredAnyPermissions={['dairy:read_staff', 'dairy:manage_staff', 'accounts:cashbook_read', 'collections:adjust']}><AttendanceManagement /></StaffOnlyRoute>} />
+                <Route path="hr/payroll" element={<StaffOnlyRoute requiredAnyPermissions={['dairy:read_staff', 'dairy:manage_staff', 'accounts:cashbook_read', 'billing:manage']}><PayrollManagement /></StaffOnlyRoute>} />
+                <Route path="audit" element={<StaffOnlyRoute requiredAnyPermissions={['audit:read']}><AuditLogViewer /></StaffOnlyRoute>} />
                 <Route path="profile" element={<StaffOnlyRoute><DairyProfilePage /></StaffOnlyRoute>} />
               </Route>
 

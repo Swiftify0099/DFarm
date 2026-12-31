@@ -6,6 +6,15 @@
 
 ---
 > **हा Handbook कोणत्याही नवीन Human Manual Tester ला developer च्या मदतीशिवाय संपूर्ण DFarm Dairy Admin समजून घेऊन test करण्यासाठी तयार केला आहे.** सर्व `179` `DA-*` functionalities यात समाविष्ट आहेत.
+>
+> **अद्यतन नोंद (Final Remediation Verification):**
+> - `/account-deletion` (`DA-LEGAL-002` / `DA-BUG-009`): आता static नाही; OTP request/verify, consent आणि request status lookup सह interactive self-service flow उपलब्ध आहे (contact email: `d.farm.expart@gmail.com` — `render.yaml` नुसार).
+> - `DairyProfile` (`DA-PROFILE-008` / `DA-BUG-006`): `hasOwnShop` फक्त **Read-Only indicator** म्हणून दिसते; Dairy Admin तो बदलू शकत नाही (`PATCH /dairies/:id/config` वर `400 HAS_OWN_SHOP_IMMUTABLE`).
+> - `DairyOrdersPage` (`DA-ORDER-005` / `DA-BUG-011`): Delivery Policy modal मध्ये आता `Free Delivery Min Order`, dynamic `Delivery Time Slots` editor आणि Order Detail मध्ये `deliveryAssigneeName` जोडले आहे.
+> - **Cash & Bank Book Reconciliation:** Buyer Order COD confirm (`DA-BUG-015`), Payroll Salary Disbursement (`DA-BUG-026`) आणि Advance Recovery (`DA-BUG-027`, timezone-safe `entry_date`) आता योग्य व idempotent प्रकारे Cash & Bank Book मध्ये नोंदवले जातात.
+> - **Live Collection (`DA-BUG-028`):** Save button वर synchronous `useRef` double-submit guard जोडला आहे (एक click/dblclick = एक POST).
+> - **Manual Session Open (`DA-BUG-022`) व Centers CRUD (`DA-PROFILE-007`):** Design नुसार अनुक्रमे Kiosk/Auto-Shift Scheduler आणि Super Admin कडेच आहेत.
+> - **Login व Mobile Header (`DA-BUG-013`):** 360px/390px/768px/1440px वर पूर्ण वाचण्यायोग्य व phone icon overlap दूर केला आहे.
 
 ## प्रकरण अनुक्रमणिका (23 Chapters)
 - Chapter 1. Dairy Admin Overview & Scope

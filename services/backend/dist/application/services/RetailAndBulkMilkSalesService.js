@@ -1456,17 +1456,23 @@ export class RetailAndBulkMilkSalesService {
                     throw new BadRequestError(`Cash/bank refund ₹${refundAmount.toFixed(2)} exceeds paid amount ₹${fromPaiseBigInt(paidPaiseBefore).toFixed(2)}. Use LEDGER_CREDIT for unpaid credit balance.`, 'INVALID_SALE');
                 }
                 paidPaiseAfter = paidPaiseBefore - refundPaise;
+                const tzRes = await tx
+                    .query(`SELECT timezone FROM organizations WHERE id = $1 LIMIT 1;`, [organizationId])
+                    .catch(() => ({ rows: [] }));
+                const refundTz = String(tzRes.rows[0]?.timezone || '').trim() || DEFAULT_DAIRY_TIMEZONE;
+                const refundEntryDate = formatDateInTimeZone(new Date(), refundTz);
                 const cashRes = await tx.query(`INSERT INTO dairy_cash_bank_entries (
             organization_id, center_id, entry_date, entry_type, payment_channel, direction,
             amount, reference_entity, reference_id, receipt_number, counterparty_name,
             description, idempotency_key, actor_id, occurred_at
           ) VALUES (
-            $1, $2, CURRENT_DATE, 'RETAIL_MILK_REFUND', $3, 'OUTFLOW',
-            $4, 'RETAIL_MILK_SALE', $5, $6, $7,
-            $8, $9, $10, NOW()
+            $1, $2, $3::date, 'RETAIL_MILK_REFUND', $4, 'OUTFLOW',
+            $5, 'RETAIL_MILK_SALE', $6, $7, $8,
+            $9, $10, $11, NOW()
           ) RETURNING id;`, [
                     organizationId,
                     sale.center_id,
+                    refundEntryDate,
                     input.refundMode,
                     refundAmount,
                     saleId,
@@ -1586,17 +1592,23 @@ export class RetailAndBulkMilkSalesService {
                     postedPaymentsRes.rows[0]?.payment_mode ||
                     'CASH';
                 const refundAmt = fromPaiseBigInt(paidPaise);
+                const tzRes = await tx
+                    .query(`SELECT timezone FROM organizations WHERE id = $1 LIMIT 1;`, [organizationId])
+                    .catch(() => ({ rows: [] }));
+                const cancelTz = String(tzRes.rows[0]?.timezone || '').trim() || DEFAULT_DAIRY_TIMEZONE;
+                const cancelEntryDate = formatDateInTimeZone(new Date(), cancelTz);
                 await tx.query(`INSERT INTO dairy_cash_bank_entries (
             organization_id, center_id, entry_date, entry_type, payment_channel, direction,
             amount, reference_entity, reference_id, reversed_entry_id, reversal_reason,
             counterparty_name, description, idempotency_key, actor_id, occurred_at
           ) VALUES (
-            $1, $2, CURRENT_DATE, 'RETAIL_MILK_SALE_CANCELLATION_REFUND', $3, 'OUTFLOW',
-            $4, 'RETAIL_MILK_SALE', $5, $6, $7,
-            $8, $9, $10, $11, NOW()
+            $1, $2, $3::date, 'RETAIL_MILK_SALE_CANCELLATION_REFUND', $4, 'OUTFLOW',
+            $5, 'RETAIL_MILK_SALE', $6, $7, $8,
+            $9, $10, $11, $12, NOW()
           );`, [
                     organizationId,
                     sale.center_id,
+                    cancelEntryDate,
                     refundChannel,
                     refundAmt,
                     saleId,
@@ -2668,17 +2680,23 @@ export class RetailAndBulkMilkSalesService {
             const revAmountPaise = toPaise(s.amount);
             const revAmount = fromPaiseBigInt(revAmountPaise);
             // Post compensating OUTFLOW entry in cash/bank register preserving original row history
+            const tzRes = await tx
+                .query(`SELECT timezone FROM organizations WHERE id = $1 LIMIT 1;`, [organizationId])
+                .catch(() => ({ rows: [] }));
+            const revTz = String(tzRes.rows[0]?.timezone || '').trim() || DEFAULT_DAIRY_TIMEZONE;
+            const revEntryDate = formatDateInTimeZone(new Date(), revTz);
             const compCashRes = await tx.query(`INSERT INTO dairy_cash_bank_entries (
           organization_id, center_id, entry_date, entry_type, payment_channel, direction,
           amount, reference_entity, reference_id, reversed_entry_id, reversal_reason,
           payment_reference, description, idempotency_key, actor_id, occurred_at
         ) VALUES (
-          $1, $2, CURRENT_DATE, 'BULK_DISPATCH_SETTLEMENT_REVERSAL', $3, 'OUTFLOW',
-          $4, 'BULK_MILK_DISPATCH', $5, $6, $7,
-          $8, $9, $10, $11, NOW()
+          $1, $2, $3::date, 'BULK_DISPATCH_SETTLEMENT_REVERSAL', $4, 'OUTFLOW',
+          $5, 'BULK_MILK_DISPATCH', $6, $7, $8,
+          $9, $10, $11, $12, NOW()
         ) RETURNING id;`, [
                 organizationId,
                 d.center_id,
+                revEntryDate,
                 s.payment_channel,
                 revAmount,
                 dispatchId,

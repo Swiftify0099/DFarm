@@ -1,0 +1,110 @@
+﻿[
+    {
+        "Method":  "GET",
+        "Path":  "/api/v1/dairies/nearby?lat=999\u0026lng=999\u0026radiusKm=-5",
+        "Status":  429,
+        "Ms":  778,
+        "Keys":  "",
+        "Code":  "",
+        "Note":  "Out-of-range GPS \u0026 negative radius"
+    },
+    {
+        "Method":  "GET",
+        "Path":  "/api/v1/dairies/nearby?lat=abc\u0026lng=def\u0026radiusKm=999999",
+        "Status":  429,
+        "Ms":  247,
+        "Keys":  "",
+        "Code":  "",
+        "Note":  "Non-numeric GPS \u0026 huge radius"
+    },
+    {
+        "Method":  "GET",
+        "Path":  "/api/v1/dairies/nearby?lat=18.52\u0026lng=73.85\u0026search=%E0%A4%A6%E0%A5%82%E0%A4%A7",
+        "Status":  429,
+        "Ms":  410,
+        "Keys":  "",
+        "Code":  "",
+        "Note":  "Marathi Unicode search"
+    },
+    {
+        "Method":  "GET",
+        "Path":  "/api/v1/dairies/nearby?lat=18.52\u0026lng=73.85\u0026search=%E0%B2%B9%E0%B2%BE%E0%B2%B2%E0%B3%81",
+        "Status":  429,
+        "Ms":  491,
+        "Keys":  "",
+        "Code":  "",
+        "Note":  "Kannada Unicode search"
+    },
+    {
+        "Method":  "GET",
+        "Path":  "/api/v1/dairies/nearby?lat=18.52\u0026lng=73.85\u0026search=\u0027;DROP%20TABLE%20users;--",
+        "Status":  429,
+        "Ms":  421,
+        "Keys":  "",
+        "Code":  "",
+        "Note":  "Benign SQLi string param"
+    },
+    {
+        "Method":  "GET",
+        "Path":  "/api/v1/dairies/nonexistent-id-qa-p3/measurement-config",
+        "Status":  429,
+        "Ms":  439,
+        "Keys":  "",
+        "Code":  "",
+        "Note":  "Unauth invalid dairy measurement-config"
+    },
+    {
+        "Method":  "POST",
+        "Path":  "/api/v1/sync/outbox/batch",
+        "Status":  429,
+        "Ms":  838,
+        "Keys":  "",
+        "Code":  "",
+        "Note":  "Unauth empty outbox batch (expect 401)"
+    },
+    {
+        "Method":  "POST",
+        "Path":  "/api/v1/collections/intake",
+        "Status":  429,
+        "Ms":  766,
+        "Keys":  "",
+        "Code":  "",
+        "Note":  "Unauth empty intake (expect 401)"
+    },
+    {
+        "Method":  "POST",
+        "Path":  "/api/v1/buyer/checkout/place",
+        "Status":  429,
+        "Ms":  1560,
+        "Keys":  "",
+        "Code":  "",
+        "Note":  "Unauth empty buyer checkout (expect 401)"
+    },
+    {
+        "Method":  "POST",
+        "Path":  "/api/v1/customers/register",
+        "Status":  429,
+        "Ms":  1734,
+        "Keys":  "",
+        "Code":  "",
+        "Note":  "Malformed empty register body (safe validation check)"
+    },
+    {
+        "Method":  "GET",
+        "Path":  "/api/v1/staff/invitations/validate?token=QA_INVALID_SYNTH_TOKEN_000",
+        "Status":  429,
+        "Ms":  2026,
+        "Keys":  "",
+        "Code":  "",
+        "Note":  "Invalid invite token check"
+    },
+    {
+        "Method":  "GET",
+        "Path":  "/api/v1/public/account-deletion/policy",
+        "Status":  429,
+        "Ms":  2826,
+        "Keys":  "",
+        "Code":  "",
+        "Note":  "Policy schema check"
+    }
+]

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- Exclude SecureStore encryption keys and offline SQLite/SQLCipher vaults from Android Auto-Backup (SEC-006) -->
+    <exclude domain="sharedpref" path="SecureStore" />
+    <exclude domain="database" path="." />
+    <exclude domain="database" path="ddfarm_customer_offline.db" />
+    <exclude domain="database" path="ddfarm_customer_offline.db-wal" />
+    <exclude domain="database" path="ddfarm_customer_offline.db-shm" />
+</full-backup-content>

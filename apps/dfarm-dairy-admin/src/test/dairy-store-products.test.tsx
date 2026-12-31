@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from 'react'
-import { describe, expect, it, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor, fireEvent } from '@testing-library/react'
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
+import { cleanup, render, screen, waitFor, fireEvent } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { DairyStoreProducts } from '@/pages/store/DairyStoreProducts'
 
@@ -11,6 +11,8 @@ const mockApi = vi.hoisted(() => ({
     getAccess: vi.fn(),
     listMilkOfferings: vi.fn(),
     listProducts: vi.fn(),
+    createCategory: vi.fn(),
+    updateCategory: vi.fn(),
     createProduct: vi.fn(),
     updateProduct: vi.fn(),
     updatePrice: vi.fn(),
@@ -39,6 +41,10 @@ function renderWithClient(node: React.ReactElement) {
 }
 
 describe('DairyStoreProducts', () => {
+  afterEach(() => {
+    cleanup()
+  })
+
   beforeEach(() => {
     vi.clearAllMocks()
     mockApi.dairyStore.listMilkOfferings.mockResolvedValue([
@@ -69,6 +75,7 @@ describe('DairyStoreProducts', () => {
     })
     expect(screen.getByText('Cow Milk')).toBeTruthy()
     expect(screen.queryByRole('button', { name: /add product/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: /manage categories/i })).toBeNull()
   })
 
   it('renders products and allows creating a product for YES dairy', async () => {
@@ -134,6 +141,146 @@ describe('DairyStoreProducts', () => {
           sellingPrice: 45,
         })
       )
+    })
+  })
+
+  it('allows adding a custom category inline and assigning it to a new product', async () => {
+    mockApi.dairyStore.getAccess.mockResolvedValue({
+      organizationId: 'd-1',
+      hasOwnShop: true,
+      canRead: true,
+      canManage: true,
+      dairyStatus: 'ACTIVE',
+    })
+    mockApi.dairyStore.listProducts.mockResolvedValue({
+      categories: [{ id: 'cat-1', name: 'Paneer & Cheese', sortOrder: 3, isActive: true }],
+      summary: {
+        totalProducts: 0,
+        activeProducts: 0,
+        inactiveProducts: 0,
+        lowStockProducts: 0,
+        outOfStockProducts: 0,
+      },
+      products: [],
+    })
+    mockApi.dairyStore.createCategory.mockResolvedValue({
+      id: 'cat-new',
+      name: 'Shrikhand',
+      sortOrder: 50,
+      isActive: true,
+    })
+    mockApi.dairyStore.createProduct.mockResolvedValue({ id: 'p-3' })
+
+    renderWithClient(<DairyStoreProducts />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /manage categories/i })).toBeTruthy()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /add product/i }))
+    fireEvent.click(screen.getByRole('button', { name: /\+ new category/i }))
+    fireEvent.change(screen.getByLabelText(/new category name/i), {
+      target: { value: 'Shrikhand' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /^add$/i }))
+
+    await waitFor(() => {
+      expect(mockApi.dairyStore.createCategory).toHaveBeenCalledWith({
+        name: 'Shrikhand',
+        description: null,
+        sortOrder: undefined,
+      })
+    })
+
+    const categorySelect = document.getElementById('dairy-product-category') as HTMLSelectElement
+    await waitFor(() => {
+      expect(categorySelect.value).toBe('cat-new')
+    })
+
+    fireEvent.change(screen.getByPlaceholderText(/Fresh Malai Paneer/i), {
+      target: { value: 'Amrakhand 250g' },
+    })
+    fireEvent.change(screen.getByPlaceholderText(/PANEER-200G/i), {
+      target: { value: 'AMRA-250G' },
+    })
+    const priceInputs = document.querySelectorAll('input[type="number"]')
+    fireEvent.change(priceInputs[0]!, { target: { value: '120' } })
+    fireEvent.click(screen.getByRole('button', { name: /create product/i }))
+
+    await waitFor(() => {
+      expect(mockApi.dairyStore.createProduct).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'Amrakhand 250g',
+          sku: 'AMRA-250G',
+          categoryId: 'cat-new',
+          sellingPrice: 120,
+        })
+      )
+    })
+  })
+
+  it('allows adding and toggling categories via Manage Categories modal', async () => {
+    mockApi.dairyStore.getAccess.mockResolvedValue({
+      organizationId: 'd-1',
+      hasOwnShop: true,
+      canRead: true,
+      canManage: true,
+      dairyStatus: 'ACTIVE',
+    })
+    mockApi.dairyStore.listProducts.mockResolvedValue({
+      categories: [{ id: 'cat-1', name: 'Paneer & Cheese', sortOrder: 3, isActive: true }],
+      summary: {
+        totalProducts: 0,
+        activeProducts: 0,
+        inactiveProducts: 0,
+        lowStockProducts: 0,
+        outOfStockProducts: 0,
+      },
+      products: [],
+    })
+    mockApi.dairyStore.createCategory.mockResolvedValue({
+      id: 'cat-2',
+      name: 'Beverages',
+      sortOrder: 50,
+      isActive: true,
+    })
+    mockApi.dairyStore.updateCategory.mockResolvedValue({
+      id: 'cat-1',
+      name: 'Paneer & Cheese',
+      sortOrder: 3,
+      isActive: false,
+    })
+
+    renderWithClient(<DairyStoreProducts />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /manage categories/i })).toBeTruthy()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /manage categories/i }))
+    fireEvent.change(screen.getByPlaceholderText(/Traditional Sweets, Beverages/i), {
+      target: { value: 'Beverages' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /^add category$/i }))
+
+    await waitFor(() => {
+      expect(mockApi.dairyStore.createCategory).toHaveBeenCalledWith(
+        expect.objectContaining({ name: 'Beverages' })
+      )
+    })
+    await waitFor(() => {
+      expect(screen.getByText('Category "Beverages" added.')).toBeTruthy()
+    })
+
+    const deactivateButtons = screen.getAllByRole('button', { name: /^deactivate$/i })
+    fireEvent.click(deactivateButtons[0]!)
+    await waitFor(() => {
+      expect(mockApi.dairyStore.updateCategory).toHaveBeenCalledWith('cat-1', {
+        name: undefined,
+        description: undefined,
+        sortOrder: undefined,
+        isActive: false,
+      })
     })
   })
 })

@@ -8,6 +8,7 @@ import { paymentRouter } from '../../modules/payments/payment.routes.js';
 import { payoutService } from '../../modules/payments/payout.service.js';
 import { ensureAuthorizedSuperAdminInTenantDb, getStrictPaymentTenantDb, } from '../../modules/payments/tenant-payment-context.js';
 import { realtimePublisher } from '../../infrastructure/realtime/RealtimeEventPublisher.js';
+import { getServerNow } from '../../shared/time/serverClock.js';
 import { toPaiseHalfUp, fromPaise } from '@dfarm/shared-types';
 import { buildPdfReportBuffer } from '../../application/services/reporting/ReportPdfGenerator.js';
 import { formatReportCurrency, maskAccountNumber, maskPhoneNumber, normalizeReportLocale, tr, trStatus, } from '../../application/services/reporting/ReportLocalization.js';
@@ -592,6 +593,7 @@ router.post('/', authenticate, authorizePermission('billing:manage'), async (req
                 ? JSON.stringify(normalizedAllocations.map((a) => ({ billId: a.billId, amount: a.amount })))
                 : null;
             const initialStatus = effectiveConfirmImmediate ? 'APPROVED' : 'SUBMITTED';
+            const nowIso = getServerNow().toISOString();
             await tx.query(`INSERT INTO customer_payouts (
            id, organization_id, center_id, customer_id, amount, currency,
            payment_method, reference_number, status, notes, linked_bill_id, bill_allocations,
@@ -599,7 +601,7 @@ router.post('/', authenticate, authorizePermission('billing:manage'), async (req
          ) VALUES (
            $1, $2, $3, $4, $5, 'INR',
            $6, $7, $8, $9, $10, $11::jsonb,
-           $12, $13, $14, CASE WHEN $15 THEN NOW() ELSE NULL END, NOW(), NOW(), NOW()
+           $12, $13, $14, CASE WHEN $15 THEN $16::timestamptz ELSE NULL END, $16::timestamptz, $16::timestamptz, $16::timestamptz
          );`, [
                 payoutId,
                 organizationId,
@@ -616,6 +618,7 @@ router.post('/', authenticate, authorizePermission('billing:manage'), async (req
                 req.user.userId,
                 effectiveConfirmImmediate ? req.user.userId : null,
                 effectiveConfirmImmediate,
+                nowIso,
             ]).catch(async (err) => {
                 if (err?.code !== '42703')
                     throw err;
@@ -626,7 +629,7 @@ router.post('/', authenticate, authorizePermission('billing:manage'), async (req
            ) VALUES (
              $1, $2, $3, $4, $5, 'INR',
              $6, $7, $8, $9,
-             $10, $11, $12, CASE WHEN $13 THEN NOW() ELSE NULL END, NOW(), NOW()
+             $10, $11, $12, CASE WHEN $13 THEN $14::timestamptz ELSE NULL END, $14::timestamptz, $14::timestamptz
            );`, [
                     payoutId,
                     organizationId,
@@ -641,6 +644,7 @@ router.post('/', authenticate, authorizePermission('billing:manage'), async (req
                     req.user.userId,
                     effectiveConfirmImmediate ? req.user.userId : null,
                     effectiveConfirmImmediate,
+                    nowIso,
                 ]);
             });
             if (normalizedAllocations.length > 0) {
@@ -687,7 +691,7 @@ router.post('/', authenticate, authorizePermission('billing:manage'), async (req
                 role: req.user.role,
                 organizationId,
                 centerId,
-            }, organizationId, rawRef, new Date());
+            }, organizationId, rawRef, getServerNow());
             await tx.query(`INSERT INTO audit_logs (organization_id, center_id, user_id, action, entity_type, entity_id, new_values)
          VALUES ($1, $2, $3, 'SINGLE_PAYOUT_IMMEDIATE_SETTLEMENT', 'CUSTOMER_PAYOUT', $4, $5);`, [
                 organizationId,
