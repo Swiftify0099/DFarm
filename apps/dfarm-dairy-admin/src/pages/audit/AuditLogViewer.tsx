@@ -24,67 +24,100 @@ export const AuditLogViewer: React.FC = () => {
     queryFn: () => api.audit.getAll(),
   })
 
-  const filteredLogs = logs.filter((log) => {
+  const filteredLogs = (Array.isArray(logs) ? logs : []).filter((log) => {
+    const q = searchTerm.toLowerCase()
     const matchesSearch =
-      log.actorName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      log.details.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      log.entityId.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (log.reason && log.reason.toLowerCase().includes(searchTerm.toLowerCase()))
+      String(log.actorName ?? '').toLowerCase().includes(q) ||
+      String(log.details ?? '').toLowerCase().includes(q) ||
+      String(log.entityId ?? '').toLowerCase().includes(q) ||
+      String(log.action ?? '').toLowerCase().includes(q) ||
+      String(log.reason ?? '').toLowerCase().includes(q)
 
-    const matchesAction = actionFilter === 'ALL' || log.action === actionFilter
+    const matchesAction = actionFilter === 'ALL' || String(log.action ?? '') === actionFilter
 
     return matchesSearch && matchesAction
   })
+
+  const dynamicActionOptions = Array.from(
+    new Set([
+      'CUSTOMER_REGISTRATION_APPROVED',
+      'CUSTOMER_REGISTRATION_REJECTED',
+      'COLLECTION_RECORD_ADJUSTED',
+      'RATE_CHART_ACTIVATED',
+      'LEDGER_BALANCE_ADJUSTED',
+      'BILL_GENERATED',
+      'PAYMENT_RECORDED',
+      'BUYER_CREATED',
+      'BUYER_SUSPENDED',
+      'BUYER_REACTIVATED',
+      'ADVANCE_APPROVED',
+      'BONUS_POSTED',
+      'STORE_PRODUCT_CREATED',
+      'ORDER_STATUS_CHANGED',
+      'STATION_BLOCKED',
+      'STATION_UNBLOCKED',
+      ...(Array.isArray(logs) ? logs.map((l) => String(l.action ?? '').trim()).filter(Boolean) : []),
+    ])
+  )
 
   const columns: Column<AuditLogEntry>[] = [
     {
       key: 'timestamp',
       header: 'Timestamp',
-      render: (r) => (
-        <div className="text-xs">
-          <p className="font-semibold text-[#211B18]">{new Date(r.timestamp).toLocaleDateString()}</p>
-          <p className="text-[10px] text-[#817A75] font-mono">
-            {new Date(r.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
-          </p>
-        </div>
-      ),
+      render: (r) => {
+        const ts = r.timestamp ? new Date(r.timestamp) : null
+        const valid = ts && !Number.isNaN(ts.getTime())
+        return (
+          <div className="text-xs">
+            <p className="font-semibold text-[#211B18]">{valid ? ts.toLocaleDateString() : '—'}</p>
+            <p className="text-[10px] text-[#817A75] font-mono">
+              {valid ? ts.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '—'}
+            </p>
+          </div>
+        )
+      },
     },
     {
       key: 'actor',
       header: 'Operator / Role',
       render: (r) => (
         <div className="text-xs">
-          <p className="font-bold text-[#211B18]">{r.actorName}</p>
-          <p className="text-[10px] text-[#817A75] font-semibold">{r.actorRole.replace(/_/g, ' ')}</p>
+          <p className="font-bold text-[#211B18]">{r.actorName || 'System'}</p>
+          <p className="text-[10px] text-[#817A75] font-semibold">
+            {String(r.actorRole ?? 'SYSTEM').replace(/_/g, ' ')}
+          </p>
         </div>
       ),
     },
     {
       key: 'action',
       header: 'Action Taken',
-      render: (r) => (
-        <ClayBadge
-          variant={
-            r.action.includes('APPROVED') || r.action.includes('ACTIVATED')
-              ? 'approved'
-              : r.action.includes('REJECTED') || r.action.includes('REVOKED') || r.action.includes('DELETED')
-              ? 'rejected'
-              : 'cow'
-          }
-        >
-          {r.action}
-        </ClayBadge>
-      ),
+      render: (r) => {
+        const act = String(r.action ?? 'UNKNOWN')
+        return (
+          <ClayBadge
+            variant={
+              act.includes('APPROVED') || act.includes('ACTIVATED')
+                ? 'approved'
+                : act.includes('REJECTED') || act.includes('REVOKED') || act.includes('DELETED') || act.includes('BLOCKED')
+                ? 'rejected'
+                : 'cow'
+            }
+          >
+            {act}
+          </ClayBadge>
+        )
+      },
     },
     {
       key: 'details',
       header: 'Audit Description & Target Entity',
       render: (r) => (
         <div className="max-w-md">
-          <p className="text-xs font-semibold text-[#211B18]">{r.details}</p>
+          <p className="text-xs font-semibold text-[#211B18]">{r.details || '—'}</p>
           <div className="flex items-center gap-2 mt-0.5 text-[10px] text-[#817A75]">
             <span className="font-mono bg-[#FFF5EE] px-1.5 py-0.2 rounded border border-[#FFE9DC]">
-              {r.targetEntity}: {r.entityId}
+              {r.targetEntity || 'ENTITY'}: {r.entityId || '—'}
             </span>
             {r.reason && <span className="font-medium text-amber-900">• Reason: {r.reason}</span>}
           </div>
@@ -163,15 +196,10 @@ export const AuditLogViewer: React.FC = () => {
           />
 
           <ClaySelect
+            aria-label="Filter audit action"
             options={[
               { label: 'All Audit Actions', value: 'ALL' },
-              { label: 'CUSTOMER_REGISTRATION_APPROVED', value: 'CUSTOMER_REGISTRATION_APPROVED' },
-              { label: 'CUSTOMER_REGISTRATION_REJECTED', value: 'CUSTOMER_REGISTRATION_REJECTED' },
-              { label: 'COLLECTION_RECORD_ADJUSTED', value: 'COLLECTION_RECORD_ADJUSTED' },
-              { label: 'RATE_CHART_ACTIVATED', value: 'RATE_CHART_ACTIVATED' },
-              { label: 'LEDGER_BALANCE_ADJUSTED', value: 'LEDGER_BALANCE_ADJUSTED' },
-              { label: 'BILL_GENERATED', value: 'BILL_GENERATED' },
-              { label: 'PAYMENT_RECORDED', value: 'PAYMENT_RECORDED' },
+              ...dynamicActionOptions.map((a) => ({ label: a, value: a })),
             ]}
             value={actionFilter}
             onChange={(e) => setActionFilter(e.target.value)}

@@ -24,7 +24,7 @@ import {
 import {
   Users,
   Clock,
-  DollarSign,
+  IndianRupee,
   Activity,
   Radio,
   RefreshCw,
@@ -688,7 +688,7 @@ export const Dashboard: React.FC = () => {
             title="Today's Collection Value"
             value={`₹${Number(metrics?.totalAmount || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })}`}
             subtitle="Accredited to farmer ledgers"
-            icon={<DollarSign className="text-[#FF6A00]" size={22} />}
+            icon={<IndianRupee className="text-[#FF6A00]" size={22} />}
             iconBgColor="bg-[#FFF5EE]"
             onClick={() => navigate('/ledger')}
           />
@@ -708,7 +708,9 @@ export const Dashboard: React.FC = () => {
             subtitle={
               metrics?.degradedStationsCount || metrics?.offlineStationsCount || metrics?.blockedStationsCount
                 ? `${metrics?.degradedStationsCount || 0} degraded • ${metrics?.offlineStationsCount || 0} offline • ${metrics?.blockedStationsCount || 0} blocked`
-                : 'All collection stations operational'
+                : Number(metrics?.onlineStationsCount || 0) === 0
+                  ? 'No active collection stations registered'
+                  : 'All collection stations operational'
             }
             icon={<IotMachineVisual size={24} />}
             iconBgColor="bg-emerald-100"

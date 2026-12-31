@@ -171,7 +171,7 @@ export const Login: React.FC = () => {
             }`}
           >
             <UserCheck size={14} className="shrink-0" />
-            <span className="truncate">{t('login.staffTab')}</span>
+            <span className="leading-tight text-center">{t('login.staffTab')}</span>
           </button>
           <button
             type="button"
@@ -189,7 +189,7 @@ export const Login: React.FC = () => {
             }`}
           >
             <Users size={14} className="shrink-0" />
-            <span className="truncate">{t('login.farmerTab')}</span>
+            <span className="leading-tight text-center">{t('login.farmerTab')}</span>
           </button>
           <button
             type="button"
@@ -207,7 +207,7 @@ export const Login: React.FC = () => {
             }`}
           >
             <Layers size={14} className="shrink-0" />
-            <span className="truncate">{t('login.unifiedTab', 'Unified Sign In')}</span>
+            <span className="leading-tight text-center">{t('login.unifiedTab', 'Unified Sign In')}</span>
           </button>
         </div>
 

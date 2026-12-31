@@ -100,11 +100,13 @@ export const LiveCollectionCounter: React.FC = () => {
     let cancelled = false
     const timer = window.setTimeout(() => {
       setRatePreview((prev) => ({ ...(prev || { ratePerLiter: 0, totalAmount: 0 }), loading: true, error: undefined }))
+      const effectivePreviewFat = Number((fatVal + Number(fatOffset || 0)).toFixed(2))
+      const effectivePreviewSnf = snf ? Number((Number(snf) + Number(snfOffset || 0)).toFixed(2)) : null
       api.rateCharts
         .previewRate({
           milkCategory,
-          fat: fatVal,
-          snf: snf ? Number(snf) : null,
+          fat: effectivePreviewFat,
+          snf: effectivePreviewSnf,
           degreeValue: clr ? Number(clr) : null,
           volume: qty,
           centerId: user?.centerId || undefined,
@@ -133,7 +135,7 @@ export const LiveCollectionCounter: React.FC = () => {
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [clr, fat, isOnline, milkCategory, snf, user?.centerId, weight])
+  }, [clr, fat, fatOffset, isOnline, milkCategory, snf, snfOffset, user?.centerId, weight])
 
   const filteredCustomers = useMemo(() => {
     const q = searchCode.trim().toLowerCase()
@@ -376,7 +378,7 @@ export const LiveCollectionCounter: React.FC = () => {
               }}
               className="space-y-4"
             >
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 items-end">
                 <ClayInput label="Qty (Liters/KG)" type="number" step="0.01" min="0.1" value={weight} onChange={(e) => setWeight(e.target.value)} required />
                 <ClayInput label="FAT %" type="number" step="0.1" min="1.5" max="15" value={fat} onChange={(e) => setFat(e.target.value)} required />
                 <ClayInput label="SNF % (Optional for FAT-only)" type="number" step="0.1" value={snf} onChange={(e) => setSnf(e.target.value)} />
@@ -413,7 +415,7 @@ export const LiveCollectionCounter: React.FC = () => {
                 size="lg"
                 className="w-full"
                 isLoading={intakeMutation.isPending}
-                disabled={!isOnline || !customerId}
+                disabled={!isOnline || !customerId || intakeMutation.isPending}
               >
                 {isOnline ? 'Save Milk Collection & Post to Ledger' : 'Offline — Reconnect to Save Collection'}
               </ClayButton>
@@ -426,7 +428,7 @@ export const LiveCollectionCounter: React.FC = () => {
               <WifiOff size={16} className="text-[#4B6358]" />
             </div>
             <p className="text-xs text-[#4B6358] leading-relaxed">
-              Web portal collection submissions post directly to the backend ledger with idempotency protection and never persist unencrypted financial records to browser localStorage. For disconnected village kiosks, use the dedicated Collection PWA (`dfarm_collection_local_db` v4).
+              Web portal collection submissions post directly to the backend ledger with idempotency protection and never persist unencrypted financial records to browser localStorage. For disconnected village kiosks, use the dedicated Collection PWA (dfarm_collection_local_db v4).
             </p>
             {!isOnline && (
               <ClayAlert

@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { tenantDbManager, TenantDatabaseUnavailableError } from '../../infrastructure/database/TenantDatabaseManager.js';
 import { authenticate, authenticateSseStream } from '../middleware/authenticate.js';
+import { authorizePermission } from '../middleware/authorize.js';
 import { resolveStaffCenterScope } from '../middleware/centerScope.js';
 import { authenticatedTelemetryRateLimiter } from '../../middleware/rate-limit.js';
 import { sseTicketService } from '../../infrastructure/security/SseTicketService.js';
@@ -1032,21 +1033,10 @@ dairyAdminRoutes.get('/stations', authenticate, authenticatedTelemetryRateLimite
 // 7. BLOCK / UNBLOCK STATION ACTIONS
 // Endpoints: POST /api/v1/dairy-admin/stations/:id/block and /unblock
 // ============================================================================
-dairyAdminRoutes.post('/stations/:id/block', authenticate, async (req, res, next) => {
+dairyAdminRoutes.post('/stations/:id/block', authenticate, authorizePermission('devices:manage'), async (req, res, next) => {
     try {
-        const allowedAdminRoles = [
-            'PRIMARY_DAIRY_ADMIN',
-            'DAIRY_ADMIN',
-            'SUPER_ADMIN',
-            'DAIRY_OWNER',
-            'CENTER_MANAGER',
-        ];
-        if (!req.user || !allowedAdminRoles.includes(req.user.role)) {
-            res.status(403).json({
-                success: false,
-                errorCode: 'ROLE_UNAUTHORIZED',
-                error: 'Forbidden: You do not have administrative permissions to block stations.',
-            });
+        if (!req.user) {
+            res.status(401).json({ success: false, errorCode: 'UNAUTHORIZED', error: 'Authentication required.' });
             return;
         }
         const tenant = await resolveStrictTenantContext(req, res);
@@ -1065,12 +1055,14 @@ dairyAdminRoutes.post('/stations/:id/block', authenticate, async (req, res, next
             return;
         }
         const currentDev = existingDevRes.rows[0];
-        // Centre-scoping check for centre-restricted users
-        if (req.user.role === 'CENTER_MANAGER' && req.user.centerId && currentDev.center_id !== req.user.centerId) {
+        // Strict fail-closed center-scoping check for non-organization-wide users (fixes DA-SEC-001 / DA-BUG-005)
+        const centerScope = await resolveStaffCenterScope(req);
+        if (!centerScope.isOrganizationWide &&
+            (!currentDev.center_id || !centerScope.allowedCenterIds.includes(String(currentDev.center_id)))) {
             res.status(403).json({
                 success: false,
                 errorCode: 'CROSS_CENTER_ACCESS_DENIED',
-                error: 'Forbidden: You cannot block a station assigned to another center.',
+                error: 'Forbidden: You cannot block a station outside your assigned collection centers.',
             });
             return;
         }
@@ -1124,21 +1116,10 @@ dairyAdminRoutes.post('/stations/:id/block', authenticate, async (req, res, next
         next(err);
     }
 });
-dairyAdminRoutes.post('/stations/:id/unblock', authenticate, async (req, res, next) => {
+dairyAdminRoutes.post('/stations/:id/unblock', authenticate, authorizePermission('devices:manage'), async (req, res, next) => {
     try {
-        const allowedAdminRoles = [
-            'PRIMARY_DAIRY_ADMIN',
-            'DAIRY_ADMIN',
-            'SUPER_ADMIN',
-            'DAIRY_OWNER',
-            'CENTER_MANAGER',
-        ];
-        if (!req.user || !allowedAdminRoles.includes(req.user.role)) {
-            res.status(403).json({
-                success: false,
-                errorCode: 'ROLE_UNAUTHORIZED',
-                error: 'Forbidden: You do not have administrative permissions to unblock stations.',
-            });
+        if (!req.user) {
+            res.status(401).json({ success: false, errorCode: 'UNAUTHORIZED', error: 'Authentication required.' });
             return;
         }
         const tenant = await resolveStrictTenantContext(req, res);
@@ -1156,6 +1137,17 @@ dairyAdminRoutes.post('/stations/:id/unblock', authenticate, async (req, res, ne
             return;
         }
         const currentDev = existingDevRes.rows[0];
+        // Strict fail-closed center-scoping check BEFORE disclosing device revocation state (fixes DA-SEC-001 / DA-BUG-005)
+        const centerScope = await resolveStaffCenterScope(req);
+        if (!centerScope.isOrganizationWide &&
+            (!currentDev.center_id || !centerScope.allowedCenterIds.includes(String(currentDev.center_id)))) {
+            res.status(403).json({
+                success: false,
+                errorCode: 'CROSS_CENTER_ACCESS_DENIED',
+                error: 'Forbidden: You cannot unblock a station outside your assigned collection centers.',
+            });
+            return;
+        }
         // 2. Strict permanent revocation guard: unblock CANNOT silently restore permanently revoked credentials
         if (currentDev.status === 'REVOKED' ||
             currentDev.status === 'DECOMMISSIONED' ||
@@ -1165,15 +1157,6 @@ dairyAdminRoutes.post('/stations/:id/unblock', authenticate, async (req, res, ne
                 success: false,
                 errorCode: 'CANNOT_UNBLOCK_REVOKED_DEVICE',
                 error: `Cannot unblock station '${currentDev.device_identifier}': Hardware credentials have been permanently revoked and wiped. Device must undergo complete re-registration.`,
-            });
-            return;
-        }
-        // Centre-scoping check for centre-restricted users
-        if (req.user.role === 'CENTER_MANAGER' && req.user.centerId && currentDev.center_id !== req.user.centerId) {
-            res.status(403).json({
-                success: false,
-                errorCode: 'CROSS_CENTER_ACCESS_DENIED',
-                error: 'Forbidden: You cannot unblock a station assigned to another center.',
             });
             return;
         }

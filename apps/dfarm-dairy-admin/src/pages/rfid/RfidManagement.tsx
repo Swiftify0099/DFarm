@@ -21,7 +21,8 @@ import { CreditCard, Shield, PlusCircle, Smartphone, History, Ban } from 'lucide
 export const RfidManagement: React.FC = () => {
   const queryClient = useQueryClient()
   const { user, hasPermission } = useAuth()
-  const canManageRfid = hasPermission('MANAGE_RFID')
+  const canManageRfid = hasPermission('rfid:manage')
+  const canManageDairyDebit = hasPermission('rfid:manage_dairy_debit_cards')
 
   const [activeTab, setActiveTab] = useState<'FARMER' | 'DEBIT' | 'AUDIT'>('FARMER')
 
@@ -298,29 +299,33 @@ export const RfidManagement: React.FC = () => {
       render: (r) => (
         <div className="flex items-center justify-end gap-1.5">
           {r.status === 'ACTIVE' ? (
-            <ClayButton
-              variant="ghost"
-              size="sm"
-              className="text-red-600 hover:bg-red-50"
-              leftIcon={<Ban size={12} />}
-              onClick={() => {
-                setDebitActionStatus('REVOKED')
-                setTargetDebitCard(r)
-              }}
-            >
-              Revoke
-            </ClayButton>
+            canManageDairyDebit && (
+              <ClayButton
+                variant="ghost"
+                size="sm"
+                className="text-red-600 hover:bg-red-50"
+                leftIcon={<Ban size={12} />}
+                onClick={() => {
+                  setDebitActionStatus('REVOKED')
+                  setTargetDebitCard(r)
+                }}
+              >
+                Revoke
+              </ClayButton>
+            )
           ) : (
-            <ClayButton
-              variant="secondary"
-              size="sm"
-              onClick={() => {
-                setDebitActionStatus('ACTIVE')
-                setTargetDebitCard(r)
-              }}
-            >
-              Reactivate
-            </ClayButton>
+            canManageDairyDebit && (
+              <ClayButton
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  setDebitActionStatus('ACTIVE')
+                  setTargetDebitCard(r)
+                }}
+              >
+                Reactivate
+              </ClayButton>
+            )
           )}
         </div>
       ),
@@ -380,7 +385,7 @@ export const RfidManagement: React.FC = () => {
               Assign Farmer Card
             </ClayButton>
           )}
-          {activeTab === 'DEBIT' && canManageRfid && (
+          {activeTab === 'DEBIT' && canManageDairyDebit && (
             <ClayButton
               variant="primary"
               size="sm"

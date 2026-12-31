@@ -277,7 +277,7 @@ describe('Dairy Admin Vision OCR Timeout Recovery, Preprocessing, Lifecycle & Re
 
     const selects = container.querySelectorAll('select')
     fireEvent.change(selects[0], { target: { value: 'BUFFALO' } })
-    fireEvent.change(selects[1], { target: { value: 'center-a' } })
+    fireEvent.change(selects[2], { target: { value: 'center-a' } })
 
     const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement
     const file = new File(['fake-jpg'], 'WhatsApp Image 2026-12-04 at 8.47.08 PM.jpeg', { type: 'image/jpeg' })

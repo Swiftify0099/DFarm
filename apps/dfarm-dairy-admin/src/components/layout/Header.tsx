@@ -131,7 +131,12 @@ export const Header: React.FC<HeaderProps> = ({ onToggleMobileSidebar }) => {
           !isFarmer &&
           canReadDevices && (
             <div className="hidden md:flex items-center gap-2 px-3 py-1.5 bg-[#F7F5EB] border border-[#DDE9DC] rounded-full text-xs">
-              {offlineDevices.length === 0 ? (
+              {devices.length === 0 ? (
+                <>
+                  <WifiOff size={14} className="text-[#4B6358]" />
+                  <span className="font-semibold text-[#4B6358]">No Devices Registered</span>
+                </>
+              ) : offlineDevices.length === 0 ? (
                 <>
                   <Wifi size={14} className="text-[#245844]" />
                   <span className="font-semibold text-[#173F33]">All Devices Synced</span>
@@ -169,17 +174,23 @@ export const Header: React.FC<HeaderProps> = ({ onToggleMobileSidebar }) => {
                 <span className="text-xs text-[#4B6358]">{unreadCount} unread</span>
               </div>
               <div className="mt-2 divide-y divide-[#DDE9DC]/70 max-h-80 overflow-y-auto">
-                {notifications.map((notif) => (
-                  <div key={notif.id} className="py-3 text-left">
-                    <div className="flex items-start justify-between gap-2">
-                      <h5 className="text-xs font-bold text-[#1C2C25]">{notif.title}</h5>
-                      <span className="text-[10px] text-[#4B6358]">
-                        {new Date(notif.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                      </span>
+                {notifications.length === 0 ? (
+                  <p className="py-6 text-center text-xs text-[#4B6358]">
+                    No notifications yet.
+                  </p>
+                ) : (
+                  notifications.map((notif) => (
+                    <div key={notif.id} className="py-3 text-left">
+                      <div className="flex items-start justify-between gap-2">
+                        <h5 className="text-xs font-bold text-[#1C2C25]">{notif.title}</h5>
+                        <span className="text-[10px] text-[#4B6358]">
+                          {new Date(notif.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        </span>
+                      </div>
+                      <p className="text-xs text-[#4B6358] mt-1 leading-relaxed">{notif.message}</p>
                     </div>
-                    <p className="text-xs text-[#4B6358] mt-1 leading-relaxed">{notif.message}</p>
-                  </div>
-                ))}
+                  ))
+                )}
               </div>
             </div>
           )}

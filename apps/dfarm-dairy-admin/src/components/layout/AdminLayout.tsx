@@ -1,5 +1,5 @@
 import React, { useState, useCallback, useMemo } from 'react'
-import { Outlet, Navigate, NavLink } from 'react-router-dom'
+import { Outlet, Navigate, NavLink, useLocation } from 'react-router-dom'
 import {
   AlertTriangle,
   RefreshCw,
@@ -16,6 +16,7 @@ import {
 } from 'lucide-react'
 import { Header } from './Header'
 import { Sidebar } from './Sidebar'
+import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
 import { useAuth } from '@/context/AuthContext'
 
 export const AdminLayout: React.FC = () => {
@@ -31,6 +32,7 @@ export const AdminLayout: React.FC = () => {
     amcEntitlement,
     refreshSession,
   } = useAuth()
+  const location = useLocation()
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false)
   const [isRefreshingAmc, setIsRefreshingAmc] = useState(false)
 
@@ -186,7 +188,9 @@ export const AdminLayout: React.FC = () => {
           </div>
         )}
         <main className="flex-1 p-4 sm:p-6 lg:p-8 pb-24 lg:pb-8 max-w-7xl mx-auto w-full">
-          <Outlet />
+          <ErrorBoundary resetKey={location.pathname}>
+            <Outlet />
+          </ErrorBoundary>
         </main>
 
         {/* Mobile Bottom Navigation Bar */}

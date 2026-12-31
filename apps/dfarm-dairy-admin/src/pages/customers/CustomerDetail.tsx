@@ -45,9 +45,10 @@ export const CustomerDetail: React.FC = () => {
   const { user } = useAuth()
   const [activeTab, setActiveTab] = useState('profile')
 
-  const { data: customer, isLoading } = useQuery({
+  const { data: customer, isLoading, isError } = useQuery({
     queryKey: ['customer', id],
     queryFn: () => (id ? api.customers.getById(id) : null),
+    retry: false,
   })
 
   const { data: transactions = [] } = useQuery({
@@ -92,12 +93,29 @@ export const CustomerDetail: React.FC = () => {
   })
   const customerPayments = allPayments.filter((p) => p.customerId === id)
 
-  if (isLoading || !customer) {
+  if (isLoading) {
     return (
       <div className="p-12 text-center text-[#817A75]">
-        <div className="w-8 h-8 border-4 border-[#FF6A00] border-t-transparent rounded-full animate-spin mx-auto mb-2" />
+        <div className="w-8 h-8 border-4 border-[#173F33] border-t-transparent rounded-full animate-spin mx-auto mb-2" />
         <p className="text-sm font-semibold">Loading customer master record...</p>
       </div>
+    )
+  }
+
+  if (isError || !customer || !customer.id) {
+    return (
+      <ClayCard className="p-10 text-center space-y-3">
+        <AlertCircle size={32} className="text-rose-600 mx-auto" />
+        <h2 className="text-lg font-black text-[#1C2C25]">Customer Record Not Found</h2>
+        <p className="text-xs text-[#4B6358]">
+          The requested farmer record could not be located in this Dairy tenant (HTTP 404 or invalid identifier).
+        </p>
+        <div className="pt-2">
+          <ClayButton variant="secondary" leftIcon={<ArrowLeft size={14} />} onClick={() => navigate('/customers/directory')}>
+            Back to Customer Directory
+          </ClayButton>
+        </div>
+      </ClayCard>
     )
   }
 

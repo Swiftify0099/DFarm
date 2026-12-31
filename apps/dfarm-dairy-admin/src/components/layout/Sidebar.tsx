@@ -115,6 +115,7 @@ const STAFF_NAV_SECTIONS: NavSection[] = [
     fallbackTitle: 'Governance, Hardware & Support',
     items: [
       { labelKey: 'nav.reports', fallbackLabel: 'Reports Hub', path: '/reports', icon: <BarChart3 size={18} />, requiredAnyPermissions: ['reports:dairy_read', 'reports:read'] },
+      { labelKey: 'nav.qualityAnalytics', fallbackLabel: 'Quality Analytics', path: '/quality/analytics', icon: <TrendingUp size={18} />, requiredAnyPermissions: ['collections:read', 'collections:view_all', 'reports:dairy_read'] },
       { labelKey: 'nav.devices', fallbackLabel: 'Devices & Hardware', path: '/devices', icon: <Cpu size={18} />, requiredAnyPermissions: ['devices:read', 'devices:manage', 'collections:intake'] },
       { labelKey: 'nav.staff', fallbackLabel: 'Staff & Permissions', path: '/staff', icon: <ShieldCheck size={18} />, requiredAnyPermissions: ['dairy:read_staff', 'dairy:manage_staff', 'MANAGE_STAFF'] },
       { labelKey: 'nav.employeesHr', fallbackLabel: 'Employees & Salary', path: '/hr/employees', icon: <Users size={18} />, requiredAnyPermissions: ['dairy:read_staff', 'dairy:manage_staff', 'MANAGE_STAFF', 'accounts:cashbook_read', 'collections:adjust'] },

@@ -1,0 +1,38 @@
+Section,Key,Total,Not Run,Pass,Fail,Blocked,Not Applicable,Notes
+SUMMARY,ALL_TEST_CASES,179,179,0,0,0,0,Default NOT RUN until human execution
+PRIORITY,P0,26,26,0,0,0,0,Priority slice
+PRIORITY,P1,144,144,0,0,0,0,Priority slice
+PRIORITY,P2,9,9,0,0,0,0,Priority slice
+MODULE,MOD-01 - Public Auth, Activation & Unified Login,11,11,0,0,0,0,"Fixed bugs: 0; Open bugs: 0"
+MODULE,MOD-02 - Public Legal & Compliance Pages,2,2,0,0,0,0,"Fixed bugs: 0; Open bugs: 1"
+MODULE,MOD-03 - App Shell, Navigation, Notifications & Session,10,10,0,0,0,0,"Fixed bugs: 2; Open bugs: 0"
+MODULE,MOD-04 - Dairy Dashboard & Realtime Monitoring,8,8,0,0,0,0,"Fixed bugs: 1; Open bugs: 0"
+MODULE,MOD-05 - Dairy Profile, Timezone, SNF Formula, Sales Rates & Measurements,8,8,0,0,0,0,"Fixed bugs: 0; Open bugs: 1"
+MODULE,MOD-06 - Farmer / Customer Directory & Dossier,6,6,0,0,0,0,"Fixed bugs: 1; Open bugs: 1"
+MODULE,MOD-07 - Pending Approvals & Offline Reconciliation,5,5,0,0,0,0,"Fixed bugs: 0; Open bugs: 0"
+MODULE,MOD-08 - Milk Buyer Management,5,5,0,0,0,0,"Fixed bugs: 0; Open bugs: 0"
+MODULE,MOD-09 - Face Biometrics Lifecycle,4,4,0,0,0,0,"Fixed bugs: 0; Open bugs: 0"
+MODULE,MOD-10 - RFID Card Registry & Dairy Debit Cards,7,7,0,0,0,0,"Fixed bugs: 4; Open bugs: 0"
+MODULE,MOD-11 - Live Collection Counter, Hardware/BLE Diagnostics & Calibration Policy,6,6,0,0,0,0,"Fixed bugs: 3; Open bugs: 0"
+MODULE,MOD-12 - Collection Sessions,4,4,0,0,0,0,"Fixed bugs: 0; Open bugs: 1"
+MODULE,MOD-13 - Milk Collection & Dairy Sales Register,4,4,0,0,0,0,"Fixed bugs: 0; Open bugs: 0"
+MODULE,MOD-14 - Quality Analytics (HIDDEN ROUTE),1,1,0,0,0,0,"Fixed bugs: 1; Open bugs: 0"
+MODULE,MOD-15 - Milk Rate Charts, Manual Matrix, Vision OCR & Auto Builder,8,8,0,0,0,0,"Fixed bugs: 1; Open bugs: 1"
+MODULE,MOD-16 - Retail Milk Sales, Bulk Dispatch & Tank/Batch Inventory,14,14,0,0,0,0,"Fixed bugs: 0; Open bugs: 0"
+MODULE,MOD-17 - Farmer Advances & Loan Recovery,7,7,0,0,0,0,"Fixed bugs: 0; Open bugs: 0"
+MODULE,MOD-18 - Annual Bonus & Incentives,6,6,0,0,0,0,"Fixed bugs: 0; Open bugs: 0"
+MODULE,MOD-19 - Customer Account Ledger (Khata),2,2,0,0,0,0,"Fixed bugs: 0; Open bugs: 0"
+MODULE,MOD-20 - Milk Bills & Settlement Statements,4,4,0,0,0,0,"Fixed bugs: 1; Open bugs: 0"
+MODULE,MOD-21 - Payment Register, Settlement Batches & Union Bank Payout,6,6,0,0,0,0,"Fixed bugs: 0; Open bugs: 0"
+MODULE,MOD-22 - Cash & Bank Book,3,3,0,0,0,0,"Fixed bugs: 0; Open bugs: 1"
+MODULE,MOD-23 - Feed & Stock Inventory (incl. /feed/sales alias),7,7,0,0,0,0,"Fixed bugs: 1; Open bugs: 0"
+MODULE,MOD-24 - Dairy Store Products (hasOwnShop Gated),7,7,0,0,0,0,"Fixed bugs: 0; Open bugs: 0"
+MODULE,MOD-25 - Buyer Orders & Delivery Policy,6,6,0,0,0,0,"Fixed bugs: 0; Open bugs: 2"
+MODULE,MOD-26 - Devices, Station Monitoring & EKOMILK Calibration Panel,5,5,0,0,0,0,"Fixed bugs: 1; Open bugs: 0"
+MODULE,MOD-27 - Reports Hub & Operating Expenses,5,5,0,0,0,0,"Fixed bugs: 0; Open bugs: 0"
+MODULE,MOD-28 - Staff & Granular Permissions,5,5,0,0,0,0,"Fixed bugs: 0; Open bugs: 0"
+MODULE,MOD-29 - HR: Employees, Attendance & Payroll,6,6,0,0,0,0,"Fixed bugs: 0; Open bugs: 1"
+MODULE,MOD-30 - Audit Trail & Governance Log,2,2,0,0,0,0,"Fixed bugs: 1; Open bugs: 0"
+MODULE,MOD-31 - Support & Helpdesk,4,4,0,0,0,0,"Fixed bugs: 0; Open bugs: 0"
+MODULE,MOD-32 - Embedded Farmer Self-Service Portal (NON-ADMIN BOUNDARY),1,1,0,0,0,0,"Fixed bugs: 0; Open bugs: 0"
+TESTER,Unassigned,179,179,0,0,0,0,Assign human tester name in execution sheet

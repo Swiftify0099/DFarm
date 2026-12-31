@@ -44,15 +44,15 @@ export function isOriginAllowed(requestOrigin: string | undefined): boolean {
     return true;
   }
 
-  const isProduction = config.NODE_ENV === 'production' || process.env['NODE_ENV'] === 'production';
   const allowedOrigins = getAllowedCorsOrigins();
 
   if (allowedOrigins.includes(requestOrigin)) {
     return true;
   }
 
-  // Restrict localhost / development origins strictly to non-production environments
-  if (!isProduction) {
+  // Restrict localhost / development origins strictly to local development and test (never staging or production)
+  const runtimeEnv = (process.env['NODE_ENV'] ?? config.NODE_ENV).toLowerCase();
+  if (runtimeEnv === 'development' || runtimeEnv === 'test') {
     return true;
   }
 

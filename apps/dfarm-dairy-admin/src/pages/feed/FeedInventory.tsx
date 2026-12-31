@@ -892,54 +892,54 @@ export const FeedInventory: React.FC = () => {
       </div>
 
       {/* Feed Financial Accounting Summary Strip */}
-      {financialSummary && (
+      {financialSummary && typeof financialSummary === 'object' && !Array.isArray(financialSummary) && (
         <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3 text-xs">
           <ClayCard className="!p-3">
             <span className="text-[10px] font-bold uppercase text-[#817A75] block">Stock Valuation (WAC)</span>
             <span className="text-base font-black text-[#211B18]">
-              ₹{financialSummary.totalInventoryValueAtCost.toFixed(2)}
+              ₹{Number(financialSummary.totalInventoryValueAtCost ?? 0).toFixed(2)}
             </span>
             <span className="text-[10px] text-[#817A75] block">
-              Retail: ₹{financialSummary.totalInventoryRetailValue.toFixed(2)}
-              {financialSummary.unknownCostProductsCount > 0 ? ` • ${financialSummary.unknownCostProductsCount} unknown cost` : ''}
+              Retail: ₹{Number(financialSummary.totalInventoryRetailValue ?? 0).toFixed(2)}
+              {Number(financialSummary.unknownCostProductsCount ?? 0) > 0 ? ` • ${Number(financialSummary.unknownCostProductsCount)} unknown cost` : ''}
             </span>
           </ClayCard>
           <ClayCard className="!p-3">
             <span className="text-[10px] font-bold uppercase text-[#817A75] block">Net Sales Revenue</span>
             <span className="text-base font-black text-[#FF6A00]">
-              ₹{financialSummary.netSalesRevenue.toFixed(2)}
+              ₹{Number(financialSummary.netSalesRevenue ?? 0).toFixed(2)}
             </span>
             <span className="text-[10px] text-[#817A75] block">
-              Cash ₹{financialSummary.cashSalesRevenue.toFixed(0)} • UPI ₹{financialSummary.onlineSalesRevenue.toFixed(0)} • Credit ₹{financialSummary.ledgerDebitSalesRevenue.toFixed(0)}
+              Cash ₹{Number(financialSummary.cashSalesRevenue ?? 0).toFixed(0)} • UPI ₹{Number(financialSummary.onlineSalesRevenue ?? 0).toFixed(0)} • Credit ₹{Number(financialSummary.ledgerDebitSalesRevenue ?? 0).toFixed(0)}
             </span>
           </ClayCard>
           <ClayCard className="!p-3">
             <span className="text-[10px] font-bold uppercase text-[#817A75] block">Realized COGS &amp; Profit</span>
-            <span className={`text-base font-black ${financialSummary.grossProfit >= 0 ? 'text-emerald-700' : 'text-red-700'}`}>
-              ₹{financialSummary.grossProfit.toFixed(2)}
+            <span className={`text-base font-black ${Number(financialSummary.grossProfit ?? 0) >= 0 ? 'text-emerald-700' : 'text-red-700'}`}>
+              ₹{Number(financialSummary.grossProfit ?? 0).toFixed(2)}
             </span>
             <span className="text-[10px] text-[#817A75] block">
-              COGS: ₹{financialSummary.totalCogs.toFixed(2)} ({financialSummary.grossMarginPercent.toFixed(1)}%)
+              COGS: ₹{Number(financialSummary.totalCogs ?? 0).toFixed(2)} ({Number(financialSummary.grossMarginPercent ?? 0).toFixed(1)}%)
             </span>
           </ClayCard>
           <ClayCard className="!p-3">
             <span className="text-[10px] font-bold uppercase text-[#817A75] block">Customer Feed Dues</span>
             <span className="text-base font-black text-amber-800">
-              ₹{financialSummary.customerFeedOutstandingNet.toFixed(2)}
+              ₹{Number(financialSummary.customerFeedOutstandingNet ?? 0).toFixed(2)}
             </span>
-            <span className="text-[10px] text-[#817A75] block">Direct Repay/Ret: ₹{financialSummary.customerFeedCreditsDirect.toFixed(0)}</span>
+            <span className="text-[10px] text-[#817A75] block">Direct Repay/Ret: ₹{Number(financialSummary.customerFeedCreditsDirect ?? 0).toFixed(0)}</span>
           </ClayCard>
           <ClayCard className="!p-3">
             <span className="text-[10px] font-bold uppercase text-[#817A75] block">Supplier Payables</span>
             <span className="text-base font-black text-red-700">
-              ₹{financialSummary.supplierPayableOutstanding.toFixed(2)}
+              ₹{Number(financialSummary.supplierPayableOutstanding ?? 0).toFixed(2)}
             </span>
-            <span className="text-[10px] text-[#817A75] block">Purchases: ₹{financialSummary.totalPurchasesAmount.toFixed(0)}</span>
+            <span className="text-[10px] text-[#817A75] block">Purchases: ₹{Number(financialSummary.totalPurchasesAmount ?? 0).toFixed(0)}</span>
           </ClayCard>
           <ClayCard className="!p-3">
             <span className="text-[10px] font-bold uppercase text-[#817A75] block">Feed Treasury Balance</span>
             <span className="text-base font-black text-emerald-700">
-              ₹{financialSummary.feedTreasuryNetBalance.toFixed(2)}
+              ₹{Number(financialSummary.feedTreasuryNetBalance ?? 0).toFixed(2)}
             </span>
             <span className="text-[10px] text-[#817A75] block">Isolated from Milk Payouts</span>
           </ClayCard>

@@ -32,13 +32,27 @@ export const BillingManagement: React.FC = () => {
     enabled: Boolean(showStatementModal && selectedBill?.id),
   })
 
+  // Dynamic default fortnight based on current date (fixes DA-BUG-023)
+  const defaultFortnight = (() => {
+    const now = new Date()
+    const y = now.getFullYear()
+    const m = now.getMonth()
+    const mm = String(m + 1).padStart(2, '0')
+    const monthName = now.toLocaleString('en-US', { month: 'long' })
+    if (now.getDate() <= 15) {
+      return { start: `${y}-${mm}-01`, end: `${y}-${mm}-15`, label: `Early ${monthName} ${y} (Fortnightly)` }
+    }
+    const lastDay = new Date(y, m + 1, 0).getDate()
+    return { start: `${y}-${mm}-16`, end: `${y}-${mm}-${String(lastDay).padStart(2, '0')}`, label: `Late ${monthName} ${y} (Fortnightly)` }
+  })()
+
   // Bill Generation State
   const [targetCustomerId, setTargetCustomerId] = useState('')
-  const [periodStart, setPeriodStart] = useState('2026-11-01')
-  const [periodEnd, setPeriodEnd] = useState('2026-11-15')
+  const [periodStart, setPeriodStart] = useState(defaultFortnight.start)
+  const [periodEnd, setPeriodEnd] = useState(defaultFortnight.end)
   const [cycleType, setCycleType] = useState<'DAILY' | 'TEN_DAY' | 'FIFTEEN_DAY' | 'CALENDAR_MONTH' | 'CUSTOM_PERIOD'>('FIFTEEN_DAY')
   const [applyAdvanceRecovery, setApplyAdvanceRecovery] = useState(true)
-  const [cycleName, setCycleName] = useState('Early November 2026 (Fortnightly)')
+  const [cycleName, setCycleName] = useState(defaultFortnight.label)
   const [genError, setGenError] = useState('')
   const [cancelReason, setCancelReason] = useState('')
   const [showCancelModal, setShowCancelModal] = useState(false)

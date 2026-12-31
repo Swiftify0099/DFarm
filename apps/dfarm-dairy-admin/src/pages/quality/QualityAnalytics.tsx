@@ -43,7 +43,7 @@ export const QualityAnalytics: React.FC = () => {
   // Chart data points directly from real readings
   const chartData = useMemo(
     () =>
-      readings.map((r) => {
+      filteredReadings.map((r) => {
         const parsedTime = r.timestamp ? new Date(r.timestamp) : null
         const time =
           parsedTime && !Number.isNaN(parsedTime.getTime())
@@ -58,7 +58,7 @@ export const QualityAnalytics: React.FC = () => {
           customer: r.customerName,
         }
       }),
-    [readings]
+    [filteredReadings]
   )
 
   const columns = useMemo<Column<MilkQualityReading>[]>(
