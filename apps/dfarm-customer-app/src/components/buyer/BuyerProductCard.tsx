@@ -1,12 +1,17 @@
 import React from 'react';
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
-import { DFARM_COLORS, DFARM_RADIUS, DFARM_SHADOWS, DFARM_TYPOGRAPHY } from '../../design-system/theme';
-import { resolveBuyerImageUrl, type BuyerCatalogItem } from '../../features/buyer/buyerApi';
+import type { BuyerCatalogItem } from '../../features/buyer/buyerApi';
+import { formatPackUnit, formatRupees, getStockBadgeInfo } from '../../features/buyer/buyerFormat';
+import { getBuyerProductImageSource } from '../../features/buyer/buyerMedia';
+import { BUYER_COLORS, BUYER_RADIUS, BUYER_SHADOWS } from './buyerTheme';
 
 export interface BuyerProductCardProps {
   product: BuyerCatalogItem;
   quantityInCart: number;
-  compact?: boolean;
+  variant?: 'grid' | 'list';
+  cardWidth?: number;
+  showStockBadge?: boolean;
+  showSellerMeta?: boolean;
   onPress: () => void;
   onAdd: () => void;
   onIncrement: () => void;
@@ -16,109 +21,163 @@ export interface BuyerProductCardProps {
 export const BuyerProductCard: React.FC<BuyerProductCardProps> = ({
   product,
   quantityInCart,
-  compact = false,
+  variant = 'grid',
+  cardWidth,
+  showStockBadge = variant === 'list',
+  showSellerMeta = false,
   onPress,
   onAdd,
   onIncrement,
   onDecrement,
 }) => {
-  const imageUri = resolveBuyerImageUrl(product.imageUrl);
-  const badgeColor =
-    product.ownershipType === 'DFARM_STORE'
-      ? { bg: '#FBF0DA', fg: '#634E27' }
-      : product.ownershipType === 'DAIRY_MILK'
-        ? { bg: '#E6F2EC', fg: '#173F33' }
-        : { bg: '#EEF3EA', fg: '#245844' };
+  const imageSource = getBuyerProductImageSource(product);
+  const isMilkPouch = product.ownershipType === 'DAIRY_MILK';
+  const stockInfo = getStockBadgeInfo(product);
+  const canAdd = product.isAvailable && product.sellingPrice !== null;
+  const packLabel = formatPackUnit(product.packSize, product.unit);
+
+  const renderBadge = () => {
+    const badgeStyle =
+      stockInfo.tone === 'inStock'
+        ? styles.badgeInStock
+        : stockInfo.tone === 'lowStock'
+          ? styles.badgeLowStock
+          : styles.badgeOut;
+    const textStyle =
+      stockInfo.tone === 'inStock'
+        ? styles.badgeTextInStock
+        : stockInfo.tone === 'lowStock'
+          ? styles.badgeTextLowStock
+          : styles.badgeTextOut;
+
+    return (
+      <View style={[styles.stockBadge, badgeStyle]}>
+        <Text style={[styles.stockBadgeText, textStyle]} numberOfLines={1}>
+          {stockInfo.label}
+        </Text>
+      </View>
+    );
+  };
+
+  const renderAction = (isList: boolean) => {
+    if (quantityInCart > 0) {
+      return (
+        <View style={[styles.stepper, isList && styles.stepperList]}>
+          <Pressable
+            onPress={(e) => {
+              e.stopPropagation();
+              onDecrement();
+            }}
+            hitSlop={6}
+            style={styles.stepBtn}
+            accessibilityRole="button"
+            accessibilityLabel={`Decrease ${product.name}`}
+          >
+            <Text style={styles.stepBtnText}>−</Text>
+          </Pressable>
+          <Text style={styles.stepCount}>{quantityInCart}</Text>
+          <Pressable
+            onPress={(e) => {
+              e.stopPropagation();
+              onIncrement();
+            }}
+            hitSlop={6}
+            style={styles.stepBtn}
+            accessibilityRole="button"
+            accessibilityLabel={`Increase ${product.name}`}
+          >
+            <Text style={styles.stepBtnText}>+</Text>
+          </Pressable>
+        </View>
+      );
+    }
+
+    return (
+      <Pressable
+        disabled={!canAdd}
+        onPress={(e) => {
+          e.stopPropagation();
+          onAdd();
+        }}
+        style={[styles.addBtn, isList && styles.addBtnList, !canAdd && styles.addBtnDisabled]}
+        accessibilityRole="button"
+        accessibilityLabel={`Add ${product.name} to cart`}
+      >
+        <Text style={[styles.addBtnText, !canAdd && styles.addBtnTextDisabled]}>
+          {canAdd ? 'Add +' : 'N/A'}
+        </Text>
+      </Pressable>
+    );
+  };
+
+  if (variant === 'list') {
+    return (
+      <Pressable
+        onPress={onPress}
+        accessibilityRole="button"
+        accessibilityLabel={`${product.name} from ${product.sellerName}`}
+        style={styles.listCard}
+      >
+        <View style={[styles.listImageWrap, isMilkPouch && styles.milkImageWell]}>
+          <Image
+            source={imageSource}
+            style={styles.listImage}
+            resizeMode={isMilkPouch ? 'contain' : 'cover'}
+          />
+        </View>
+
+        <View style={styles.listBody}>
+          <View style={styles.listTopRow}>
+            <Text style={styles.listName} numberOfLines={1}>
+              {product.name}
+            </Text>
+            {showStockBadge ? renderBadge() : null}
+          </View>
+
+          <Text style={styles.listPack} numberOfLines={1}>
+            {packLabel}
+            {showSellerMeta ? ` • ${product.sellerName}` : ''}
+          </Text>
+
+          <View style={styles.listFooterRow}>
+            <Text style={styles.listPrice}>{formatRupees(product.sellingPrice)}</Text>
+            {renderAction(true)}
+          </View>
+        </View>
+      </Pressable>
+    );
+  }
 
   return (
     <Pressable
       onPress={onPress}
       accessibilityRole="button"
       accessibilityLabel={`${product.name} from ${product.sellerName}`}
-      style={[styles.card, compact && styles.cardCompact]}
+      style={[styles.gridCard, cardWidth ? { width: cardWidth } : undefined]}
     >
-      <View style={[styles.imageWrap, compact && styles.imageWrapCompact]}>
-        {imageUri ? (
-          <Image source={{ uri: imageUri }} style={styles.image} resizeMode="cover" />
-        ) : (
-          <View style={styles.imagePlaceholder}>
-            <Text style={styles.placeholderGlyph}>
-              {product.ownershipType === 'DAIRY_MILK'
-                ? '🥛'
-                : product.ownershipType === 'DFARM_STORE'
-                  ? '🧺'
-                  : '🧀'}
-            </Text>
-          </View>
-        )}
-        <View style={[styles.sellerChip, { backgroundColor: badgeColor.bg }]}>
-          <Text style={[styles.sellerChipText, { color: badgeColor.fg }]} numberOfLines={1}>
-            {product.sellerTypeLabel}
-          </Text>
-        </View>
+      <View style={styles.gridImageWrap}>
+        <Image
+          source={imageSource}
+          style={styles.gridImage}
+          resizeMode="cover"
+        />
+        {!product.isAvailable ? (
+          <View style={styles.gridBadgeOverlay}>{renderBadge()}</View>
+        ) : null}
       </View>
 
-      <View style={styles.body}>
-        <Text style={styles.name} numberOfLines={2}>
+      <View style={styles.gridBody}>
+        <Text style={styles.gridName} numberOfLines={1}>
           {product.name}
         </Text>
-        <Text style={styles.meta} numberOfLines={1}>
-          {product.packSize || product.unit} · {product.sellerName}
+        <Text style={styles.gridPack} numberOfLines={1}>
+          {packLabel}
+          {showSellerMeta ? ` • ${product.sellerName}` : ''}
         </Text>
 
-        {!product.isAvailable ? (
-          <Text style={styles.outText}>
-            {product.availabilityStatus === 'OUT_OF_STOCK' ? 'Out of stock' : 'Unavailable'}
-          </Text>
-        ) : product.isLowStock ? (
-          <Text style={styles.lowText}>Low stock</Text>
-        ) : null}
-
-        <View style={styles.footerRow}>
-          <Text style={styles.price}>
-            {product.sellingPrice !== null ? `₹${product.sellingPrice.toFixed(2)}` : 'Rate N/A'}
-          </Text>
-
-          {quantityInCart > 0 ? (
-            <View style={styles.stepper}>
-              <Pressable
-                onPress={(e) => {
-                  e.stopPropagation();
-                  onDecrement();
-                }}
-                style={styles.stepBtn}
-                accessibilityLabel={`Decrease ${product.name}`}
-              >
-                <Text style={styles.stepBtnText}>−</Text>
-              </Pressable>
-              <Text style={styles.stepCount}>{quantityInCart}</Text>
-              <Pressable
-                onPress={(e) => {
-                  e.stopPropagation();
-                  onIncrement();
-                }}
-                style={styles.stepBtn}
-                accessibilityLabel={`Increase ${product.name}`}
-              >
-                <Text style={styles.stepBtnText}>+</Text>
-              </Pressable>
-            </View>
-          ) : (
-            <Pressable
-              disabled={!product.isAvailable || product.sellingPrice === null}
-              onPress={(e) => {
-                e.stopPropagation();
-                onAdd();
-              }}
-              style={[
-                styles.addBtn,
-                (!product.isAvailable || product.sellingPrice === null) && styles.addBtnDisabled,
-              ]}
-              accessibilityLabel={`Add ${product.name} to cart`}
-            >
-              <Text style={styles.addBtnText}>ADD</Text>
-            </Pressable>
-          )}
+        <View style={styles.gridFooterRow}>
+          <Text style={styles.gridPrice}>{formatRupees(product.sellingPrice)}</Text>
+          {renderAction(false)}
         </View>
       </View>
     </Pressable>
@@ -126,121 +185,205 @@ export const BuyerProductCard: React.FC<BuyerProductCardProps> = ({
 };
 
 const styles = StyleSheet.create({
-  card: {
-    backgroundColor: DFARM_COLORS.paper,
-    borderRadius: DFARM_RADIUS.lg,
+  // Vertical grid card (Buyer Home Milk Products & Central Store)
+  gridCard: {
+    width: 164,
+    backgroundColor: BUYER_COLORS.paper,
+    borderRadius: BUYER_RADIUS.lg,
     borderWidth: 1,
-    borderColor: DFARM_COLORS.line,
+    borderColor: BUYER_COLORS.line,
+    padding: 7,
+    gap: 7,
+    ...BUYER_SHADOWS.card,
+  },
+  gridImageWrap: {
+    width: '100%',
+    height: 112,
+    borderRadius: BUYER_RADIUS.md,
+    backgroundColor: BUYER_COLORS.ivorySoft,
     overflow: 'hidden',
-    ...DFARM_SHADOWS.clayCard,
-  },
-  cardCompact: {
-    width: 172,
-  },
-  imageWrap: {
-    height: 118,
-    backgroundColor: DFARM_COLORS.sageSoft,
     position: 'relative',
   },
-  imageWrapCompact: {
-    height: 102,
+  milkImageWell: {
+    backgroundColor: '#F3F1E8',
+    paddingVertical: 2,
   },
-  image: {
+  gridImage: {
     width: '100%',
     height: '100%',
   },
-  imagePlaceholder: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  placeholderGlyph: {
-    fontSize: 32,
-  },
-  sellerChip: {
+  gridBadgeOverlay: {
     position: 'absolute',
-    top: 8,
-    left: 8,
-    maxWidth: '88%',
-    paddingHorizontal: 7,
-    paddingVertical: 3,
-    borderRadius: DFARM_RADIUS.pill,
+    top: 6,
+    left: 6,
   },
-  sellerChipText: {
-    fontSize: 10,
-    fontWeight: '800',
+  gridBody: {
+    paddingHorizontal: 2,
+    gap: 2,
   },
-  body: {
-    padding: 10,
-    gap: 4,
-  },
-  name: {
-    ...DFARM_TYPOGRAPHY.bodyMd,
-    fontWeight: '800',
-    color: DFARM_COLORS.ink,
-    minHeight: 34,
-  },
-  meta: {
-    ...DFARM_TYPOGRAPHY.bodySm,
-    fontSize: 11,
-    color: DFARM_COLORS.muted,
-  },
-  outText: {
-    fontSize: 11,
+  gridName: {
+    fontSize: 13.5,
     fontWeight: '700',
-    color: DFARM_COLORS.error,
+    color: BUYER_COLORS.ink,
+    letterSpacing: -0.2,
   },
-  lowText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: DFARM_COLORS.warning,
+  gridPack: {
+    fontSize: 11.5,
+    fontWeight: '500',
+    color: BUYER_COLORS.muted,
   },
-  footerRow: {
+  gridFooterRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     marginTop: 6,
+    gap: 6,
   },
-  price: {
-    ...DFARM_TYPOGRAPHY.h3,
-    fontSize: 15,
-    color: DFARM_COLORS.forest,
+  gridPrice: {
+    fontSize: 15.5,
     fontWeight: '800',
+    color: BUYER_COLORS.ink,
   },
+
+  // Horizontal list card (Products / Categories screen)
+  listCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: BUYER_COLORS.paper,
+    borderRadius: BUYER_RADIUS.lg,
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.line,
+    padding: 10,
+    gap: 12,
+    ...BUYER_SHADOWS.card,
+  },
+  listImageWrap: {
+    width: 82,
+    height: 82,
+    borderRadius: BUYER_RADIUS.md,
+    backgroundColor: BUYER_COLORS.ivorySoft,
+    overflow: 'hidden',
+  },
+  listImage: {
+    width: '100%',
+    height: '100%',
+  },
+  listBody: {
+    flex: 1,
+    minWidth: 0,
+    gap: 3,
+    justifyContent: 'space-between',
+  },
+  listTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  listName: {
+    flex: 1,
+    fontSize: 15.5,
+    fontWeight: '700',
+    color: BUYER_COLORS.ink,
+    letterSpacing: -0.2,
+  },
+  listPack: {
+    fontSize: 12.5,
+    fontWeight: '500',
+    color: BUYER_COLORS.muted,
+  },
+  listFooterRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 8,
+    gap: 8,
+  },
+  listPrice: {
+    fontSize: 17,
+    fontWeight: '800',
+    color: BUYER_COLORS.ink,
+  },
+
+  // Badges
+  stockBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: BUYER_RADIUS.pill,
+  },
+  badgeInStock: {
+    backgroundColor: BUYER_COLORS.sagePillBg,
+  },
+  badgeLowStock: {
+    backgroundColor: BUYER_COLORS.amberBg,
+  },
+  badgeOut: {
+    backgroundColor: BUYER_COLORS.errorBg,
+  },
+  stockBadgeText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+  },
+  badgeTextInStock: {
+    color: BUYER_COLORS.sagePillText,
+  },
+  badgeTextLowStock: {
+    color: BUYER_COLORS.amberText,
+  },
+  badgeTextOut: {
+    color: BUYER_COLORS.errorText,
+  },
+
+  // Add + button & stepper
   addBtn: {
-    paddingHorizontal: 14,
-    paddingVertical: 6,
-    borderRadius: DFARM_RADIUS.md,
-    backgroundColor: DFARM_COLORS.forest,
+    backgroundColor: BUYER_COLORS.forest,
+    paddingHorizontal: 13,
+    height: 29,
+    borderRadius: BUYER_RADIUS.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  addBtnList: {
+    paddingHorizontal: 18,
+    height: 32,
   },
   addBtnDisabled: {
-    backgroundColor: DFARM_COLORS.line,
+    backgroundColor: BUYER_COLORS.lineSoft,
   },
   addBtnText: {
     color: '#FFFFFF',
-    fontSize: 11,
-    fontWeight: '800',
-    letterSpacing: 0.5,
+    fontSize: 12,
+    fontWeight: '700',
+    letterSpacing: 0.1,
+  },
+  addBtnTextDisabled: {
+    color: BUYER_COLORS.muted,
   },
   stepper: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: DFARM_COLORS.forest,
-    borderRadius: DFARM_RADIUS.md,
-    paddingHorizontal: 4,
-    paddingVertical: 2,
+    backgroundColor: BUYER_COLORS.forest,
+    borderRadius: BUYER_RADIUS.pill,
+    height: 29,
+    paddingHorizontal: 5,
     gap: 8,
   },
+  stepperList: {
+    height: 32,
+    paddingHorizontal: 8,
+    gap: 10,
+  },
   stepBtn: {
-    width: 22,
-    height: 22,
+    width: 20,
+    height: 24,
     alignItems: 'center',
     justifyContent: 'center',
   },
   stepBtnText: {
     color: '#FFFFFF',
     fontSize: 16,
-    fontWeight: '800',
+    fontWeight: '700',
+    lineHeight: 18,
   },
   stepCount: {
     color: '#FFFFFF',

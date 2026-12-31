@@ -1,41 +1,56 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  Image,
   Pressable,
   RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { LinearGradient } from 'expo-linear-gradient';
 import { useRouter } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
 import {
-  ClayBadge,
-  ClayButton,
-  ClayCard,
-  DFARM_COLORS,
-  DFARM_RADIUS,
-  DFARM_SHADOWS,
-  DFARM_TYPOGRAPHY,
-} from '../../design-system';
-import { BellIcon } from '../../assets/vectors/DashboardIcons';
-import { NavProfileIcon } from '../../assets/vectors/NavAssets';
+  BuyerArrowRightIcon,
+  BuyerAvatarCircle,
+  BuyerBellIcon,
+  BuyerChevronDownIcon,
+  BuyerChevronRightIcon,
+  BuyerLocationPinIcon,
+} from '../../components/buyer/BuyerIcons';
 import { BuyerProductCard } from '../../components/buyer/BuyerProductCard';
+import { DFarmCircularEmblem } from '../../components/buyer/BuyerSellerEmblem';
+import {
+  BUYER_COLORS,
+  BUYER_RADIUS,
+  BUYER_SHADOWS,
+  BUYER_SPACING,
+} from '../../components/buyer/buyerTheme';
 import { useAuth } from '../../features/auth/useAuth';
 import { buyerApi, type BuyerCatalogItem } from '../../features/buyer/buyerApi';
 import { useBuyerCartStore } from '../../features/buyer/buyerCartStore';
-import { useCustomerTranslation } from '../../features/i18n/useCustomerLanguage';
+import { formatRupees } from '../../features/buyer/buyerFormat';
+import { BUYER_MEDIA, getBuyerProductImageSource } from '../../features/buyer/buyerMedia';
+
+interface HeroSlide {
+  key: string;
+  headline: string;
+  ctaLabel: string;
+  routeParams: Record<string, string>;
+}
 
 export default function BuyerHomeScreen() {
   const router = useRouter();
+  const { width: windowWidth } = useWindowDimensions();
   const { session } = useAuth();
-  const { t } = useCustomerTranslation();
   const [cartNotice, setCartNotice] = useState<string | null>(null);
+  const [heroSlideIdx, setHeroSlideIdx] = useState(0);
 
   const items = useBuyerCartStore((s) => s.items);
-  const recentlyViewed = useBuyerCartStore((s) => s.recentlyViewed);
   const addItem = useBuyerCartStore((s) => s.addItem);
   const setQuantity = useBuyerCartStore((s) => s.setQuantity);
 
@@ -53,8 +68,52 @@ export default function BuyerHomeScreen() {
     staleTime: 30000,
   });
 
+  const notifQuery = useQuery({
+    queryKey: ['buyerNotifications', session?.dairyId],
+    queryFn: () => buyerApi.getNotifications(),
+    enabled: Boolean(session?.token),
+    staleTime: 30000,
+  });
+
   const activeAddress =
     addressesQuery.data?.find((a) => a.isDefault) || addressesQuery.data?.[0] || null;
+  const unreadCount = notifQuery.data?.unreadCount || 0;
+  const catalog = homeQuery.data;
+
+  const contentWidth = Math.min(windowWidth, 560) - BUYER_SPACING.screenX * 2;
+  const milkCardWidth = Math.max(146, Math.floor((contentWidth - BUYER_SPACING.cardGap) / 2));
+
+  const heroSlides = useMemo<HeroSlide[]>(() => {
+    const slides: HeroSlide[] = [
+      {
+        key: 'freshness',
+        headline: 'Freshness\nat your doorstep',
+        ctaLabel: 'Shop Now',
+        routeParams: {},
+      },
+      {
+        key: 'milk',
+        headline: `${catalog?.dairy.name ? 'Pure Milk from' : 'Fresh Dairy Milk'}\n${catalog?.dairy.name || 'your selected Dairy'}`,
+        ctaLabel: 'Explore Milk',
+        routeParams: { store: 'DAIRY_MILK' },
+      },
+      {
+        key: 'central',
+        headline: 'DFarm Central\nStore Essentials',
+        ctaLabel: 'Browse Store',
+        routeParams: { store: 'DFARM_STORE' },
+      },
+    ];
+    return slides;
+  }, [catalog?.dairy.name]);
+
+  const activeHero = heroSlides[heroSlideIdx] || heroSlides[0]!;
+
+  const locationDisplay = activeAddress
+    ? activeAddress.state
+      ? `${activeAddress.city}, ${activeAddress.state.slice(0, 2).toUpperCase()}`
+      : activeAddress.city
+    : session?.dairyName || 'Select Location';
 
   const getQtyInCart = (product: BuyerCatalogItem): number => {
     const key = `${product.ownershipType}:${product.id.toLowerCase()}`;
@@ -63,64 +122,87 @@ export default function BuyerHomeScreen() {
 
   const handleAdd = (product: BuyerCatalogItem) => {
     const res = addItem(product, 1);
-    if (!res.ok && res.message) {
-      setCartNotice(res.message);
-    } else {
-      setCartNotice(null);
-    }
+    setCartNotice(!res.ok && res.message ? res.message : null);
   };
 
   const handleStep = (product: BuyerCatalogItem, delta: number) => {
     const key = `${product.ownershipType}:${product.id.toLowerCase()}`;
-    const cur = getQtyInCart(product);
-    const res = setQuantity(key, cur + delta);
-    if (!res.ok && res.message) {
-      setCartNotice(res.message);
-    } else {
-      setCartNotice(null);
-    }
+    const res = setQuantity(key, getQtyInCart(product) + delta);
+    setCartNotice(!res.ok && res.message ? res.message : null);
   };
 
   const openProduct = (product: BuyerCatalogItem) => {
     router.push(`/(buyer)/product/${product.ownershipType}/${product.id}` as any);
   };
 
-  const catalog = homeQuery.data;
+  const hasOwnShop = catalog?.dairy.hasOwnShop === true && catalog?.dairyStore.enabled === true;
+
+  const categoryTiles = [
+    {
+      key: 'milk',
+      label: 'Milk',
+      bg: '#F3F1E8',
+      image: BUYER_MEDIA.cowMilk,
+      params: { store: 'DAIRY_MILK' },
+    },
+    {
+      key: 'dairy-products',
+      label: 'Dairy\nProducts',
+      bg: BUYER_COLORS.catDairyBg,
+      image: BUYER_MEDIA.catDairy,
+      params: hasOwnShop ? { store: 'DAIRY_STORE' } : { store: 'ALL' },
+    },
+    {
+      key: 'groceries',
+      label: 'Groceries',
+      bg: BUYER_COLORS.catGroceriesBg,
+      image: BUYER_MEDIA.catGroceries,
+      params: { store: 'DFARM_STORE' },
+    },
+    {
+      key: 'others',
+      label: 'Others',
+      bg: BUYER_COLORS.catOthersBg,
+      image: BUYER_MEDIA.catOthers,
+      params: { store: 'ALL' },
+    },
+  ];
 
   return (
     <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
-      {/* Compact Header: Selected Address, Notifications, Profile */}
-      <View style={styles.header}>
+      {/* Top Location + Notifications + Avatar Header */}
+      <View style={styles.topHeader}>
         <Pressable
           onPress={() => router.push('/(buyer)/addresses' as any)}
-          style={styles.addressTap}
+          style={styles.locationBtn}
           accessibilityRole="button"
-          accessibilityLabel="Select delivery address"
+          accessibilityLabel="Select delivery location"
         >
-          <Text style={styles.addressLabel}>
-            {activeAddress ? `📍 ${activeAddress.label}` : '📍 Delivery Address'}
+          <BuyerLocationPinIcon size={18} color={BUYER_COLORS.forest} />
+          <Text style={styles.locationText} numberOfLines={1}>
+            {locationDisplay}
           </Text>
-          <Text style={styles.addressLine} numberOfLines={1}>
-            {activeAddress
-              ? `${activeAddress.houseBuilding}, ${activeAddress.streetArea}, ${activeAddress.city}`
-              : 'Tap to add or select address'}
-          </Text>
+          <BuyerChevronDownIcon size={15} color={BUYER_COLORS.ink} />
         </Pressable>
 
-        <View style={styles.headerIcons}>
+        <View style={styles.topActions}>
           <Pressable
             onPress={() => router.push('/(buyer)/notifications' as any)}
-            style={styles.iconBtn}
+            style={styles.bellBtn}
+            accessibilityRole="button"
             accessibilityLabel="Notifications"
           >
-            <BellIcon size={19} color={DFARM_COLORS.forest} />
+            <BuyerBellIcon size={21} color={BUYER_COLORS.ink} />
+            {unreadCount > 0 ? <View style={styles.unreadDot} /> : null}
           </Pressable>
+
           <Pressable
             onPress={() => router.push('/(buyer)/profile' as any)}
-            style={styles.iconBtn}
+            style={styles.avatarBtn}
+            accessibilityRole="button"
             accessibilityLabel="Profile"
           >
-            <NavProfileIcon size={19} color={DFARM_COLORS.forest} />
+            <BuyerAvatarCircle size={34} darkBg />
           </Pressable>
         </View>
       </View>
@@ -134,200 +216,169 @@ export default function BuyerHomeScreen() {
             onRefresh={() => {
               homeQuery.refetch();
               addressesQuery.refetch();
+              notifQuery.refetch();
             }}
-            tintColor={DFARM_COLORS.forest}
+            tintColor={BUYER_COLORS.forest}
           />
         }
       >
-        {/* Search Entry */}
-        <Pressable
-          onPress={() => router.push('/(buyer)/explore' as any)}
-          style={styles.searchBar}
-          accessibilityRole="button"
-          accessibilityLabel="Search milk and dairy products"
-        >
-          <Text style={styles.searchPlaceholder}>
-            Search milk, curd, paneer, ghee & more...
-          </Text>
-        </Pressable>
+        {/* Centered DFarm Branding Row */}
+        <View style={styles.brandRow}>
+          <DFarmCircularEmblem size={44} />
+          <View style={styles.brandTextCol}>
+            <Text style={styles.brandTitle}>DFarm</Text>
+            <Text style={styles.brandTagline}>Pure • Fresh • Healthy</Text>
+          </View>
+        </View>
 
-        {/* Neutral Delivery Availability Notice (NEVER falsely promises delivery) */}
-        <View style={styles.deliveryNotice}>
-          <Text style={styles.deliveryNoticeText}>
-            {catalog?.deliveryNotice || 'Delivery availability will be confirmed at checkout.'}
-          </Text>
+        {/* Hero Freshness Banner */}
+        <View style={styles.heroWrap}>
+          <View style={[styles.heroCard, { width: contentWidth }]}>
+            <Image
+              source={BUYER_MEDIA.heroFreshness}
+              style={styles.heroImage}
+              resizeMode="cover"
+            />
+            <LinearGradient
+              colors={['rgba(16, 44, 34, 0.78)', 'rgba(16, 44, 34, 0.42)', 'rgba(16, 44, 34, 0.0)']}
+              start={{ x: 0, y: 0.5 }}
+              end={{ x: 0.85, y: 0.5 }}
+              style={styles.heroScrim}
+            />
+            <View style={styles.heroContent}>
+              <Text style={styles.heroHeadline}>{activeHero.headline}</Text>
+              <Pressable
+                onPress={() =>
+                  router.push({
+                    pathname: '/(buyer)/explore',
+                    params: activeHero.routeParams,
+                  } as any)
+                }
+                style={styles.heroCta}
+                accessibilityRole="button"
+                accessibilityLabel={activeHero.ctaLabel}
+              >
+                <Text style={styles.heroCtaText}>{activeHero.ctaLabel}</Text>
+                <BuyerArrowRightIcon size={14} color={BUYER_COLORS.forest} />
+              </Pressable>
+            </View>
+          </View>
+
+          <View style={styles.dotsRow}>
+            {heroSlides.map((slide, idx) => (
+              <Pressable
+                key={slide.key}
+                onPress={() => setHeroSlideIdx(idx)}
+                hitSlop={8}
+                accessibilityLabel={`Banner slide ${idx + 1}`}
+                style={[styles.dot, idx === heroSlideIdx && styles.dotActive]}
+              />
+            ))}
+          </View>
         </View>
 
         {cartNotice ? (
           <View style={styles.alertBox}>
             <Text style={styles.alertText}>{cartNotice}</Text>
-            <Pressable onPress={() => setCartNotice(null)}>
+            <Pressable onPress={() => setCartNotice(null)} hitSlop={8}>
               <Text style={styles.alertDismiss}>OK</Text>
             </Pressable>
           </View>
         ) : null}
 
+        {/* Shop by Category */}
+        <View style={styles.section}>
+          <View style={styles.sectionHeader}>
+            <Text style={styles.sectionTitle}>Shop by Category</Text>
+            <Pressable
+              onPress={() => router.push('/(buyer)/explore' as any)}
+              style={styles.seeAllBtn}
+              hitSlop={8}
+            >
+              <Text style={styles.seeAllText}>See All</Text>
+              <BuyerChevronRightIcon size={14} color={BUYER_COLORS.forest} />
+            </Pressable>
+          </View>
+
+          <View style={styles.catGrid}>
+            {categoryTiles.map((tile) => (
+              <Pressable
+                key={tile.key}
+                onPress={() =>
+                  router.push({ pathname: '/(buyer)/explore', params: tile.params } as any)
+                }
+                style={styles.catItem}
+                accessibilityRole="button"
+                accessibilityLabel={`Browse ${tile.label.replace('\n', ' ')}`}
+              >
+                <View style={[styles.catBox, { backgroundColor: tile.bg }]}>
+                  <Image source={tile.image} style={styles.catImg} resizeMode="cover" />
+                </View>
+                <Text style={styles.catLabel} numberOfLines={2}>
+                  {tile.label}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        </View>
+
         {homeQuery.isLoading ? (
-          <View style={styles.centerBox}>
-            <ActivityIndicator size="large" color={DFARM_COLORS.forest} />
-            <Text style={styles.mutedText}>Loading catalogue...</Text>
+          <View style={styles.loadingBox}>
+            <ActivityIndicator size="large" color={BUYER_COLORS.forest} />
+            <Text style={styles.mutedText}>Loading catalogue…</Text>
           </View>
         ) : homeQuery.isError ? (
-          <ClayCard variant="inset" style={styles.errorCard}>
-            <Text style={styles.sectionTitle}>Unable to load catalogue</Text>
+          <View style={styles.errorCard}>
+            <Text style={styles.errorTitle}>Unable to load catalogue</Text>
             <Text style={styles.mutedText}>
-              {(homeQuery.error as any)?.message || 'Check your internet connection and retry.'}
+              {(homeQuery.error as any)?.message || 'Check your connection and retry.'}
             </Text>
-            <ClayButton title="Retry" variant="primary" size="sm" onPress={() => homeQuery.refetch()} />
-          </ClayCard>
+            <Pressable onPress={() => homeQuery.refetch()} style={styles.retryBtn}>
+              <Text style={styles.retryBtnText}>Retry</Text>
+            </Pressable>
+          </View>
         ) : catalog ? (
           <>
-            {/* Banners: Rendered ONLY if real backend banners exist */}
-            {Array.isArray(catalog.banners) && catalog.banners.length > 0 ? (
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.hRow}>
-                {catalog.banners.map((_b, idx) => (
-                  <View key={idx} style={styles.bannerCard} />
-                ))}
-              </ScrollView>
-            ) : null}
-
-            {/* Dairy Identity Banner */}
-            <ClayCard variant="raised" style={styles.dairyStrip}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.dairyEyebrow}>{t('buyerContextBadge')}</Text>
-                <Text style={styles.dairyName}>{catalog.dairy.name}</Text>
-                <Text style={styles.mutedSmall}>
-                  Fresh milk directly from your dairy + DFarm Central Store essentials
-                </Text>
-              </View>
-              <ClayBadge
-                label={catalog.dairy.hasOwnShop ? 'Shop Enabled' : 'Milk + DFarm'}
-                variant="forest"
-              />
-            </ClayCard>
-
-            {/* Category Shortcuts */}
-            {catalog.categories.length > 0 ? (
-              <View style={styles.section}>
-                <Text style={styles.sectionTitle}>Categories</Text>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.hRow}>
-                  <Pressable
-                    onPress={() => router.push({ pathname: '/(buyer)/explore', params: { store: 'DAIRY_MILK' } } as any)}
-                    style={styles.catChip}
-                  >
-                    <Text style={styles.catChipText}>Fresh Milk</Text>
-                  </Pressable>
-                  {catalog.categories.map((cat) => (
-                    <Pressable
-                      key={cat.slug}
-                      onPress={() =>
-                        router.push({ pathname: '/(buyer)/explore', params: { category: cat.slug } } as any)
-                      }
-                      style={styles.catChip}
-                    >
-                      <Text style={styles.catChipText}>{cat.name}</Text>
-                    </Pressable>
-                  ))}
-                </ScrollView>
-              </View>
-            ) : null}
-
-            {/* A. Dairy Milk Section — ALWAYS shown regardless of hasOwnShop */}
+            {/* Milk Products — ALWAYS shown regardless of hasOwnShop */}
             <View style={styles.section}>
               <View style={styles.sectionHeader}>
-                <View>
-                  <Text style={styles.sectionTitle}>Fresh Dairy Milk</Text>
-                  <Text style={styles.mutedSmall}>Sold by {catalog.dairy.name}</Text>
+                <View style={styles.titleWithSub}>
+                  <Text style={styles.sectionTitle}>Milk Products</Text>
+                  <Text style={styles.sellerSub}>{catalog.dairy.name}</Text>
                 </View>
                 <Pressable
                   onPress={() =>
-                    router.push({ pathname: '/(buyer)/explore', params: { store: 'DAIRY_MILK' } } as any)
+                    router.push({
+                      pathname: '/(buyer)/explore',
+                      params: { store: 'DAIRY_MILK' },
+                    } as any)
                   }
+                  style={styles.seeAllBtn}
+                  hitSlop={8}
                 >
-                  <Text style={styles.seeAll}>See all</Text>
+                  <Text style={styles.seeAllText}>See All</Text>
+                  <BuyerChevronRightIcon size={14} color={BUYER_COLORS.forest} />
                 </Pressable>
               </View>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.hRow}>
-                {catalog.dairyMilk.map((item) => (
-                  <BuyerProductCard
-                    key={`${item.ownershipType}:${item.id}`}
-                    product={item}
-                    compact
-                    quantityInCart={getQtyInCart(item)}
-                    onPress={() => openProduct(item)}
-                    onAdd={() => handleAdd(item)}
-                    onIncrement={() => handleStep(item, 1)}
-                    onDecrement={() => handleStep(item, -1)}
-                  />
-                ))}
-              </ScrollView>
-            </View>
 
-            {/* B. Dairy Store Section — HIDDEN COMPLETELY when hasOwnShop === false */}
-            {catalog.dairyStore.enabled ? (
-              <View style={styles.section}>
-                <View style={styles.sectionHeader}>
-                  <View>
-                    <Text style={styles.sectionTitle}>{catalog.dairy.name} Store</Text>
-                    <Text style={styles.mutedSmall}>Dairy-owned products</Text>
-                  </View>
-                  <Pressable
-                    onPress={() =>
-                      router.push({ pathname: '/(buyer)/explore', params: { store: 'DAIRY_STORE' } } as any)
-                    }
-                  >
-                    <Text style={styles.seeAll}>See all</Text>
-                  </Pressable>
+              {catalog.dairyMilk.length === 0 ? (
+                <View style={styles.emptyCard}>
+                  <Text style={styles.mutedText}>
+                    Fresh milk offerings will appear once configured by {catalog.dairy.name}.
+                  </Text>
                 </View>
-                {catalog.dairyStore.products.length === 0 ? (
-                  <ClayCard variant="inset" style={styles.emptyCard}>
-                    <Text style={styles.mutedText}>No additional dairy products available right now.</Text>
-                  </ClayCard>
-                ) : (
-                  <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.hRow}>
-                    {catalog.dairyStore.products.map((item) => (
-                      <BuyerProductCard
-                        key={`${item.ownershipType}:${item.id}`}
-                        product={item}
-                        compact
-                        quantityInCart={getQtyInCart(item)}
-                        onPress={() => openProduct(item)}
-                        onAdd={() => handleAdd(item)}
-                        onIncrement={() => handleStep(item, 1)}
-                        onDecrement={() => handleStep(item, -1)}
-                      />
-                    ))}
-                  </ScrollView>
-                )}
-              </View>
-            ) : null}
-
-            {/* C. DFarm Central Store Section — ALWAYS independent of hasOwnShop */}
-            <View style={styles.section}>
-              <View style={styles.sectionHeader}>
-                <View>
-                  <Text style={styles.sectionTitle}>DFarm Central Store</Text>
-                  <Text style={styles.mutedSmall}>Fulfilled by DFarm</Text>
-                </View>
-                <Pressable
-                  onPress={() =>
-                    router.push({ pathname: '/(buyer)/explore', params: { store: 'DFARM_STORE' } } as any)
-                  }
-                >
-                  <Text style={styles.seeAll}>See all</Text>
-                </Pressable>
-              </View>
-              {catalog.centralStore.products.length === 0 ? (
-                <ClayCard variant="inset" style={styles.emptyCard}>
-                  <Text style={styles.mutedText}>Central Store products will appear here once published.</Text>
-                </ClayCard>
               ) : (
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.hRow}>
-                  {catalog.centralStore.products.map((item) => (
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.hRow}
+                >
+                  {catalog.dairyMilk.map((item) => (
                     <BuyerProductCard
                       key={`${item.ownershipType}:${item.id}`}
                       product={item}
-                      compact
+                      variant="grid"
+                      cardWidth={milkCardWidth}
                       quantityInCart={getQtyInCart(item)}
                       onPress={() => openProduct(item)}
                       onAdd={() => handleAdd(item)}
@@ -339,16 +390,110 @@ export default function BuyerHomeScreen() {
               )}
             </View>
 
-            {/* Recently Viewed (real local browsing history only) */}
-            {recentlyViewed.length > 0 ? (
+            {/* Dairy Store — ONLY visible when hasOwnShop === true */}
+            {catalog.dairyStore.enabled ? (
               <View style={styles.section}>
-                <Text style={styles.sectionTitle}>Recently Viewed</Text>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.hRow}>
-                  {recentlyViewed.map((item) => (
+                <View style={styles.sectionHeader}>
+                  <View style={styles.titleWithSub}>
+                    <Text style={styles.sectionTitle}>Dairy Store</Text>
+                    <Text style={styles.sellerSub}>{catalog.dairy.name}</Text>
+                  </View>
+                  <Pressable
+                    onPress={() =>
+                      router.push({
+                        pathname: '/(buyer)/explore',
+                        params: { store: 'DAIRY_STORE' },
+                      } as any)
+                    }
+                    style={styles.seeAllBtn}
+                    hitSlop={8}
+                  >
+                    <Text style={styles.seeAllText}>See All</Text>
+                    <BuyerChevronRightIcon size={14} color={BUYER_COLORS.forest} />
+                  </Pressable>
+                </View>
+
+                {catalog.dairyStore.products.length === 0 ? (
+                  <View style={styles.emptyCard}>
+                    <Text style={styles.mutedText}>
+                      No additional dairy products available right now.
+                    </Text>
+                  </View>
+                ) : (
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={styles.hRow}
+                  >
+                    {catalog.dairyStore.products.map((item) => (
+                      <Pressable
+                        key={`${item.ownershipType}:${item.id}`}
+                        onPress={() => openProduct(item)}
+                        style={styles.miniStoreCard}
+                        accessibilityRole="button"
+                        accessibilityLabel={item.name}
+                      >
+                        <View style={styles.miniImgWrap}>
+                          <Image
+                            source={getBuyerProductImageSource(item)}
+                            style={styles.miniImg}
+                            resizeMode="cover"
+                          />
+                        </View>
+                        <Text style={styles.miniName} numberOfLines={1}>
+                          {item.name}
+                        </Text>
+                        <Text style={styles.miniPrice}>{formatRupees(item.sellingPrice)}</Text>
+                      </Pressable>
+                    ))}
+                  </ScrollView>
+                )}
+              </View>
+            ) : null}
+
+            {/* DFarm Central Store — Independent of hasOwnShop */}
+            <View style={styles.section}>
+              <View style={styles.sectionHeader}>
+                <View style={styles.centralHeaderLeft}>
+                  <DFarmCircularEmblem size={26} />
+                  <View>
+                    <Text style={styles.sectionTitle}>DFarm Central Store</Text>
+                    <Text style={styles.sellerSub}>Fulfilled by DFarm</Text>
+                  </View>
+                </View>
+                <Pressable
+                  onPress={() =>
+                    router.push({
+                      pathname: '/(buyer)/explore',
+                      params: { store: 'DFARM_STORE' },
+                    } as any)
+                  }
+                  style={styles.seeAllBtn}
+                  hitSlop={8}
+                >
+                  <Text style={styles.seeAllText}>See All</Text>
+                  <BuyerChevronRightIcon size={14} color={BUYER_COLORS.forest} />
+                </Pressable>
+              </View>
+
+              {catalog.centralStore.products.length === 0 ? (
+                <View style={styles.emptyCard}>
+                  <Text style={styles.mutedText}>
+                    Central Store products will appear here once published.
+                  </Text>
+                </View>
+              ) : (
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.hRow}
+                >
+                  {catalog.centralStore.products.map((item) => (
                     <BuyerProductCard
-                      key={`recent:${item.ownershipType}:${item.id}`}
+                      key={`${item.ownershipType}:${item.id}`}
                       product={item}
-                      compact
+                      variant="grid"
+                      cardWidth={milkCardWidth}
                       quantityInCart={getQtyInCart(item)}
                       onPress={() => openProduct(item)}
                       onAdd={() => handleAdd(item)}
@@ -357,22 +502,15 @@ export default function BuyerHomeScreen() {
                     />
                   ))}
                 </ScrollView>
-              </View>
-            ) : null}
+              )}
+            </View>
 
-            {/* Quick Subscriptions Shell Link */}
-            <Pressable
-              onPress={() => router.push('/(buyer)/subscriptions' as any)}
-              style={styles.subCard}
-            >
-              <View style={{ flex: 1 }}>
-                <Text style={styles.subTitle}>Daily Milk Subscriptions</Text>
-                <Text style={styles.mutedSmall}>
-                  Recurring delivery setup will be enabled in the next rollout phase.
-                </Text>
-              </View>
-              <ClayBadge label="Coming Soon" variant="brass" />
-            </Pressable>
+            {/* Neutral Delivery Notice */}
+            <View style={styles.deliveryNote}>
+              <Text style={styles.deliveryNoteText}>
+                {catalog.deliveryNotice || 'Delivery availability will be confirmed at checkout.'}
+              </Text>
+            </View>
           </>
         ) : null}
       </ScrollView>
@@ -381,96 +519,339 @@ export default function BuyerHomeScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: DFARM_COLORS.ivory },
-  header: {
+  container: {
+    flex: 1,
+    backgroundColor: BUYER_COLORS.ivory,
+  },
+  topHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    backgroundColor: DFARM_COLORS.paper,
-    borderBottomWidth: 1,
-    borderBottomColor: DFARM_COLORS.line,
+    paddingHorizontal: BUYER_SPACING.screenX,
+    paddingTop: 6,
+    paddingBottom: 6,
     gap: 10,
   },
-  addressTap: { flex: 1 },
-  addressLabel: { ...DFARM_TYPOGRAPHY.bodySm, fontWeight: '800', color: DFARM_COLORS.forest },
-  addressLine: { ...DFARM_TYPOGRAPHY.bodySm, fontSize: 12, color: DFARM_COLORS.muted },
-  headerIcons: { flexDirection: 'row', gap: 8 },
-  iconBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: DFARM_COLORS.ivory,
-    borderWidth: 1,
-    borderColor: DFARM_COLORS.line,
+  locationBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    flex: 1,
+    minHeight: 38,
+  },
+  locationText: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: BUYER_COLORS.ink,
+    letterSpacing: -0.2,
+    flexShrink: 1,
+  },
+  topActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  bellBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  unreadDot: {
+    position: 'absolute',
+    top: 7,
+    right: 8,
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: BUYER_COLORS.badgeRed,
+    borderWidth: 1.2,
+    borderColor: BUYER_COLORS.ivory,
+  },
+  avatarBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  scrollContent: { padding: 14, paddingBottom: 110, gap: 14 },
-  searchBar: {
-    backgroundColor: DFARM_COLORS.paper,
-    borderRadius: DFARM_RADIUS.lg,
-    borderWidth: 1,
-    borderColor: DFARM_COLORS.line,
+  scrollContent: {
+    paddingHorizontal: BUYER_SPACING.screenX,
+    paddingBottom: 24,
+    gap: 13,
+  },
+  brandRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 9,
+    marginTop: -2,
+    marginBottom: -2,
+  },
+  brandTextCol: {
+    alignItems: 'flex-start',
+  },
+  brandTitle: {
+    fontSize: 25,
+    fontWeight: '800',
+    color: BUYER_COLORS.forest,
+    letterSpacing: -0.6,
+    lineHeight: 27,
+  },
+  brandTagline: {
+    fontSize: 10.5,
+    fontWeight: '600',
+    color: BUYER_COLORS.inkMuted,
+    letterSpacing: 0.3,
+  },
+  heroWrap: {
+    alignItems: 'center',
+    gap: 8,
+  },
+  heroCard: {
+    height: 146,
+    borderRadius: BUYER_RADIUS.lg,
+    overflow: 'hidden',
+    backgroundColor: BUYER_COLORS.forest,
+    position: 'relative',
+    ...BUYER_SHADOWS.cardRaised,
+  },
+  heroImage: {
+    width: '100%',
+    height: '100%',
+  },
+  heroScrim: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+  },
+  heroContent: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    bottom: 0,
+    width: '66%',
+    justifyContent: 'center',
+    paddingLeft: 18,
+    gap: 14,
+  },
+  heroHeadline: {
+    color: '#FFFFFF',
+    fontSize: 20.5,
+    fontWeight: '800',
+    lineHeight: 25,
+    letterSpacing: -0.3,
+  },
+  heroCta: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 6,
+    backgroundColor: '#FFFFFF',
     paddingHorizontal: 14,
-    paddingVertical: 12,
-    ...DFARM_SHADOWS.clayCard,
+    paddingVertical: 7,
+    borderRadius: BUYER_RADIUS.pill,
   },
-  searchPlaceholder: { ...DFARM_TYPOGRAPHY.bodyMd, color: DFARM_COLORS.muted },
-  deliveryNotice: {
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: DFARM_RADIUS.md,
-    backgroundColor: DFARM_COLORS.brassPale,
-    borderWidth: 1,
-    borderColor: DFARM_COLORS.brassBorder,
+  heroCtaText: {
+    color: BUYER_COLORS.forest,
+    fontSize: 12,
+    fontWeight: '700',
   },
-  deliveryNoticeText: { fontSize: 12, fontWeight: '600', color: DFARM_COLORS.brassInk },
+  dotsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  dot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: '#CFCFC5',
+  },
+  dotActive: {
+    width: 14,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: BUYER_COLORS.forest,
+  },
   alertBox: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    padding: 10,
-    borderRadius: DFARM_RADIUS.md,
-    backgroundColor: '#FDECEA',
+    backgroundColor: BUYER_COLORS.errorBg,
     borderWidth: 1,
-    borderColor: '#F2C0BB',
+    borderColor: BUYER_COLORS.errorBorder,
+    borderRadius: BUYER_RADIUS.md,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
   },
-  alertText: { fontSize: 12, fontWeight: '600', color: DFARM_COLORS.error, flex: 1 },
-  alertDismiss: { fontSize: 12, fontWeight: '800', color: DFARM_COLORS.error, marginLeft: 10 },
-  centerBox: { paddingVertical: 40, alignItems: 'center', gap: 10 },
-  errorCard: { padding: 16, gap: 10 },
-  dairyStrip: { flexDirection: 'row', alignItems: 'center', padding: 14, gap: 10 },
-  dairyEyebrow: { fontSize: 10, fontWeight: '800', letterSpacing: 0.7, color: DFARM_COLORS.brassInk, textTransform: 'uppercase' },
-  dairyName: { ...DFARM_TYPOGRAPHY.h2, fontSize: 18, color: DFARM_COLORS.forest },
-  section: { gap: 10 },
-  sectionHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  sectionTitle: { ...DFARM_TYPOGRAPHY.h3, color: DFARM_COLORS.ink },
-  seeAll: { ...DFARM_TYPOGRAPHY.bodySm, fontWeight: '800', color: DFARM_COLORS.evergreen },
-  mutedText: { ...DFARM_TYPOGRAPHY.bodySm, color: DFARM_COLORS.muted },
-  mutedSmall: { ...DFARM_TYPOGRAPHY.bodySm, fontSize: 11, color: DFARM_COLORS.muted },
-  hRow: { gap: 10, paddingRight: 10 },
-  bannerCard: { width: 260, height: 110, borderRadius: DFARM_RADIUS.lg, backgroundColor: DFARM_COLORS.sageSoft },
-  catChip: {
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: DFARM_RADIUS.pill,
-    backgroundColor: DFARM_COLORS.paper,
-    borderWidth: 1,
-    borderColor: DFARM_COLORS.line,
+  alertText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: '600',
+    color: BUYER_COLORS.errorText,
   },
-  catChipText: { ...DFARM_TYPOGRAPHY.bodySm, fontWeight: '700', color: DFARM_COLORS.forest },
-  emptyCard: { padding: 14 },
-  subCard: {
+  alertDismiss: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: BUYER_COLORS.errorText,
+    marginLeft: 8,
+  },
+  section: {
+    gap: 10,
+  },
+  sectionHeader: {
     flexDirection: 'row',
     alignItems: 'center',
-    padding: 14,
-    gap: 10,
-    backgroundColor: DFARM_COLORS.paper,
-    borderRadius: DFARM_RADIUS.lg,
-    borderWidth: 1,
-    borderColor: DFARM_COLORS.brassBorder,
+    justifyContent: 'space-between',
   },
-  subTitle: { ...DFARM_TYPOGRAPHY.bodyMd, fontWeight: '800', color: DFARM_COLORS.ink },
+  titleWithSub: {
+    gap: 1,
+  },
+  centralHeaderLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  sectionTitle: {
+    fontSize: 16.5,
+    fontWeight: '700',
+    color: BUYER_COLORS.ink,
+    letterSpacing: -0.2,
+  },
+  sellerSub: {
+    fontSize: 11,
+    fontWeight: '500',
+    color: BUYER_COLORS.muted,
+  },
+  seeAllBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+  },
+  seeAllText: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: BUYER_COLORS.forest,
+  },
+  catGrid: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  catItem: {
+    flex: 1,
+    alignItems: 'center',
+    gap: 6,
+  },
+  catBox: {
+    width: '100%',
+    aspectRatio: 1,
+    borderRadius: BUYER_RADIUS.md,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: 'rgba(23, 63, 51, 0.05)',
+  },
+  catImg: {
+    width: '100%',
+    height: '100%',
+  },
+  catLabel: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: BUYER_COLORS.ink,
+    textAlign: 'center',
+    lineHeight: 14,
+  },
+  hRow: {
+    gap: BUYER_SPACING.cardGap,
+    paddingRight: 4,
+  },
+  miniStoreCard: {
+    width: 88,
+    gap: 4,
+  },
+  miniImgWrap: {
+    width: 88,
+    height: 82,
+    borderRadius: BUYER_RADIUS.md,
+    backgroundColor: BUYER_COLORS.paper,
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.line,
+    overflow: 'hidden',
+    ...BUYER_SHADOWS.card,
+  },
+  miniImg: {
+    width: '100%',
+    height: '100%',
+  },
+  miniName: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: BUYER_COLORS.ink,
+  },
+  miniPrice: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: BUYER_COLORS.forest,
+  },
+  loadingBox: {
+    paddingVertical: 32,
+    alignItems: 'center',
+    gap: 10,
+  },
+  errorCard: {
+    backgroundColor: BUYER_COLORS.paper,
+    borderRadius: BUYER_RADIUS.lg,
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.errorBorder,
+    padding: 16,
+    gap: 8,
+    alignItems: 'flex-start',
+  },
+  errorTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: BUYER_COLORS.ink,
+  },
+  retryBtn: {
+    backgroundColor: BUYER_COLORS.forest,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: BUYER_RADIUS.pill,
+  },
+  retryBtnText: {
+    color: '#FFFFFF',
+    fontSize: 12.5,
+    fontWeight: '700',
+  },
+  emptyCard: {
+    backgroundColor: BUYER_COLORS.paper,
+    borderRadius: BUYER_RADIUS.md,
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.line,
+    padding: 14,
+  },
+  mutedText: {
+    fontSize: 12.5,
+    color: BUYER_COLORS.muted,
+  },
+  deliveryNote: {
+    backgroundColor: BUYER_COLORS.amberBg,
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.amberBorder,
+    borderRadius: BUYER_RADIUS.md,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+  },
+  deliveryNoteText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: BUYER_COLORS.amberText,
+    textAlign: 'center',
+  },
 });

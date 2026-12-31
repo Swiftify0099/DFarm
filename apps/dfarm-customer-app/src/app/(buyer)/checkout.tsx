@@ -1,16 +1,29 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Image,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  ClayBadge,
-  ClayButton,
-  ClayCard,
-  DFARM_COLORS,
-  DFARM_RADIUS,
-  DFARM_TYPOGRAPHY,
-} from '../../design-system';
+  BuyerAlertCircleIcon,
+  BuyerCheckCircleIcon,
+  BuyerLocationPinIcon,
+} from '../../components/buyer/BuyerIcons';
+import { BuyerScreenHeader } from '../../components/buyer/BuyerScreenHeader';
+import { BuyerSellerEmblem } from '../../components/buyer/BuyerSellerEmblem';
+import {
+  BUYER_COLORS,
+  BUYER_RADIUS,
+  BUYER_SHADOWS,
+  BUYER_SPACING,
+} from '../../components/buyer/buyerTheme';
 import { useAuth } from '../../features/auth/useAuth';
 import {
   buyerApi,
@@ -18,6 +31,8 @@ import {
   type BuyerPaymentMethod,
 } from '../../features/buyer/buyerApi';
 import { useBuyerCartStore } from '../../features/buyer/buyerCartStore';
+import { formatPackUnit, formatRupees } from '../../features/buyer/buyerFormat';
+import { getBuyerProductImageSource } from '../../features/buyer/buyerMedia';
 
 function buildIdempotencyKey(): string {
   const rand = Math.random().toString(36).slice(2, 10);
@@ -67,7 +82,6 @@ export default function BuyerCheckoutScreen() {
     [items]
   );
 
-  // Reset idempotency key and price confirmation whenever checkout inputs change.
   const inputFingerprint = JSON.stringify({
     addressId: activeAddress?.id || null,
     quoteItems,
@@ -94,7 +108,6 @@ export default function BuyerCheckoutScreen() {
 
   const quote = quoteQuery.data || null;
 
-  // Auto-select the first actually available server-reported payment method.
   useEffect(() => {
     if (!quote) return;
     const options = quote.availablePaymentMethods || [];
@@ -124,7 +137,7 @@ export default function BuyerCheckoutScreen() {
       clearCart();
       qc.invalidateQueries({ queryKey: ['buyerCheckouts'] });
       qc.invalidateQueries({ queryKey: ['buyerNotifications'] });
-      qc.invalidateQueries({ queryKey: ['buyerHomeCatalog'] });
+      qc.invalidateQueries({ queryKey: ['buyerCatalogHome'] });
       setIdempotencyKey(buildIdempotencyKey());
       router.replace({
         pathname: '/(buyer)/orders' as any,
@@ -132,7 +145,9 @@ export default function BuyerCheckoutScreen() {
       });
     },
     onError: (err: any) => {
-      setActionError(getApiErrorMessage(err, 'Unable to place order. Please review your cart and try again.'));
+      setActionError(
+        getApiErrorMessage(err, 'Unable to place order. Please review your cart and try again.')
+      );
       if (err?.response?.data?.error?.code === 'PRICE_CHANGED_RECONFIRM_REQUIRED') {
         quoteQuery.refetch();
       }
@@ -141,7 +156,9 @@ export default function BuyerCheckoutScreen() {
 
   const removeUndeliverableSellerItems = (group: BuyerCheckoutSellerQuote) => {
     const productKeys = new Set(
-      group.items.map((x) => `${String(x.sourceType).toUpperCase()}:${String(x.productId).toLowerCase()}`)
+      group.items.map(
+        (x) => `${String(x.sourceType).toUpperCase()}:${String(x.productId).toLowerCase()}`
+      )
     );
     for (const cartItem of items) {
       if (productKeys.has(cartItem.key)) {
@@ -161,196 +178,234 @@ export default function BuyerCheckoutScreen() {
       !quoteQuery.isFetching
   );
 
+  const imageLookupByKey = useMemo(() => {
+    const map = new Map<string, string | null>();
+    for (const item of items) {
+      map.set(item.key, item.imageUrl);
+    }
+    return map;
+  }, [items]);
+
   return (
-    <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
-      <View style={styles.header}>
-        <Pressable onPress={() => router.back()} style={styles.backBtn}>
-          <Text style={styles.backText}>← Cart</Text>
-        </Pressable>
-        <Text style={styles.title}>Checkout</Text>
-        <Pressable onPress={() => quoteQuery.refetch()} style={styles.backBtn}>
-          <Text style={styles.backText}>Refresh</Text>
-        </Pressable>
-      </View>
+    <SafeAreaView style={styles.container} edges={['top', 'left', 'right', 'bottom']}>
+      <BuyerScreenHeader
+        title="Checkout Review"
+        onBack={() => (router.canGoBack() ? router.back() : router.replace('/(buyer)/cart' as any))}
+        rightElement={
+          quote ? (
+            <Pressable
+              onPress={() => quoteQuery.refetch()}
+              style={styles.refreshBtn}
+              hitSlop={8}
+            >
+              <Text style={styles.refreshText}>Refresh</Text>
+            </Pressable>
+          ) : null
+        }
+      />
 
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-        {/* Delivery Address */}
-        <ClayCard variant="raised" style={styles.card}>
-          <View style={styles.rowBetween}>
-            <Text style={styles.sectionTitle}>Delivery Address</Text>
-            <Pressable onPress={() => router.push('/(buyer)/addresses' as any)}>
-              <Text style={styles.link}>{activeAddress ? 'Change' : 'Add'}</Text>
-            </Pressable>
+        {/* Delivery Address Card */}
+        <View style={styles.addressCard}>
+          <View style={styles.addressLeft}>
+            <View style={styles.pinWrap}>
+              <BuyerLocationPinIcon size={20} color={BUYER_COLORS.forest} focused />
+            </View>
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text style={styles.addressHeading}>Delivery Address</Text>
+              <Text style={styles.addressBody} numberOfLines={2}>
+                {activeAddress
+                  ? activeAddress.formattedAddress
+                  : 'Add or select a delivery address to confirm coverage.'}
+              </Text>
+            </View>
           </View>
-          {activeAddress ? (
-            <>
-              <ClayBadge label={`${activeAddress.label} · ${activeAddress.pinCode}`} variant="forest" />
-              <Text style={styles.bodyBold}>{activeAddress.formattedAddress}</Text>
-            </>
-          ) : (
-            <Text style={styles.muted}>Add or select a delivery address to check seller delivery coverage.</Text>
-          )}
-        </ClayCard>
+          <Pressable
+            onPress={() => router.push('/(buyer)/addresses' as any)}
+            hitSlop={8}
+            accessibilityRole="button"
+          >
+            <Text style={styles.changeLink}>{activeAddress ? 'Change' : 'Add'}</Text>
+          </Pressable>
+        </View>
 
         {items.length === 0 ? (
-          <ClayCard variant="raised" style={styles.card}>
-            <Text style={styles.bodyBold}>Your cart is empty</Text>
-            <ClayButton
-              title="Browse Products"
-              variant="primary"
-              size="md"
+          <View style={styles.card}>
+            <Text style={styles.sectionTitle}>Your cart is empty</Text>
+            <Text style={styles.muted}>Add milk or store products before checking out.</Text>
+            <Pressable
               onPress={() => router.replace('/(buyer)/explore' as any)}
-            />
-          </ClayCard>
+              style={styles.secondaryCta}
+            >
+              <Text style={styles.secondaryCtaText}>Browse Products</Text>
+            </Pressable>
+          </View>
         ) : quoteQuery.isLoading ? (
-          <ClayCard variant="raised" style={styles.card}>
-            <ActivityIndicator size="small" color={DFARM_COLORS.forest} />
-            <Text style={styles.muted}>Calculating authoritative quote and verifying PIN delivery coverage…</Text>
-          </ClayCard>
-        ) : quoteQuery.isError ? (
-          <ClayCard variant="inset" style={styles.errorCard}>
-            <ClayBadge label="Quote Error" variant="error" />
-            <Text style={styles.errorText}>
-              {getApiErrorMessage(quoteQuery.error, 'Could not fetch checkout quote from the server.')}
+          <View style={styles.loadingCard}>
+            <ActivityIndicator size="small" color={BUYER_COLORS.forest} />
+            <Text style={styles.muted}>
+              Calculating authoritative quote and checking PIN delivery coverage…
             </Text>
-            <ClayButton title="Retry Quote" variant="secondary" size="sm" onPress={() => quoteQuery.refetch()} />
-          </ClayCard>
+          </View>
+        ) : quoteQuery.isError ? (
+          <View style={styles.errorCard}>
+            <Text style={styles.errorTitle}>Unable to calculate quote</Text>
+            <Text style={styles.errorText}>
+              {getApiErrorMessage(quoteQuery.error, 'Could not fetch checkout quote from server.')}
+            </Text>
+            <Pressable onPress={() => quoteQuery.refetch()} style={styles.retryBtn}>
+              <Text style={styles.retryBtnText}>Retry Quote</Text>
+            </Pressable>
+          </View>
         ) : quote ? (
           <>
-            {/* Blocking Reasons */}
-            {!quote.canProceed && quote.blockingReasons.length > 0 && (
-              <ClayCard variant="inset" style={styles.errorCard}>
-                <ClayBadge label="Action Required" variant="error" />
+            {!quote.canProceed && quote.blockingReasons.length > 0 ? (
+              <View style={styles.errorCard}>
+                <Text style={styles.errorTitle}>Action required</Text>
                 {quote.blockingReasons.map((reason, idx) => (
                   <Text key={idx} style={styles.errorText}>
                     • {reason}
                   </Text>
                 ))}
-              </ClayCard>
-            )}
+              </View>
+            ) : null}
 
-            {/* Seller Groups */}
-            {quote.sellerGroups.map((group) => {
-              const activeSlot = selectedSlots[group.sellerType] || group.selectedSlotCode;
-              return (
-                <ClayCard key={`${group.sellerType}:${group.sellerId}`} variant="raised" style={styles.card}>
-                  <View style={styles.rowBetween}>
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.sectionTitle}>{group.sellerName}</Text>
-                      <Text style={styles.tiny}>
-                        {group.sellerType === 'DFARM_STORE'
-                          ? 'Separate order fulfilled by DFarm Central Store'
-                          : 'Separate order fulfilled by your Dairy'}
+            {/* Items from N Sellers */}
+            <Text style={styles.sectionHeading}>
+              Items from {quote.sellerGroups.length} Seller{quote.sellerGroups.length > 1 ? 's' : ''}
+            </Text>
+
+            <View style={styles.groupsCard}>
+              {quote.sellerGroups.map((group, groupIdx) => {
+                const activeSlot = selectedSlots[group.sellerType] || group.selectedSlotCode;
+                return (
+                  <View
+                    key={`${group.sellerType}:${group.sellerId}`}
+                    style={[
+                      styles.sellerBlock,
+                      groupIdx > 0 && styles.sellerBlockDivider,
+                    ]}
+                  >
+                    <View style={styles.sellerTopRow}>
+                      {group.isDeliverable ? (
+                        <BuyerCheckCircleIcon size={20} color={BUYER_COLORS.forest} />
+                      ) : (
+                        <BuyerAlertCircleIcon size={20} color={BUYER_COLORS.errorText} />
+                      )}
+                      <BuyerSellerEmblem ownershipType={group.sellerType} size={24} />
+                      <Text style={styles.sellerTitle} numberOfLines={1}>
+                        {group.sellerName}
                       </Text>
                     </View>
-                    <ClayBadge
-                      label={group.isDeliverable ? 'PIN Covered' : 'Not Serviceable'}
-                      variant={group.isDeliverable ? 'forest' : 'error'}
-                    />
-                  </View>
 
-                  {!group.isDeliverable && (
-                    <View style={styles.undeliverableBox}>
-                      <Text style={styles.errorText}>
-                        {group.undeliverableReason || `Delivery unavailable to PIN ${quote.addressPinCode}.`}
-                      </Text>
-                      <ClayButton
-                        title={`Remove ${group.sellerName} Items`}
-                        variant="secondary"
-                        size="sm"
-                        onPress={() => removeUndeliverableSellerItems(group)}
-                      />
-                    </View>
-                  )}
-
-                  {group.items.map((item) => (
-                    <View key={`${item.sourceType}:${item.productId}`} style={styles.itemRow}>
-                      <View style={{ flex: 1 }}>
-                        <Text style={styles.itemText}>
-                          {item.quantity} × {item.name} ({item.packSize || item.unit})
+                    {!group.isDeliverable ? (
+                      <View style={styles.undeliverableBox}>
+                        <Text style={styles.errorText}>
+                          {group.undeliverableReason ||
+                            `Delivery unavailable to PIN ${quote.addressPinCode}.`}
                         </Text>
-                        {item.priceChanged && item.expectedUnitPrice !== null && (
-                          <Text style={styles.warnText}>
-                            Price changed: ₹{item.expectedUnitPrice.toFixed(2)} → ₹{item.unitPrice.toFixed(2)}
+                        <Pressable
+                          onPress={() => removeUndeliverableSellerItems(group)}
+                          style={styles.removeSellerBtn}
+                        >
+                          <Text style={styles.removeSellerText}>
+                            Remove {group.sellerName} Items
                           </Text>
-                        )}
-                        {item.issue && <Text style={styles.errorText}>{item.issue}</Text>}
+                        </Pressable>
                       </View>
-                      <Text style={styles.itemPrice}>₹{item.lineTotal.toFixed(2)}</Text>
-                    </View>
-                  ))}
+                    ) : null}
 
-                  {/* Per-Seller Delivery Slots */}
-                  {group.availableSlots.length > 0 && (
-                    <View style={{ gap: 6 }}>
-                      <Text style={styles.label}>Delivery Slot</Text>
-                      <View style={styles.slotRow}>
-                        {group.availableSlots.map((slot) => {
-                          const selected = activeSlot === slot.code;
-                          return (
-                            <Pressable
-                              key={slot.code}
-                              onPress={() =>
-                                setSelectedSlots((prev) => ({ ...prev, [group.sellerType]: slot.code }))
-                              }
-                              style={[styles.slotChip, selected && styles.slotChipSelected]}
-                            >
-                              <Text style={[styles.slotChipText, selected && styles.slotChipTextSelected]}>
-                                {slot.label}
+                    <View style={styles.lineItemsWrap}>
+                      {group.items.map((item) => {
+                        const key = `${String(item.sourceType).toUpperCase()}:${String(item.productId).toLowerCase()}`;
+                        return (
+                          <View key={key} style={styles.lineItemRow}>
+                            <Image
+                              source={getBuyerProductImageSource({
+                                imageUrl: imageLookupByKey.get(key) || null,
+                                name: item.name,
+                                ownershipType: item.sourceType,
+                              })}
+                              style={styles.lineThumb}
+                              resizeMode={item.sourceType === 'DAIRY_MILK' ? 'contain' : 'cover'}
+                            />
+                            <View style={{ flex: 1 }}>
+                              <Text style={styles.lineItemName} numberOfLines={1}>
+                                {item.name} {formatPackUnit(item.packSize, item.unit)}
+                                {item.quantity > 1 ? ` × ${item.quantity}` : ''}
                               </Text>
-                            </Pressable>
-                          );
-                        })}
-                      </View>
+                              {item.priceChanged && item.expectedUnitPrice !== null ? (
+                                <Text style={styles.warnText}>
+                                  Updated: {formatRupees(item.expectedUnitPrice)} →{' '}
+                                  {formatRupees(item.unitPrice)}
+                                </Text>
+                              ) : null}
+                              {item.issue ? <Text style={styles.errorText}>{item.issue}</Text> : null}
+                            </View>
+                            <Text style={styles.lineItemPrice}>{formatRupees(item.lineTotal)}</Text>
+                          </View>
+                        );
+                      })}
                     </View>
-                  )}
 
-                  <View style={styles.rowBetween}>
-                    <Text style={styles.muted}>Seller Subtotal</Text>
-                    <Text style={styles.bodyBold}>₹{group.subtotal.toFixed(2)}</Text>
+                    {group.availableSlots.length > 0 ? (
+                      <View style={styles.slotSection}>
+                        <Text style={styles.slotLabel}>Delivery Slot</Text>
+                        <View style={styles.slotRow}>
+                          {group.availableSlots.map((slot) => {
+                            const selected = activeSlot === slot.code;
+                            return (
+                              <Pressable
+                                key={slot.code}
+                                onPress={() =>
+                                  setSelectedSlots((prev) => ({
+                                    ...prev,
+                                    [group.sellerType]: slot.code,
+                                  }))
+                                }
+                                style={[styles.slotChip, selected && styles.slotChipSelected]}
+                              >
+                                <Text
+                                  style={[
+                                    styles.slotChipText,
+                                    selected && styles.slotChipTextSelected,
+                                  ]}
+                                >
+                                  {slot.label}
+                                </Text>
+                              </Pressable>
+                            );
+                          })}
+                        </View>
+                      </View>
+                    ) : null}
                   </View>
-                  {group.deliveryCharge > 0 && (
-                    <View style={styles.rowBetween}>
-                      <Text style={styles.muted}>Delivery Charge</Text>
-                      <Text style={styles.bodyBold}>₹{group.deliveryCharge.toFixed(2)}</Text>
-                    </View>
-                  )}
-                  {group.taxAmount > 0 && (
-                    <View style={styles.rowBetween}>
-                      <Text style={styles.muted}>Tax</Text>
-                      <Text style={styles.bodyBold}>₹{group.taxAmount.toFixed(2)}</Text>
-                    </View>
-                  )}
-                  <View style={styles.rowBetween}>
-                    <Text style={styles.bodyBold}>Seller Order Total</Text>
-                    <Text style={styles.bodyBold}>₹{group.totalAmount.toFixed(2)}</Text>
-                  </View>
-                </ClayCard>
-              );
-            })}
+                );
+              })}
+            </View>
 
             {/* Price-Change Reconfirmation */}
-            {quote.hasPriceChanges && (
-              <ClayCard variant="inset" style={styles.warnBox}>
+            {quote.hasPriceChanges ? (
+              <View style={styles.warnCard}>
                 <Text style={styles.warnTitle}>Price Updated</Text>
-                <Text style={styles.muted}>
-                  One or more items have an updated server price. Please confirm to continue with the refreshed total.
+                <Text style={styles.warnDesc}>
+                  One or more items have an updated server price. Confirm to proceed with the refreshed total.
                 </Text>
                 <Pressable
                   onPress={() => setPriceConfirmed((v) => !v)}
                   style={styles.confirmRow}
                 >
                   <View style={[styles.checkbox, priceConfirmed && styles.checkboxChecked]}>
-                    {priceConfirmed && <Text style={styles.checkMark}>✓</Text>}
+                    {priceConfirmed ? <Text style={styles.checkMark}>✓</Text> : null}
                   </View>
-                  <Text style={styles.bodyBold}>I accept the updated authoritative prices</Text>
+                  <Text style={styles.confirmText}>I accept the updated prices</Text>
                 </Pressable>
-              </ClayCard>
-            )}
+              </View>
+            ) : null}
 
-            {/* Payment Methods */}
-            <ClayCard variant="raised" style={styles.card}>
-              <Text style={styles.sectionTitle}>Payment Method</Text>
+            {/* Payment Options */}
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>Payment Options</Text>
               {quote.availablePaymentMethods.map((opt) => {
                 const selected = paymentMethod === opt.method && opt.available;
                 return (
@@ -359,177 +414,481 @@ export default function BuyerCheckoutScreen() {
                     disabled={!opt.available}
                     onPress={() => opt.available && setPaymentMethod(opt.method)}
                     style={[
-                      styles.payOption,
-                      selected && styles.payOptionSelected,
-                      !opt.available && styles.payOptionDisabled,
+                      styles.payRow,
+                      selected && styles.payRowSelected,
+                      !opt.available && styles.payRowDisabled,
                     ]}
                   >
+                    <View style={[styles.radioOuter, selected && styles.radioOuterSelected]}>
+                      {selected ? <View style={styles.radioInner} /> : null}
+                    </View>
                     <View style={{ flex: 1 }}>
-                      <Text style={[styles.bodyBold, !opt.available && { color: DFARM_COLORS.muted }]}>
+                      <Text style={styles.payTitle}>
                         {opt.method === 'COD' ? 'Cash on Delivery (COD)' : 'Online Payment'}
                       </Text>
-                      {!opt.available && opt.reason && (
-                        <Text style={styles.tiny}>{opt.reason}</Text>
-                      )}
-                      {opt.available && opt.method === 'COD' && (
-                        <Text style={styles.tiny}>Pay each seller directly on delivery confirmation.</Text>
-                      )}
+                      <Text style={styles.paySub}>
+                        {opt.available
+                          ? opt.method === 'COD'
+                            ? 'Pay each seller directly on delivery confirmation.'
+                            : 'Complete payment securely via configured gateway.'
+                          : opt.reason || 'Not configured right now.'}
+                      </Text>
                     </View>
-                    <ClayBadge
-                      label={opt.available ? (selected ? 'Selected' : 'Available') : 'Unavailable'}
-                      variant={opt.available ? (selected ? 'forest' : 'sage') : 'brass'}
-                    />
+                    <View
+                      style={[
+                        styles.payPill,
+                        opt.available
+                          ? selected
+                            ? styles.payPillActive
+                            : styles.payPillAvail
+                          : styles.payPillOff,
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.payPillText,
+                          opt.available
+                            ? selected
+                              ? styles.payPillTextActive
+                              : styles.payPillTextAvail
+                            : styles.payPillTextOff,
+                        ]}
+                      >
+                        {opt.available ? (selected ? 'Selected' : 'Available') : 'Unavailable'}
+                      </Text>
+                    </View>
                   </Pressable>
                 );
               })}
-            </ClayCard>
+            </View>
 
-            {/* Authoritative Summary */}
-            <ClayCard variant="raised" style={styles.card}>
-              <Text style={styles.sectionTitle}>Authoritative Order Summary</Text>
-              <View style={styles.rowBetween}>
-                <Text style={styles.muted}>Items Subtotal</Text>
-                <Text style={styles.bodyBold}>₹{quote.grandSubtotal.toFixed(2)}</Text>
+            {/* Price Summary */}
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>Price Summary</Text>
+              <View style={styles.sumRow}>
+                <Text style={styles.sumLabel}>Items Total</Text>
+                <Text style={styles.sumVal}>{formatRupees(quote.grandSubtotal)}</Text>
               </View>
-              {quote.grandDeliveryCharge > 0 && (
-                <View style={styles.rowBetween}>
-                  <Text style={styles.muted}>Configured Delivery Charges</Text>
-                  <Text style={styles.bodyBold}>₹{quote.grandDeliveryCharge.toFixed(2)}</Text>
-                </View>
-              )}
-              {quote.grandTaxAmount > 0 && (
-                <View style={styles.rowBetween}>
-                  <Text style={styles.muted}>Configured Taxes</Text>
-                  <Text style={styles.bodyBold}>₹{quote.grandTaxAmount.toFixed(2)}</Text>
-                </View>
-              )}
-              <View style={styles.rowBetween}>
-                <Text style={styles.bodyBold}>Grand Total ({quote.sellerGroups.length} seller order(s))</Text>
-                <Text style={styles.total}>₹{quote.grandTotal.toFixed(2)}</Text>
+              <View style={styles.sumRow}>
+                <Text style={styles.sumLabel}>Delivery Charges</Text>
+                <Text style={styles.sumVal}>{formatRupees(quote.grandDeliveryCharge)}</Text>
               </View>
+              {quote.grandTaxAmount > 0 ? (
+                <View style={styles.sumRow}>
+                  <Text style={styles.sumLabel}>Taxes</Text>
+                  <Text style={styles.sumVal}>{formatRupees(quote.grandTaxAmount)}</Text>
+                </View>
+              ) : null}
+              <View style={styles.divider} />
+              <View style={styles.sumRow}>
+                <Text style={styles.totalLabel}>Total Amount</Text>
+                <Text style={styles.totalVal}>{formatRupees(quote.grandTotal)}</Text>
+              </View>
+            </View>
 
-              {actionError && <Text style={styles.errorText}>{actionError}</Text>}
-
-              <ClayButton
-                title={
-                  placeMutation.isPending
-                    ? 'Placing Order…'
-                    : paymentMethod
-                      ? `Place Order · ₹${quote.grandTotal.toFixed(2)} (${paymentMethod})`
-                      : 'Select Eligible Payment Method'
-                }
-                variant="primary"
-                size="lg"
-                disabled={!canPlace}
-                onPress={() => placeMutation.mutate()}
-              />
-              <Text style={styles.tiny}>
-                One checkout automatically creates separate seller orders for Dairy and DFarm Central Store. Stock is reserved atomically on the server.
-              </Text>
-            </ClayCard>
+            {actionError ? <Text style={styles.actionErr}>{actionError}</Text> : null}
           </>
         ) : null}
       </ScrollView>
+
+      {quote ? (
+        <View style={styles.bottomBar}>
+          <Pressable
+            disabled={!canPlace}
+            onPress={() => placeMutation.mutate()}
+            style={[styles.placeBtn, !canPlace && styles.placeBtnDisabled]}
+            accessibilityRole="button"
+            accessibilityLabel="Place Order"
+          >
+            <Text style={styles.placeBtnText}>
+              {placeMutation.isPending
+                ? 'Placing Order…'
+                : !quote.canProceed
+                  ? 'Resolve Issues to Continue'
+                  : paymentMethod
+                    ? `Place Order · ${formatRupees(quote.grandTotal)}`
+                    : 'Select Payment Method'}
+            </Text>
+          </Pressable>
+        </View>
+      ) : null}
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: DFARM_COLORS.ivory },
-  header: {
+  container: {
+    flex: 1,
+    backgroundColor: BUYER_COLORS.ivory,
+  },
+  refreshBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: BUYER_RADIUS.pill,
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.line,
+    backgroundColor: BUYER_COLORS.paper,
+  },
+  refreshText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: BUYER_COLORS.forest,
+  },
+  content: {
+    paddingHorizontal: BUYER_SPACING.screenX,
+    paddingTop: 4,
+    paddingBottom: 20,
+    gap: 10,
+  },
+  addressCard: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    backgroundColor: DFARM_COLORS.paper,
-    borderBottomWidth: 1,
-    borderBottomColor: DFARM_COLORS.line,
-  },
-  backBtn: {
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: DFARM_RADIUS.pill,
+    backgroundColor: BUYER_COLORS.paper,
+    borderRadius: BUYER_RADIUS.lg,
     borderWidth: 1,
-    borderColor: DFARM_COLORS.line,
-    backgroundColor: DFARM_COLORS.ivory,
+    borderColor: BUYER_COLORS.line,
+    padding: 14,
+    gap: 10,
+    ...BUYER_SHADOWS.card,
   },
-  backText: { fontSize: 12, fontWeight: '700', color: DFARM_COLORS.forest },
-  title: { ...DFARM_TYPOGRAPHY.h3, color: DFARM_COLORS.forest },
-  content: { padding: 14, paddingBottom: 110, gap: 12 },
-  card: { padding: 14, gap: 8 },
-  errorCard: { padding: 14, gap: 8, backgroundColor: '#FEF2F2', borderColor: '#FECACA' },
-  warnBox: { padding: 14, gap: 8, backgroundColor: DFARM_COLORS.brassPale, borderColor: DFARM_COLORS.brassBorder },
-  warnTitle: { ...DFARM_TYPOGRAPHY.bodyMd, fontWeight: '800', color: DFARM_COLORS.brassInk },
-  rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-  sectionTitle: { ...DFARM_TYPOGRAPHY.h3, color: DFARM_COLORS.ink },
-  label: { ...DFARM_TYPOGRAPHY.bodySm, fontWeight: '700', color: DFARM_COLORS.forest },
-  link: { fontSize: 12, fontWeight: '800', color: DFARM_COLORS.evergreen },
-  bodyBold: { ...DFARM_TYPOGRAPHY.bodyMd, fontWeight: '700', color: DFARM_COLORS.ink },
-  muted: { ...DFARM_TYPOGRAPHY.bodySm, color: DFARM_COLORS.muted, lineHeight: 18 },
-  tiny: { fontSize: 11, color: DFARM_COLORS.muted, lineHeight: 16 },
-  errorText: { fontSize: 12, fontWeight: '600', color: '#B91C1C', lineHeight: 17 },
-  warnText: { fontSize: 11, fontWeight: '700', color: DFARM_COLORS.brassInk },
-  undeliverableBox: {
-    padding: 10,
-    borderRadius: DFARM_RADIUS.md,
-    backgroundColor: '#FEF2F2',
-    borderWidth: 1,
-    borderColor: '#FECACA',
-    gap: 8,
-  },
-  itemRow: {
+  addressLeft: {
+    flex: 1,
     flexDirection: 'row',
-    justifyContent: 'space-between',
-    gap: 8,
-    paddingVertical: 5,
-    borderBottomWidth: 1,
-    borderBottomColor: DFARM_COLORS.rowDivider,
+    alignItems: 'flex-start',
+    gap: 10,
   },
-  itemText: { ...DFARM_TYPOGRAPHY.bodySm, color: DFARM_COLORS.ink },
-  itemPrice: { ...DFARM_TYPOGRAPHY.bodySm, fontWeight: '700', color: DFARM_COLORS.forest },
-  slotRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  pinWrap: {
+    marginTop: 2,
+  },
+  addressHeading: {
+    fontSize: 14.5,
+    fontWeight: '700',
+    color: BUYER_COLORS.ink,
+  },
+  addressBody: {
+    fontSize: 12.5,
+    color: BUYER_COLORS.inkMuted,
+    lineHeight: 17,
+  },
+  changeLink: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: BUYER_COLORS.forest,
+  },
+  sectionHeading: {
+    fontSize: 15.5,
+    fontWeight: '700',
+    color: BUYER_COLORS.ink,
+    marginTop: 2,
+    paddingHorizontal: 2,
+  },
+  groupsCard: {
+    backgroundColor: BUYER_COLORS.paper,
+    borderRadius: BUYER_RADIUS.lg,
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.line,
+    padding: 14,
+    gap: 12,
+    ...BUYER_SHADOWS.card,
+  },
+  sellerBlock: {
+    gap: 10,
+  },
+  sellerBlockDivider: {
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: BUYER_COLORS.divider,
+  },
+  sellerTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  sellerTitle: {
+    flex: 1,
+    fontSize: 14.5,
+    fontWeight: '700',
+    color: BUYER_COLORS.ink,
+  },
+  lineItemsWrap: {
+    paddingLeft: 28,
+    gap: 8,
+  },
+  lineItemRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  lineThumb: {
+    width: 32,
+    height: 32,
+    borderRadius: 7,
+    backgroundColor: BUYER_COLORS.ivorySoft,
+  },
+  lineItemName: {
+    fontSize: 13,
+    color: BUYER_COLORS.ink,
+    fontWeight: '500',
+  },
+  lineItemPrice: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: BUYER_COLORS.ink,
+  },
+  slotSection: {
+    paddingLeft: 28,
+    gap: 6,
+  },
+  slotLabel: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: BUYER_COLORS.forest,
+  },
+  slotRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
   slotChip: {
     paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: DFARM_RADIUS.pill,
+    paddingVertical: 5,
+    borderRadius: BUYER_RADIUS.pill,
     borderWidth: 1,
-    borderColor: DFARM_COLORS.line,
-    backgroundColor: DFARM_COLORS.ivory,
+    borderColor: BUYER_COLORS.line,
+    backgroundColor: BUYER_COLORS.ivory,
   },
   slotChipSelected: {
-    backgroundColor: DFARM_COLORS.forest,
-    borderColor: DFARM_COLORS.forest,
+    backgroundColor: BUYER_COLORS.forest,
+    borderColor: BUYER_COLORS.forest,
   },
-  slotChipText: { fontSize: 11, fontWeight: '700', color: DFARM_COLORS.ink },
-  slotChipTextSelected: { color: DFARM_COLORS.ivory },
-  confirmRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingTop: 4 },
+  slotChipText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: BUYER_COLORS.ink,
+  },
+  slotChipTextSelected: {
+    color: '#FFFFFF',
+    fontWeight: '700',
+  },
+  undeliverableBox: {
+    marginLeft: 28,
+    padding: 10,
+    borderRadius: BUYER_RADIUS.sm,
+    backgroundColor: BUYER_COLORS.errorBg,
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.errorBorder,
+    gap: 8,
+  },
+  removeSellerBtn: {
+    alignSelf: 'flex-start',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: BUYER_RADIUS.pill,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.errorBorder,
+  },
+  removeSellerText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: BUYER_COLORS.errorText,
+  },
+  card: {
+    backgroundColor: BUYER_COLORS.paper,
+    borderRadius: BUYER_RADIUS.lg,
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.line,
+    padding: 12,
+    gap: 9,
+    ...BUYER_SHADOWS.card,
+  },
+  cardTitle: {
+    fontSize: 15.5,
+    fontWeight: '700',
+    color: BUYER_COLORS.ink,
+  },
+  sectionTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: BUYER_COLORS.ink,
+  },
+  loadingCard: {
+    backgroundColor: BUYER_COLORS.paper,
+    borderRadius: BUYER_RADIUS.lg,
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.line,
+    padding: 20,
+    alignItems: 'center',
+    gap: 10,
+  },
+  errorCard: {
+    backgroundColor: BUYER_COLORS.errorBg,
+    borderRadius: BUYER_RADIUS.lg,
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.errorBorder,
+    padding: 14,
+    gap: 6,
+  },
+  errorTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: BUYER_COLORS.errorText,
+  },
+  errorText: {
+    fontSize: 12,
+    color: BUYER_COLORS.errorText,
+    lineHeight: 17,
+  },
+  retryBtn: {
+    alignSelf: 'flex-start',
+    marginTop: 4,
+    backgroundColor: BUYER_COLORS.forest,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: BUYER_RADIUS.pill,
+  },
+  retryBtnText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  warnCard: {
+    backgroundColor: BUYER_COLORS.amberBg,
+    borderRadius: BUYER_RADIUS.lg,
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.amberBorder,
+    padding: 14,
+    gap: 6,
+  },
+  warnTitle: { fontSize: 14, fontWeight: '700', color: BUYER_COLORS.amberText },
+  warnDesc: { fontSize: 12, color: BUYER_COLORS.amberText, lineHeight: 17 },
+  warnText: { fontSize: 11, fontWeight: '600', color: BUYER_COLORS.amberText },
+  confirmRow: { flexDirection: 'row', alignItems: 'center', gap: 9, paddingTop: 4 },
   checkbox: {
     width: 20,
     height: 20,
-    borderRadius: 4,
+    borderRadius: 5,
     borderWidth: 1.5,
-    borderColor: DFARM_COLORS.forest,
+    borderColor: BUYER_COLORS.forest,
+    backgroundColor: '#FFFFFF',
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#FFFFFF',
   },
-  checkboxChecked: { backgroundColor: DFARM_COLORS.forest },
+  checkboxChecked: { backgroundColor: BUYER_COLORS.forest },
   checkMark: { color: '#FFFFFF', fontSize: 12, fontWeight: '900' },
-  payOption: {
+  confirmText: { fontSize: 13, fontWeight: '700', color: BUYER_COLORS.ink },
+  payRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    padding: 12,
-    borderRadius: DFARM_RADIUS.md,
+    gap: 10,
+    padding: 11,
+    borderRadius: BUYER_RADIUS.md,
     borderWidth: 1,
-    borderColor: DFARM_COLORS.line,
-    backgroundColor: DFARM_COLORS.ivory,
+    borderColor: BUYER_COLORS.line,
+    backgroundColor: BUYER_COLORS.ivorySoft,
   },
-  payOptionSelected: {
-    borderColor: DFARM_COLORS.forest,
-    backgroundColor: '#ECFDF5',
+  payRowSelected: {
+    borderColor: BUYER_COLORS.forest,
+    backgroundColor: BUYER_COLORS.sageSoftBg,
   },
-  payOptionDisabled: { opacity: 0.7 },
-  total: { ...DFARM_TYPOGRAPHY.h2, color: DFARM_COLORS.forest },
+  payRowDisabled: {
+    opacity: 0.65,
+  },
+  radioOuter: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    borderWidth: 2,
+    borderColor: '#AEB6B0',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  radioOuterSelected: { borderColor: BUYER_COLORS.forest },
+  radioInner: { width: 8, height: 8, borderRadius: 4, backgroundColor: BUYER_COLORS.forest },
+  payTitle: { fontSize: 13.5, fontWeight: '700', color: BUYER_COLORS.ink },
+  paySub: { fontSize: 11, color: BUYER_COLORS.muted, marginTop: 1 },
+  payPill: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: BUYER_RADIUS.pill },
+  payPillActive: { backgroundColor: BUYER_COLORS.forest },
+  payPillAvail: { backgroundColor: BUYER_COLORS.sagePillBg },
+  payPillOff: { backgroundColor: BUYER_COLORS.amberBg },
+  payPillText: { fontSize: 10, fontWeight: '700' },
+  payPillTextActive: { color: '#FFFFFF' },
+  payPillTextAvail: { color: BUYER_COLORS.sagePillText },
+  payPillTextOff: { color: BUYER_COLORS.amberText },
+  sumRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  sumLabel: {
+    fontSize: 13.5,
+    color: BUYER_COLORS.inkMuted,
+  },
+  sumVal: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: BUYER_COLORS.ink,
+  },
+  divider: {
+    height: 1,
+    backgroundColor: BUYER_COLORS.divider,
+  },
+  totalLabel: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: BUYER_COLORS.ink,
+  },
+  totalVal: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: BUYER_COLORS.forest,
+  },
+  actionErr: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: BUYER_COLORS.errorText,
+    textAlign: 'center',
+  },
+  secondaryCta: {
+    alignSelf: 'flex-start',
+    backgroundColor: BUYER_COLORS.forest,
+    paddingHorizontal: 18,
+    paddingVertical: 10,
+    borderRadius: BUYER_RADIUS.pill,
+  },
+  secondaryCtaText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  muted: {
+    fontSize: 12.5,
+    color: BUYER_COLORS.muted,
+    textAlign: 'center',
+  },
+  bottomBar: {
+    paddingHorizontal: BUYER_SPACING.screenX,
+    paddingTop: 10,
+    paddingBottom: 14,
+    backgroundColor: BUYER_COLORS.ivory,
+    borderTopWidth: 1,
+    borderTopColor: BUYER_COLORS.lineSoft,
+  },
+  placeBtn: {
+    backgroundColor: BUYER_COLORS.forest,
+    height: 50,
+    borderRadius: BUYER_RADIUS.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...BUYER_SHADOWS.cardRaised,
+  },
+  placeBtnDisabled: {
+    backgroundColor: '#98A49D',
+  },
+  placeBtnText: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontWeight: '700',
+  },
 });

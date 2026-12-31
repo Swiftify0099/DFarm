@@ -11,19 +11,27 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import {
-  ClayBadge,
-  ClayButton,
-  ClayCard,
-  DFARM_COLORS,
-  DFARM_RADIUS,
-  DFARM_TYPOGRAPHY,
-} from '../../design-system';
-import { buyerApi, resolveBuyerImageUrl } from '../../features/buyer/buyerApi';
+  BuyerArrowRightIcon,
+  BuyerCartOutlineIcon,
+  BuyerMoreDotsIcon,
+  BuyerTrashIcon,
+} from '../../components/buyer/BuyerIcons';
+import { BuyerScreenHeader } from '../../components/buyer/BuyerScreenHeader';
+import { BuyerSellerEmblem } from '../../components/buyer/BuyerSellerEmblem';
+import {
+  BUYER_COLORS,
+  BUYER_RADIUS,
+  BUYER_SHADOWS,
+  BUYER_SPACING,
+} from '../../components/buyer/buyerTheme';
+import { buyerApi } from '../../features/buyer/buyerApi';
 import {
   computeCartSubtotal,
   groupCartBySeller,
   useBuyerCartStore,
 } from '../../features/buyer/buyerCartStore';
+import { formatPackUnit, formatRupees } from '../../features/buyer/buyerFormat';
+import { getBuyerProductImageSource } from '../../features/buyer/buyerMedia';
 
 export default function BuyerCartScreen() {
   const router = useRouter();
@@ -73,244 +81,505 @@ export default function BuyerCartScreen() {
     ]);
   };
 
+  const confirmRemoveItem = (key: string, name: string) => {
+    Alert.alert('Remove Item', `Remove ${name} from your cart?`, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Remove', style: 'destructive', onPress: () => removeItem(key) },
+    ]);
+  };
+
   return (
-    <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
-      <View style={styles.header}>
-        <Text style={styles.title}>Your Cart</Text>
-        {items.length > 0 ? (
-          <View style={styles.headerActions}>
-            <Pressable onPress={handleRefreshPrices} disabled={refreshing} style={styles.pillBtn}>
-              <Text style={styles.pillText}>{refreshing ? 'Refreshing...' : 'Refresh Prices'}</Text>
-            </Pressable>
-            <Pressable onPress={confirmClear} style={styles.clearBtn}>
-              <Text style={styles.clearText}>Clear</Text>
-            </Pressable>
-          </View>
-        ) : null}
-      </View>
+    <SafeAreaView style={styles.container} edges={['top', 'left', 'right', 'bottom']}>
+      <BuyerScreenHeader
+        title="My Cart"
+        onBack={() => (router.canGoBack() ? router.back() : router.replace('/(buyer)' as any))}
+        rightElement={
+          items.length > 0 ? (
+            <>
+              <Pressable
+                onPress={handleRefreshPrices}
+                disabled={refreshing}
+                hitSlop={8}
+                style={styles.refreshBtn}
+                accessibilityRole="button"
+                accessibilityLabel="Refresh prices"
+              >
+                <Text style={styles.refreshText}>{refreshing ? '…' : 'Refresh'}</Text>
+              </Pressable>
+              <Pressable
+                onPress={confirmClear}
+                hitSlop={8}
+                style={styles.trashBtn}
+                accessibilityRole="button"
+                accessibilityLabel="Clear cart"
+              >
+                <BuyerTrashIcon size={20} color={BUYER_COLORS.ink} />
+              </Pressable>
+            </>
+          ) : null
+        }
+      />
 
       {items.length === 0 ? (
         <View style={styles.emptyWrap}>
-          <Text style={styles.emptyEmoji}>🛒</Text>
+          <View style={styles.emptyIconCircle}>
+            <BuyerCartOutlineIcon size={34} color={BUYER_COLORS.forest} />
+          </View>
           <Text style={styles.emptyTitle}>Your cart is empty</Text>
-          <Text style={styles.muted}>
+          <Text style={styles.emptyDesc}>
             Browse fresh Dairy Milk, Dairy Store items, and DFarm Central Store products.
           </Text>
-          <ClayButton
-            title="Explore Store"
-            variant="primary"
-            size="md"
+          <Pressable
             onPress={() => router.push('/(buyer)/explore' as any)}
-          />
+            style={styles.exploreBtn}
+            accessibilityRole="button"
+          >
+            <Text style={styles.exploreBtnText}>Browse Products</Text>
+            <BuyerArrowRightIcon size={16} color="#FFFFFF" />
+          </Pressable>
         </View>
       ) : (
-        <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-          <View style={styles.infoBanner}>
-            <Text style={styles.infoText}>
-              Items are grouped by seller. Delivery availability will be confirmed at checkout.
-              Cart operations do not place orders or reserve stock.
-            </Text>
-          </View>
-
-          {notice ? (
-            <ClayCard variant="inset" style={styles.noticeCard}>
-              <Text style={styles.noticeText}>{notice}</Text>
-            </ClayCard>
-          ) : null}
-
-          {lastRefreshedAt ? (
-            <Text style={styles.tinyMuted}>
-              Last price/stock check: {new Date(lastRefreshedAt).toLocaleTimeString()}
-            </Text>
-          ) : null}
-
-          {groups.map((group) => (
-            <ClayCard key={group.groupKey} variant="raised" style={styles.groupCard}>
-              <View style={styles.groupHeader}>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.sellerTitle}>{group.sellerName}</Text>
-                  <Text style={styles.tinyMuted}>{group.sellerTypeLabel}</Text>
-                </View>
-                <ClayBadge
-                  label={`Subtotal ₹${group.subtotal.toFixed(2)}`}
-                  variant={group.ownershipType === 'DFARM_STORE' ? 'brass' : 'forest'}
-                />
+        <>
+          <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+            {notice ? (
+              <View style={styles.noticeBanner}>
+                <Text style={styles.noticeText}>{notice}</Text>
+                <Pressable onPress={() => setNotice(null)} hitSlop={8}>
+                  <Text style={styles.noticeDismiss}>OK</Text>
+                </Pressable>
               </View>
+            ) : null}
 
-              {group.items.map((item) => {
-                const imgUri = resolveBuyerImageUrl(item.imageUrl);
-                return (
-                  <View key={item.key} style={styles.itemRow}>
-                    <View style={styles.thumb}>
-                      {imgUri ? (
-                        <Image source={{ uri: imgUri }} style={styles.thumbImg} resizeMode="cover" />
-                      ) : (
-                        <Text style={styles.thumbGlyph}>
-                          {item.ownershipType === 'DAIRY_MILK'
-                            ? '🥛'
-                            : item.ownershipType === 'DFARM_STORE'
-                              ? '🧺'
-                              : '🧀'}
-                        </Text>
-                      )}
-                    </View>
-                    <View style={{ flex: 1, gap: 2 }}>
-                      <Text style={styles.itemName}>{item.name}</Text>
-                      <Text style={styles.tinyMuted}>
-                        {item.packSize || item.unit} · ₹{item.unitPrice.toFixed(2)} each
-                      </Text>
-                      {item.changeNotice ? (
-                        <Text style={styles.warnText}>{item.changeNotice}</Text>
-                      ) : null}
-                      {!item.isAvailable ? (
-                        <Text style={styles.errText}>Unavailable — remove before checkout</Text>
-                      ) : null}
-                      <Pressable onPress={() => removeItem(item.key)}>
-                        <Text style={styles.removeLink}>Remove</Text>
-                      </Pressable>
-                    </View>
-
-                    <View style={styles.rightCol}>
-                      <View style={styles.stepper}>
-                        <Pressable
-                          onPress={() => setQuantity(item.key, item.quantity - 1)}
-                          style={styles.stepBtn}
-                        >
-                          <Text style={styles.stepText}>−</Text>
-                        </Pressable>
-                        <Text style={styles.stepCount}>{item.quantity}</Text>
-                        <Pressable
-                          onPress={() => {
-                            const res = setQuantity(item.key, item.quantity + 1);
-                            if (!res.ok && res.message) setNotice(res.message);
-                          }}
-                          style={styles.stepBtn}
-                        >
-                          <Text style={styles.stepText}>+</Text>
-                        </Pressable>
-                      </View>
-                      <Text style={styles.lineTotal}>
-                        ₹{(item.unitPrice * item.quantity).toFixed(2)}
-                      </Text>
-                    </View>
+            {groups.map((group) => (
+              <View key={group.groupKey} style={styles.sellerSection}>
+                <View style={styles.sellerHeader}>
+                  <BuyerSellerEmblem ownershipType={group.ownershipType} size={28} />
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.sellerName} numberOfLines={1}>
+                      {group.sellerName}
+                    </Text>
+                    <Text style={styles.sellerType}>{group.sellerTypeLabel}</Text>
                   </View>
-                );
-              })}
-            </ClayCard>
-          ))}
+                  <Text style={styles.sellerSubtotal}>{formatRupees(group.subtotal)}</Text>
+                </View>
 
-          {/* Price Summary — NO invented delivery fees, taxes, or discounts */}
-          <ClayCard variant="raised" style={styles.summaryCard}>
-            <Text style={styles.sellerTitle}>Catalogue Price Summary</Text>
-            <View style={styles.sumRow}>
-              <Text style={styles.sumLabel}>Item Subtotal ({groups.length} seller group{groups.length > 1 ? 's' : ''})</Text>
-              <Text style={styles.sumVal}>₹{itemSubtotal.toFixed(2)}</Text>
+                <View style={styles.groupItems}>
+                  {group.items.map((item) => (
+                    <View key={item.key} style={styles.itemCard}>
+                      <View style={[styles.thumbWrap, item.ownershipType === 'DAIRY_MILK' && styles.milkThumbWell]}>
+                        <Image
+                          source={getBuyerProductImageSource({
+                            imageUrl: item.imageUrl,
+                            name: item.name,
+                            ownershipType: item.ownershipType,
+                          })}
+                          style={styles.thumbImg}
+                          resizeMode={item.ownershipType === 'DAIRY_MILK' ? 'contain' : 'cover'}
+                        />
+                      </View>
+
+                      <View style={styles.itemInfo}>
+                        <View style={styles.itemTopRow}>
+                          <Text style={styles.itemName} numberOfLines={1}>
+                            {item.name}
+                          </Text>
+                          <Pressable
+                            onPress={() => confirmRemoveItem(item.key, item.name)}
+                            hitSlop={10}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Remove ${item.name}`}
+                          >
+                            <BuyerMoreDotsIcon size={17} color={BUYER_COLORS.inkMuted} />
+                          </Pressable>
+                        </View>
+
+                        <Text style={styles.itemPack}>
+                          {formatPackUnit(item.packSize, item.unit)}
+                        </Text>
+
+                        {item.changeNotice ? (
+                          <Text style={styles.warnText}>{item.changeNotice}</Text>
+                        ) : null}
+                        {!item.isAvailable ? (
+                          <Text style={styles.errText}>Unavailable — remove before checkout</Text>
+                        ) : null}
+
+                        <View style={styles.itemBottomRow}>
+                          <Text style={styles.itemPrice}>
+                            {formatRupees(item.unitPrice * item.quantity)}
+                          </Text>
+
+                          <View style={styles.stepper}>
+                            <Pressable
+                              onPress={() => setQuantity(item.key, item.quantity - 1)}
+                              style={styles.stepBtn}
+                              accessibilityRole="button"
+                              accessibilityLabel={`Decrease ${item.name}`}
+                            >
+                              <Text style={styles.stepGlyph}>−</Text>
+                            </Pressable>
+                            <Text style={styles.stepCount}>{item.quantity}</Text>
+                            <Pressable
+                              onPress={() => {
+                                const res = setQuantity(item.key, item.quantity + 1);
+                                if (!res.ok && res.message) setNotice(res.message);
+                              }}
+                              style={styles.stepBtn}
+                              accessibilityRole="button"
+                              accessibilityLabel={`Increase ${item.name}`}
+                            >
+                              <Text style={styles.stepGlyph}>+</Text>
+                            </Pressable>
+                          </View>
+                        </View>
+                      </View>
+                    </View>
+                  ))}
+                </View>
+              </View>
+            ))}
+
+            {lastRefreshedAt ? (
+              <Text style={styles.syncHint}>
+                Last price & stock check: {new Date(lastRefreshedAt).toLocaleTimeString()}
+              </Text>
+            ) : null}
+          </ScrollView>
+
+          {/* Bottom Sticky Summary & Checkout CTA */}
+          <View style={styles.footer}>
+            <View style={styles.summaryRows}>
+              <View style={styles.sumRow}>
+                <Text style={styles.sumLabel}>Items Total</Text>
+                <Text style={styles.sumValue}>{formatRupees(itemSubtotal)}</Text>
+              </View>
+              <View style={styles.sumRow}>
+                <Text style={styles.sumLabel}>Delivery Charges</Text>
+                <Text style={styles.sumLabelMuted}>At checkout</Text>
+              </View>
             </View>
-            <Text style={styles.tinyMuted}>
-              Delivery charges, taxes, and final payable amount are not estimated until the order service quotes them at checkout.
+
+            <View style={styles.divider} />
+
+            <View style={styles.sumRow}>
+              <Text style={styles.totalLabel}>Total Amount</Text>
+              <Text style={styles.totalValue}>{formatRupees(itemSubtotal)}</Text>
+            </View>
+
+            <Text style={styles.checkoutFootnote}>
+              Mixed-seller orders split automatically per seller. Delivery charges & taxes are confirmed at checkout.
             </Text>
-            <ClayButton
-              title={hasUnavailable ? 'Review Unavailable Items' : 'Review Checkout'}
-              variant="primary"
-              size="md"
+
+            <Pressable
               onPress={() => router.push('/(buyer)/checkout' as any)}
-            />
-          </ClayCard>
-        </ScrollView>
+              style={styles.checkoutBtn}
+              accessibilityRole="button"
+              accessibilityLabel="Proceed to Checkout"
+            >
+              <Text style={styles.checkoutBtnText}>
+                {hasUnavailable ? 'Review Unavailable Items' : 'Proceed to Checkout'}
+              </Text>
+              <BuyerArrowRightIcon size={17} color="#FFFFFF" />
+            </Pressable>
+          </View>
+        </>
       )}
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: DFARM_COLORS.ivory },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    backgroundColor: DFARM_COLORS.paper,
-    borderBottomWidth: 1,
-    borderBottomColor: DFARM_COLORS.line,
+  container: {
+    flex: 1,
+    backgroundColor: BUYER_COLORS.ivory,
   },
-  title: { ...DFARM_TYPOGRAPHY.h2, color: DFARM_COLORS.forest },
-  headerActions: { flexDirection: 'row', gap: 8 },
-  pillBtn: {
+  refreshBtn: {
     paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: DFARM_RADIUS.pill,
+    paddingVertical: 5,
+    borderRadius: BUYER_RADIUS.pill,
     borderWidth: 1,
-    borderColor: DFARM_COLORS.forest,
+    borderColor: BUYER_COLORS.line,
+    backgroundColor: BUYER_COLORS.paper,
   },
-  pillText: { fontSize: 11, fontWeight: '800', color: DFARM_COLORS.forest },
-  clearBtn: { paddingHorizontal: 10, paddingVertical: 6 },
-  clearText: { fontSize: 12, fontWeight: '700', color: DFARM_COLORS.error },
-  emptyWrap: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 28, gap: 10 },
-  emptyEmoji: { fontSize: 48 },
-  emptyTitle: { ...DFARM_TYPOGRAPHY.h2, color: DFARM_COLORS.ink },
-  muted: { ...DFARM_TYPOGRAPHY.bodySm, color: DFARM_COLORS.muted, textAlign: 'center' },
-  tinyMuted: { ...DFARM_TYPOGRAPHY.bodySm, fontSize: 11, color: DFARM_COLORS.muted },
-  content: { padding: 14, paddingBottom: 110, gap: 12 },
-  infoBanner: {
-    padding: 10,
-    borderRadius: DFARM_RADIUS.md,
-    backgroundColor: DFARM_COLORS.brassPale,
-    borderWidth: 1,
-    borderColor: DFARM_COLORS.brassBorder,
+  refreshText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: BUYER_COLORS.forest,
   },
-  infoText: { fontSize: 12, fontWeight: '600', color: DFARM_COLORS.brassInk },
-  noticeCard: { padding: 10 },
-  noticeText: { fontSize: 12, fontWeight: '700', color: DFARM_COLORS.forest },
-  groupCard: { padding: 12, gap: 10 },
-  groupHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    borderBottomWidth: 1,
-    borderBottomColor: DFARM_COLORS.rowDivider,
-    paddingBottom: 8,
-  },
-  sellerTitle: { ...DFARM_TYPOGRAPHY.h3, color: DFARM_COLORS.ink },
-  itemRow: {
-    flexDirection: 'row',
-    gap: 10,
-    alignItems: 'flex-start',
-    paddingVertical: 6,
-    borderBottomWidth: 1,
-    borderBottomColor: DFARM_COLORS.rowDivider,
-  },
-  thumb: {
-    width: 48,
-    height: 48,
-    borderRadius: DFARM_RADIUS.md,
-    backgroundColor: DFARM_COLORS.sageSoft,
+  trashBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  emptyWrap: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 32,
+    gap: 12,
+  },
+  emptyIconCircle: {
+    width: 72,
+    height: 72,
+    borderRadius: 36,
+    backgroundColor: BUYER_COLORS.sageSoftBg,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 4,
+  },
+  emptyTitle: {
+    fontSize: 19,
+    fontWeight: '700',
+    color: BUYER_COLORS.ink,
+  },
+  emptyDesc: {
+    fontSize: 13.5,
+    color: BUYER_COLORS.muted,
+    textAlign: 'center',
+    lineHeight: 19,
+  },
+  exploreBtn: {
+    marginTop: 6,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: BUYER_COLORS.forest,
+    paddingHorizontal: 24,
+    height: 46,
+    borderRadius: BUYER_RADIUS.pill,
+  },
+  exploreBtnText: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  content: {
+    paddingHorizontal: BUYER_SPACING.screenX,
+    paddingTop: 4,
+    paddingBottom: 20,
+    gap: 16,
+  },
+  noticeBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: BUYER_COLORS.sageSoftBg,
+    borderRadius: BUYER_RADIUS.md,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    gap: 8,
+  },
+  noticeText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: '600',
+    color: BUYER_COLORS.forest,
+  },
+  noticeDismiss: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: BUYER_COLORS.forest,
+  },
+  sellerSection: {
+    gap: 8,
+  },
+  sellerHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 2,
+  },
+  sellerName: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: BUYER_COLORS.ink,
+  },
+  sellerType: {
+    fontSize: 11,
+    color: BUYER_COLORS.muted,
+  },
+  sellerSubtotal: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: BUYER_COLORS.forest,
+  },
+  groupItems: {
+    gap: 9,
+  },
+  itemCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: BUYER_COLORS.paper,
+    borderRadius: BUYER_RADIUS.lg,
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.line,
+    padding: 10,
+    gap: 12,
+    ...BUYER_SHADOWS.card,
+  },
+  thumbWrap: {
+    width: 68,
+    height: 68,
+    borderRadius: 12,
+    backgroundColor: BUYER_COLORS.ivorySoft,
     overflow: 'hidden',
   },
-  thumbImg: { width: 48, height: 48 },
-  thumbGlyph: { fontSize: 22 },
-  itemName: { ...DFARM_TYPOGRAPHY.bodyMd, fontWeight: '800', color: DFARM_COLORS.ink },
-  warnText: { fontSize: 11, fontWeight: '700', color: DFARM_COLORS.warning },
-  errText: { fontSize: 11, fontWeight: '700', color: DFARM_COLORS.error },
-  removeLink: { fontSize: 11, fontWeight: '700', color: DFARM_COLORS.error, marginTop: 2 },
-  rightCol: { alignItems: 'flex-end', gap: 6 },
+  milkThumbWell: {
+    backgroundColor: '#F3F1E8',
+    padding: 2,
+  },
+  thumbImg: {
+    width: '100%',
+    height: '100%',
+  },
+  itemInfo: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  itemTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
+  },
+  itemName: {
+    flex: 1,
+    fontSize: 14.5,
+    fontWeight: '700',
+    color: BUYER_COLORS.ink,
+  },
+  itemPack: {
+    fontSize: 12,
+    color: BUYER_COLORS.muted,
+  },
+  warnText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: BUYER_COLORS.amberText,
+  },
+  errText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: BUYER_COLORS.errorText,
+  },
+  itemBottomRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 6,
+  },
+  itemPrice: {
+    fontSize: 15.5,
+    fontWeight: '800',
+    color: BUYER_COLORS.ink,
+  },
   stepper: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: DFARM_COLORS.forest,
-    borderRadius: DFARM_RADIUS.md,
-    paddingHorizontal: 4,
-    paddingVertical: 2,
-    gap: 8,
+    backgroundColor: BUYER_COLORS.ivorySoft,
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.line,
+    borderRadius: 9,
+    height: 30,
+    paddingHorizontal: 3,
+    gap: 6,
   },
-  stepBtn: { width: 22, height: 22, alignItems: 'center', justifyContent: 'center' },
-  stepText: { color: '#FFFFFF', fontSize: 16, fontWeight: '800' },
-  stepCount: { color: '#FFFFFF', fontSize: 12, fontWeight: '800', minWidth: 14, textAlign: 'center' },
-  lineTotal: { ...DFARM_TYPOGRAPHY.bodyMd, fontWeight: '800', color: DFARM_COLORS.forest },
-  summaryCard: { padding: 14, gap: 10 },
-  sumRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  sumLabel: { ...DFARM_TYPOGRAPHY.bodyMd, color: DFARM_COLORS.ink },
-  sumVal: { ...DFARM_TYPOGRAPHY.h2, color: DFARM_COLORS.forest },
+  stepBtn: {
+    width: 24,
+    height: 26,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stepGlyph: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: BUYER_COLORS.ink,
+    lineHeight: 18,
+  },
+  stepCount: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: BUYER_COLORS.ink,
+    minWidth: 14,
+    textAlign: 'center',
+  },
+  syncHint: {
+    fontSize: 11,
+    color: BUYER_COLORS.muted,
+    textAlign: 'center',
+  },
+  footer: {
+    backgroundColor: '#FFFEFA',
+    borderTopLeftRadius: 22,
+    borderTopRightRadius: 22,
+    borderTopWidth: 1,
+    borderTopColor: BUYER_COLORS.line,
+    paddingHorizontal: 18,
+    paddingTop: 14,
+    paddingBottom: 14,
+    gap: 10,
+    ...BUYER_SHADOWS.bottomBar,
+  },
+  summaryRows: {
+    gap: 6,
+  },
+  sumRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  sumLabel: {
+    fontSize: 13.5,
+    color: BUYER_COLORS.inkMuted,
+    fontWeight: '500',
+  },
+  sumValue: {
+    fontSize: 14,
+    color: BUYER_COLORS.ink,
+    fontWeight: '700',
+  },
+  sumLabelMuted: {
+    fontSize: 12.5,
+    color: BUYER_COLORS.muted,
+    fontWeight: '600',
+  },
+  divider: {
+    height: 1,
+    backgroundColor: BUYER_COLORS.divider,
+  },
+  totalLabel: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: BUYER_COLORS.ink,
+  },
+  totalValue: {
+    fontSize: 18.5,
+    fontWeight: '800',
+    color: BUYER_COLORS.forest,
+  },
+  checkoutFootnote: {
+    fontSize: 10.5,
+    color: BUYER_COLORS.muted,
+    lineHeight: 14,
+    marginTop: -2,
+  },
+  checkoutBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: BUYER_COLORS.forest,
+    height: 50,
+    borderRadius: BUYER_RADIUS.pill,
+    marginTop: 2,
+    ...BUYER_SHADOWS.cardRaised,
+  },
+  checkoutBtnText: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontWeight: '700',
+  },
 });

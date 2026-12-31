@@ -319,9 +319,9 @@ const MESSAGES: Record<string, { en: string; mr: string; kn: string }> = {
     kn: 'ಮುಖಪುಟ',
   },
   buyerTabExplore: {
-    en: 'Explore',
-    mr: 'शोध',
-    kn: 'ಹುಡುಕಿ',
+    en: 'Categories',
+    mr: 'वर्ग',
+    kn: 'ವರ್ಗಗಳು',
   },
   buyerTabCart: {
     en: 'Cart',

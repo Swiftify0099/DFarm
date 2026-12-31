@@ -1,9 +1,11 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  KeyboardAvoidingView,
   Modal,
   PanResponder,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -16,17 +18,26 @@ import { useRouter } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Location from 'expo-location';
 import {
-  ClayBadge,
-  ClayButton,
-  ClayCard,
-  DFARM_COLORS,
-  DFARM_RADIUS,
-  DFARM_TYPOGRAPHY,
-} from '../../design-system';
+  BuyerEditIcon,
+  BuyerGpsTargetIcon,
+  BuyerLocationPinIcon,
+  BuyerSearchIcon,
+} from '../../components/buyer/BuyerIcons';
+import { BuyerScreenHeader } from '../../components/buyer/BuyerScreenHeader';
+import {
+  BUYER_COLORS,
+  BUYER_RADIUS,
+  BUYER_SHADOWS,
+  BUYER_SPACING,
+} from '../../components/buyer/buyerTheme';
+import BuyerAddressMap from '../../components/buyer/BuyerAddressMap.dom';
 import { useAuth } from '../../features/auth/useAuth';
 import { locationService } from '../../services/location-service';
 import { buyerApi, type BuyerAddress } from '../../features/buyer/buyerApi';
-import BuyerAddressMap from '../../components/buyer/BuyerAddressMap.dom';
+import {
+  getAddressDisplayTitle,
+  getAddressShortTag,
+} from '../../features/buyer/buyerFormat';
 import {
   DEFAULT_BUYER_MAP_COORDS,
   getBuyerGoogleMapsApiKey,
@@ -38,7 +49,9 @@ export default function BuyerAddressesScreen() {
   const router = useRouter();
   const qc = useQueryClient();
   const { session } = useAuth();
+  const mapsApiKey = getBuyerGoogleMapsApiKey();
 
+  const [selectedAddressId, setSelectedAddressId] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<BuyerAddress | null>(null);
   const [label, setLabel] = useState<'HOME' | 'WORK' | 'OTHER'>('HOME');
@@ -57,14 +70,38 @@ export default function BuyerAddressesScreen() {
   const [gpsStatus, setGpsStatus] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
 
-  const pinBaseRef = useRef<{ lat: number; lng: number }>({ lat: 18.5204, lng: 73.8567 });
+  const addressesQuery = useQuery({
+    queryKey: ['buyerAddresses', session?.dairyId, session?.customerId],
+    queryFn: () => buyerApi.listAddresses(),
+    enabled: Boolean(session?.token),
+  });
+
+  const addresses = addressesQuery.data || [];
+
+  useEffect(() => {
+    if (addresses.length === 0) return;
+    if (!selectedAddressId || !addresses.some((a) => a.id === selectedAddressId)) {
+      const def = addresses.find((a) => a.isDefault) || addresses[0]!;
+      setSelectedAddressId(def.id);
+      if (def.latitude !== null && def.longitude !== null && latitude === null) {
+        setLatitude(def.latitude);
+        setLongitude(def.longitude);
+        setCoordSource(def.coordSource);
+      }
+    }
+  }, [addresses, selectedAddressId, latitude]);
+
+  const pinBaseRef = useRef<{ lat: number; lng: number }>({
+    lat: DEFAULT_BUYER_MAP_COORDS.latitude,
+    lng: DEFAULT_BUYER_MAP_COORDS.longitude,
+  });
   const pinPanResponder = useRef(
     PanResponder.create({
       onStartShouldSetPanResponder: () => true,
       onPanResponderGrant: () => {
         pinBaseRef.current = {
-          lat: latitude ?? 18.5204,
-          lng: longitude ?? 73.8567,
+          lat: latitude ?? DEFAULT_BUYER_MAP_COORDS.latitude,
+          lng: longitude ?? DEFAULT_BUYER_MAP_COORDS.longitude,
         };
       },
       onPanResponderMove: (_evt, gesture) => {
@@ -76,12 +113,6 @@ export default function BuyerAddressesScreen() {
       },
     })
   ).current;
-
-  const addressesQuery = useQuery({
-    queryKey: ['buyerAddresses', session?.dairyId, session?.customerId],
-    queryFn: () => buyerApi.listAddresses(),
-    enabled: Boolean(session?.token),
-  });
 
   const invalidate = () => qc.invalidateQueries({ queryKey: ['buyerAddresses'] });
 
@@ -96,11 +127,6 @@ export default function BuyerAddressesScreen() {
     setCity('');
     setStateName('');
     setPinCode('');
-    setSearchText('');
-    setLatitude(null);
-    setLongitude(null);
-    setCoordSource(null);
-    setGpsStatus(null);
     setFormError(null);
     setFormOpen(true);
   };
@@ -119,26 +145,26 @@ export default function BuyerAddressesScreen() {
     setLatitude(addr.latitude);
     setLongitude(addr.longitude);
     setCoordSource(addr.coordSource);
-    setGpsStatus(null);
     setFormError(null);
     setFormOpen(true);
   };
 
   const handleDetectGps = async () => {
-    setGpsStatus('Detecting GPS location...');
+    setGpsStatus('Detecting GPS location…');
     const coords = await locationService.getCurrentLocation(true);
     if (!coords) {
-      setGpsStatus('Location permission denied or GPS unavailable. You can enter your address manually.');
+      setGpsStatus(
+        'Location permission denied or GPS unavailable. You can enter your address manually.'
+      );
       return;
     }
-    setLatitude(Number(coords.latitude.toFixed(7)));
-    setLongitude(Number(coords.longitude.toFixed(7)));
+    const lat = Number(coords.latitude.toFixed(7));
+    const lng = Number(coords.longitude.toFixed(7));
+    setLatitude(lat);
+    setLongitude(lng);
     setCoordSource('GPS');
     try {
-      const geo = await Location.reverseGeocodeAsync({
-        latitude: coords.latitude,
-        longitude: coords.longitude,
-      });
+      const geo = await Location.reverseGeocodeAsync({ latitude: lat, longitude: lng });
       if (geo?.[0]) {
         const g = geo[0];
         if (!streetArea && (g.street || g.district || g.subregion)) {
@@ -146,24 +172,26 @@ export default function BuyerAddressesScreen() {
         }
         if (!city && g.city) setCity(g.city);
         if (!stateName && g.region) setStateName(g.region);
-        if (!pinCode && g.postalCode && /^[1-9]\d{5}$/.test(g.postalCode)) setPinCode(g.postalCode);
+        if (!pinCode && g.postalCode && /^[1-9]\d{5}$/.test(g.postalCode)) {
+          setPinCode(g.postalCode);
+        }
       }
-      setGpsStatus('GPS location captured. You can fine-tune coordinates below.');
+      setGpsStatus('GPS location captured. Tap + Add or edit to save details.');
     } catch {
-      setGpsStatus('GPS coordinates captured (address lookup unavailable; complete fields manually).');
+      setGpsStatus('GPS coordinates captured. Complete house, street, and PIN manually.');
     }
   };
 
   const handleGeocodeSearch = async () => {
     if (!searchText.trim()) return;
-    setGpsStatus('Searching address via device geocoder...');
+    setGpsStatus('Searching address via device geocoder…');
     try {
       const res = await Location.geocodeAsync(searchText.trim());
       if (res?.[0]) {
         setLatitude(Number(res[0].latitude.toFixed(7)));
         setLongitude(Number(res[0].longitude.toFixed(7)));
         setCoordSource('GEOCODE');
-        setGpsStatus('Approximate pin updated from search. Verify house/street/PIN manually.');
+        setGpsStatus('Pin updated from search. Verify full address and PIN before saving.');
       } else {
         setGpsStatus('No coordinates found for that search. Enter your address manually.');
       }
@@ -198,8 +226,9 @@ export default function BuyerAddressesScreen() {
         ? buyerApi.updateAddress(editing.id, payload)
         : buyerApi.createAddress(payload);
     },
-    onSuccess: () => {
+    onSuccess: (saved) => {
       invalidate();
+      if (saved?.id) setSelectedAddressId(saved.id);
       setFormOpen(false);
     },
     onError: (err: any) => setFormError(err?.message || 'Unable to save address.'),
@@ -207,312 +236,797 @@ export default function BuyerAddressesScreen() {
 
   const selectMutation = useMutation({
     mutationFn: (id: string) => buyerApi.selectAddress(id),
-    onSuccess: () => invalidate(),
+    onSuccess: () => {
+      invalidate();
+      if (router.canGoBack()) router.back();
+      else router.replace('/(buyer)' as any);
+    },
   });
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) => buyerApi.deleteAddress(id),
-    onSuccess: () => invalidate(),
+    onSuccess: () => {
+      invalidate();
+      setFormOpen(false);
+    },
   });
 
   const confirmDelete = (addr: BuyerAddress) => {
-    Alert.alert('Delete Address', `Remove "${addr.label}" address?`, [
+    Alert.alert('Delete Address', `Remove "${getAddressShortTag(addr.label, addr.customLabel)}" address?`, [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Delete', style: 'destructive', onPress: () => deleteMutation.mutate(addr.id) },
     ]);
   };
 
-  return (
-    <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
-      <View style={styles.header}>
-        <Pressable onPress={() => router.back()} style={styles.backBtn}>
-          <Text style={styles.backText}>← Back</Text>
-        </Pressable>
-        <Text style={styles.title}>Saved Addresses</Text>
-        <ClayButton title="+ Add" variant="primary" size="sm" onPress={openAdd} />
-      </View>
+  const handleUseAddress = () => {
+    if (selectedAddressId) {
+      selectMutation.mutate(selectedAddressId);
+    } else {
+      openAdd();
+    }
+  };
 
-      <ScrollView contentContainerStyle={styles.content}>
-        <View style={styles.neutralNotice}>
-          <Text style={styles.neutralText}>
-            Delivery availability will be confirmed at checkout. Saving an address does not guarantee delivery coverage.
-          </Text>
+  return (
+    <SafeAreaView style={styles.container} edges={['top', 'left', 'right', 'bottom']}>
+      <BuyerScreenHeader
+        title="+ Add Address"
+        onBack={() => (router.canGoBack() ? router.back() : router.replace('/(buyer)' as any))}
+        rightElement={
+          <Pressable onPress={openAdd} style={styles.headerAddBtn} accessibilityRole="button">
+            <Text style={styles.headerAddText}>Manual Entry</Text>
+          </Pressable>
+        }
+      />
+
+      <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+        {/* Search Bar */}
+        <View style={styles.searchBar}>
+          <BuyerSearchIcon size={17} color={BUYER_COLORS.muted} />
+          <TextInput
+            style={styles.searchInput}
+            placeholder="Search area, street or landmark…"
+            placeholderTextColor={BUYER_COLORS.muted}
+            value={searchText}
+            onChangeText={setSearchText}
+            onSubmitEditing={handleGeocodeSearch}
+            returnKeyType="search"
+          />
+          <Pressable onPress={handleGeocodeSearch} style={styles.searchFindBtn}>
+            <Text style={styles.searchFindText}>Find</Text>
+          </Pressable>
         </View>
 
-        {addressesQuery.isLoading ? (
-          <ActivityIndicator size="large" color={DFARM_COLORS.forest} style={{ marginTop: 24 }} />
-        ) : (addressesQuery.data || []).length === 0 ? (
-          <ClayCard variant="inset" style={styles.emptyCard}>
-            <Text style={styles.sectionTitle}>No saved addresses yet</Text>
-            <Text style={styles.muted}>Add Home, Work, or another delivery location.</Text>
-            <ClayButton title="Add Delivery Address" variant="primary" size="md" onPress={openAdd} />
-          </ClayCard>
-        ) : (
-          (addressesQuery.data || []).map((addr) => (
-            <ClayCard key={addr.id} variant="raised" style={styles.addrCard}>
-              <View style={styles.rowBetween}>
-                <View style={styles.badgeRow}>
-                  <ClayBadge label={addr.label === 'OTHER' && addr.customLabel ? addr.customLabel : addr.label} variant="forest" />
-                  {addr.isDefault ? <ClayBadge label="Selected" variant="brass" /> : null}
-                </View>
-                {addr.latitude !== null && addr.longitude !== null ? (
-                  <Text style={styles.tinyMuted}>
-                    {addr.latitude.toFixed(4)}, {addr.longitude.toFixed(4)}
-                  </Text>
-                ) : null}
-              </View>
-              <Text style={styles.addrText}>{addr.formattedAddress}</Text>
-              <Text style={styles.tinyMuted}>{addr.deliveryEligibilityNote}</Text>
-              <View style={styles.actions}>
-                {!addr.isDefault ? (
-                  <Pressable style={styles.actionPill} onPress={() => selectMutation.mutate(addr.id)}>
-                    <Text style={styles.actionText}>Use Address</Text>
-                  </Pressable>
-                ) : null}
-                <Pressable style={styles.actionPill} onPress={() => openEdit(addr)}>
-                  <Text style={styles.actionText}>Edit</Text>
-                </Pressable>
-                <Pressable style={styles.actionPill} onPress={() => confirmDelete(addr)}>
-                  <Text style={[styles.actionText, { color: DFARM_COLORS.error }]}>Delete</Text>
-                </Pressable>
-              </View>
-            </ClayCard>
-          ))
-        )}
-      </ScrollView>
-
-      {/* Add / Edit Address Modal */}
-      <Modal visible={formOpen} animationType="slide" transparent>
-        <View style={styles.modalBackdrop}>
-          <ScrollView contentContainerStyle={styles.modalCard}>
-            <Text style={styles.modalTitle}>{editing ? 'Edit Address' : 'Add Delivery Address'}</Text>
-
-            <View style={styles.chipRow}>
-              <ClayButton title="Detect GPS" variant="secondary" size="sm" onPress={handleDetectGps} />
+        {/* Map Area: Real Google Maps JS when key configured; honest blocker state otherwise */}
+        {mapsApiKey ? (
+          <View style={styles.mapFrame}>
+            <BuyerAddressMap
+              latitude={latitude ?? DEFAULT_BUYER_MAP_COORDS.latitude}
+              longitude={longitude ?? DEFAULT_BUYER_MAP_COORDS.longitude}
+              googleMapsApiKey={mapsApiKey}
+              onPinChange={(coords) => {
+                setLatitude(coords.latitude);
+                setLongitude(coords.longitude);
+                setCoordSource('PIN_ADJUST');
+              }}
+            />
+            <View style={styles.mapTooltipPill} pointerEvents="none">
+              <Text style={styles.mapTooltipText}>Drag to update location</Text>
             </View>
-
-            <View style={styles.searchRow}>
-              <TextInput
-                style={[styles.input, { flex: 1 }]}
-                placeholder="Search area / landmark..."
-                placeholderTextColor={DFARM_COLORS.muted}
-                value={searchText}
-                onChangeText={setSearchText}
-              />
-              <Pressable style={styles.actionPill} onPress={handleGeocodeSearch}>
-                <Text style={styles.actionText}>Find</Text>
+            <Pressable
+              onPress={handleDetectGps}
+              style={styles.gpsFab}
+              accessibilityRole="button"
+              accessibilityLabel="Detect GPS location"
+            >
+              <BuyerGpsTargetIcon size={19} color={BUYER_COLORS.forest} />
+            </Pressable>
+          </View>
+        ) : (
+          <View style={styles.mapBlockerCard} {...pinPanResponder.panHandlers}>
+            <View style={styles.mapBlockerTopRow}>
+              <View style={styles.mapBlockerBadge}>
+                <Text style={styles.mapBlockerBadgeText}>Map Provider Required</Text>
+              </View>
+              <Pressable onPress={handleDetectGps} style={styles.gpsInlineBtn}>
+                <BuyerGpsTargetIcon size={15} color={BUYER_COLORS.forest} />
+                <Text style={styles.gpsInlineText}>Detect GPS</Text>
               </Pressable>
             </View>
 
-            {/* Interactive Street Map with Draggable Pin (when EXPO_PUBLIC_GOOGLE_MAPS_API_KEY is configured) */}
-            {getBuyerGoogleMapsApiKey() ? (
-              <View style={styles.mapFrame}>
-                <BuyerAddressMap
-                  latitude={latitude ?? DEFAULT_BUYER_MAP_COORDS.latitude}
-                  longitude={longitude ?? DEFAULT_BUYER_MAP_COORDS.longitude}
-                  googleMapsApiKey={getBuyerGoogleMapsApiKey()}
-                  onPinChange={(coords) => {
-                    setLatitude(coords.latitude);
-                    setLongitude(coords.longitude);
-                    setCoordSource('PIN_ADJUST');
-                  }}
-                />
-              </View>
-            ) : (
-              <View style={styles.pinPad} {...pinPanResponder.panHandlers}>
-                <Text style={styles.pinIcon}>📍</Text>
-                <Text style={styles.pinTitle}>Drag to adjust pin coordinates</Text>
-                <Text style={styles.tinyMuted}>
-                  {latitude !== null && longitude !== null
-                    ? `Lat ${latitude.toFixed(5)}, Lng ${longitude.toFixed(5)} (${coordSource})`
-                    : 'No coordinates selected yet — tap Detect GPS or drag'}
-                </Text>
-                <Text style={styles.tinyMuted}>
-                  Real street-map tiles require setting EXPO_PUBLIC_GOOGLE_MAPS_API_KEY in the Customer Mobile environment. GPS and manual address entry remain available.
-                </Text>
-              </View>
-            )}
-            {getBuyerGoogleMapsApiKey() && latitude !== null && longitude !== null ? (
-              <Text style={styles.tinyMuted}>
-                Pinned: Lat {latitude.toFixed(5)}, Lng {longitude.toFixed(5)} ({coordSource || 'PIN_ADJUST'}) — drag marker or tap map to adjust
+            <View style={styles.mapBlockerCenter}>
+              <BuyerLocationPinIcon size={28} color={BUYER_COLORS.forest} focused />
+              <Text style={styles.mapBlockerTitle}>Interactive street map unavailable</Text>
+              <Text style={styles.mapBlockerDesc}>
+                Configure EXPO_PUBLIC_GOOGLE_MAPS_API_KEY in apps/dfarm-customer-app/.env to load Google Maps street tiles. Drag here to adjust coordinates or use Detect GPS & manual entry.
               </Text>
-            ) : null}
-
-            {gpsStatus ? <Text style={styles.gpsNote}>{gpsStatus}</Text> : null}
-            {formError ? <Text style={styles.errText}>{formError}</Text> : null}
-
-            <Text style={styles.label}>Address Label</Text>
-            <View style={styles.chipRow}>
-              {LABELS.map((l) => (
-                <Pressable
-                  key={l}
-                  onPress={() => setLabel(l)}
-                  style={[styles.chip, label === l && styles.chipActive]}
-                >
-                  <Text style={[styles.chipText, label === l && styles.chipTextActive]}>{l}</Text>
-                </Pressable>
-              ))}
+              <View style={styles.coordChip}>
+                <Text style={styles.coordChipText}>
+                  {latitude !== null && longitude !== null
+                    ? `${latitude.toFixed(5)}, ${longitude.toFixed(5)} (${coordSource || 'PIN'})`
+                    : 'No GPS coordinates pinned yet'}
+                </Text>
+              </View>
             </View>
-            {label === 'OTHER' ? (
+          </View>
+        )}
+
+        {gpsStatus ? <Text style={styles.gpsStatusText}>{gpsStatus}</Text> : null}
+
+        {/* Saved Addresses List */}
+        <View style={styles.listSection}>
+          {addressesQuery.isLoading ? (
+            <View style={styles.center}>
+              <ActivityIndicator size="large" color={BUYER_COLORS.forest} />
+            </View>
+          ) : addresses.length === 0 ? (
+            <View style={styles.emptyCard}>
+              <Text style={styles.emptyTitle}>No saved addresses yet</Text>
+              <Text style={styles.emptyDesc}>
+                Add Home, Office, or another delivery address to check seller delivery coverage.
+              </Text>
+              <Pressable onPress={openAdd} style={styles.emptyAddBtn}>
+                <Text style={styles.emptyAddText}>+ Add New Address</Text>
+              </Pressable>
+            </View>
+          ) : (
+            addresses.map((addr) => {
+              const selected = selectedAddressId === addr.id;
+              return (
+                <Pressable
+                  key={addr.id}
+                  onPress={() => {
+                    setSelectedAddressId(addr.id);
+                    if (addr.latitude !== null && addr.longitude !== null) {
+                      setLatitude(addr.latitude);
+                      setLongitude(addr.longitude);
+                      setCoordSource(addr.coordSource);
+                    }
+                  }}
+                  style={[styles.addrCard, selected && styles.addrCardSelected]}
+                  accessibilityRole="radio"
+                  accessibilityState={{ checked: selected }}
+                >
+                  <View style={[styles.radioOuter, selected && styles.radioOuterSelected]}>
+                    {selected ? <View style={styles.radioInner} /> : null}
+                  </View>
+
+                  <View style={styles.addrBody}>
+                    <View style={styles.addrTitleRow}>
+                      <Text style={styles.addrTitle} numberOfLines={1}>
+                        {getAddressDisplayTitle(addr.label, addr.customLabel, addr.isDefault)}
+                      </Text>
+                      <View style={styles.addrRightControls}>
+                        {selected || addr.label === 'HOME' ? (
+                          <View style={styles.tagPill}>
+                            <Text style={styles.tagPillText}>
+                              {getAddressShortTag(addr.label, addr.customLabel)}
+                            </Text>
+                          </View>
+                        ) : null}
+                        <Pressable
+                          onPress={(e) => {
+                            e.stopPropagation();
+                            openEdit(addr);
+                          }}
+                          hitSlop={8}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Edit ${addr.label} address`}
+                        >
+                          <BuyerEditIcon size={17} color={BUYER_COLORS.ink} />
+                        </Pressable>
+                      </View>
+                    </View>
+                    <Text style={styles.addrLine} numberOfLines={2}>
+                      {addr.formattedAddress}
+                    </Text>
+                    {addr.landmark ? (
+                      <Text style={styles.addrSub}>Landmark: {addr.landmark}</Text>
+                    ) : null}
+                  </View>
+                </Pressable>
+              );
+            })
+          )}
+        </View>
+
+        <Text style={styles.neutralFoot}>
+          Delivery availability will be confirmed at checkout based on your PIN code.
+        </Text>
+      </ScrollView>
+
+      {/* Bottom Primary Action */}
+      <View style={styles.bottomBar}>
+        <Pressable
+          disabled={selectMutation.isPending}
+          onPress={handleUseAddress}
+          style={[styles.primaryBtn, selectMutation.isPending && styles.disabledBtn]}
+          accessibilityRole="button"
+          accessibilityLabel={addresses.length > 0 ? 'Use This Address' : 'Add Delivery Address'}
+        >
+          <Text style={styles.primaryBtnText}>
+            {selectMutation.isPending
+              ? 'Selecting…'
+              : addresses.length > 0
+                ? 'Use This Address'
+                : 'Add Delivery Address'}
+          </Text>
+        </Pressable>
+      </View>
+
+      {/* Manual Add / Edit Address Modal */}
+      <Modal visible={formOpen} animationType="slide" transparent>
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={styles.modalBackdrop}
+        >
+          <View style={styles.modalSheet}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>
+                {editing ? 'Edit Delivery Address' : 'Add Delivery Address'}
+              </Text>
+              {editing ? (
+                <Pressable onPress={() => confirmDelete(editing)} hitSlop={8}>
+                  <Text style={styles.deleteLink}>Delete</Text>
+                </Pressable>
+              ) : null}
+            </View>
+
+            <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.formBody}>
+              {formError ? <Text style={styles.errText}>{formError}</Text> : null}
+
+              <Text style={styles.fieldLabel}>Address Label</Text>
+              <View style={styles.labelChips}>
+                {LABELS.map((l) => (
+                  <Pressable
+                    key={l}
+                    onPress={() => setLabel(l)}
+                    style={[styles.labelChip, label === l && styles.labelChipActive]}
+                  >
+                    <Text style={[styles.labelChipText, label === l && styles.labelChipTextActive]}>
+                      {l === 'HOME' ? 'Home' : l === 'WORK' ? 'Work' : 'Other'}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+
+              {label === 'OTHER' ? (
+                <>
+                  <Text style={styles.fieldLabel}>Custom Label</Text>
+                  <TextInput
+                    style={styles.input}
+                    placeholder="e.g., Shop, Hostel"
+                    placeholderTextColor={BUYER_COLORS.muted}
+                    value={customLabel}
+                    onChangeText={setCustomLabel}
+                  />
+                </>
+              ) : null}
+
+              <Text style={styles.fieldLabel}>Recipient Name (Optional)</Text>
               <TextInput
                 style={styles.input}
-                placeholder="Custom label (e.g., Shop)"
-                value={customLabel}
-                onChangeText={setCustomLabel}
+                value={recipientName}
+                onChangeText={setRecipientName}
+                placeholder="Recipient full name"
+                placeholderTextColor={BUYER_COLORS.muted}
               />
-            ) : null}
 
-            <Text style={styles.label}>Recipient Name (Optional)</Text>
-            <TextInput style={styles.input} value={recipientName} onChangeText={setRecipientName} />
+              <Text style={styles.fieldLabel}>House / Flat / Building *</Text>
+              <TextInput
+                style={styles.input}
+                value={houseBuilding}
+                onChangeText={setHouseBuilding}
+                placeholder="e.g., 123, Shahu Apartments"
+                placeholderTextColor={BUYER_COLORS.muted}
+              />
 
-            <Text style={styles.label}>House / Flat / Building *</Text>
-            <TextInput style={styles.input} value={houseBuilding} onChangeText={setHouseBuilding} />
+              <Text style={styles.fieldLabel}>Street / Area *</Text>
+              <TextInput
+                style={styles.input}
+                value={streetArea}
+                onChangeText={setStreetArea}
+                placeholder="e.g., Shahu Nagar"
+                placeholderTextColor={BUYER_COLORS.muted}
+              />
 
-            <Text style={styles.label}>Street / Area *</Text>
-            <TextInput style={styles.input} value={streetArea} onChangeText={setStreetArea} />
+              <Text style={styles.fieldLabel}>Landmark (Optional)</Text>
+              <TextInput
+                style={styles.input}
+                value={landmark}
+                onChangeText={setLandmark}
+                placeholder="Near temple, school, etc."
+                placeholderTextColor={BUYER_COLORS.muted}
+              />
 
-            <Text style={styles.label}>Landmark (Optional)</Text>
-            <TextInput style={styles.input} value={landmark} onChangeText={setLandmark} />
-
-            <View style={styles.twoCol}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.label}>City / Town *</Text>
-                <TextInput style={styles.input} value={city} onChangeText={setCity} />
+              <View style={styles.twoCol}>
+                <View style={{ flex: 1, gap: 4 }}>
+                  <Text style={styles.fieldLabel}>City / Town *</Text>
+                  <TextInput
+                    style={styles.input}
+                    value={city}
+                    onChangeText={setCity}
+                    placeholder="Kolhapur"
+                    placeholderTextColor={BUYER_COLORS.muted}
+                  />
+                </View>
+                <View style={{ flex: 1, gap: 4 }}>
+                  <Text style={styles.fieldLabel}>PIN Code *</Text>
+                  <TextInput
+                    style={styles.input}
+                    value={pinCode}
+                    onChangeText={setPinCode}
+                    placeholder="416001"
+                    placeholderTextColor={BUYER_COLORS.muted}
+                    keyboardType="number-pad"
+                    maxLength={6}
+                  />
+                </View>
               </View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.label}>PIN Code *</Text>
-                <TextInput
-                  style={styles.input}
-                  value={pinCode}
-                  onChangeText={setPinCode}
-                  keyboardType="number-pad"
-                  maxLength={6}
-                />
-              </View>
-            </View>
 
-            <Text style={styles.label}>State (Optional)</Text>
-            <TextInput style={styles.input} value={stateName} onChangeText={setStateName} />
+              <Text style={styles.fieldLabel}>State (Optional)</Text>
+              <TextInput
+                style={styles.input}
+                value={stateName}
+                onChangeText={setStateName}
+                placeholder="Maharashtra"
+                placeholderTextColor={BUYER_COLORS.muted}
+              />
+            </ScrollView>
 
             <View style={styles.modalActions}>
-              <ClayButton title="Cancel" variant="secondary" size="sm" onPress={() => setFormOpen(false)} />
-              <ClayButton
-                title={saveMutation.isPending ? 'Saving...' : 'Save Address'}
-                variant="primary"
-                size="sm"
+              <Pressable onPress={() => setFormOpen(false)} style={styles.cancelBtn}>
+                <Text style={styles.cancelBtnText}>Cancel</Text>
+              </Pressable>
+              <Pressable
+                disabled={saveMutation.isPending}
                 onPress={() => {
                   setFormError(null);
                   saveMutation.mutate();
                 }}
-              />
+                style={[styles.saveBtn, saveMutation.isPending && styles.disabledBtn]}
+              >
+                <Text style={styles.saveBtnText}>
+                  {saveMutation.isPending ? 'Saving…' : 'Save Address'}
+                </Text>
+              </Pressable>
             </View>
-          </ScrollView>
-        </View>
+          </View>
+        </KeyboardAvoidingView>
       </Modal>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: DFARM_COLORS.ivory },
-  header: {
+  container: {
+    flex: 1,
+    backgroundColor: BUYER_COLORS.ivory,
+  },
+  headerAddBtn: {
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: BUYER_RADIUS.pill,
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.forest,
+    backgroundColor: BUYER_COLORS.paper,
+  },
+  headerAddText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: BUYER_COLORS.forest,
+  },
+  scrollContent: {
+    paddingHorizontal: BUYER_SPACING.screenX,
+    paddingBottom: 20,
+    gap: 12,
+  },
+  searchBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: BUYER_COLORS.paper,
+    borderRadius: BUYER_RADIUS.md,
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.line,
+    paddingHorizontal: 12,
+    height: 44,
+    gap: 8,
+    ...BUYER_SHADOWS.card,
+  },
+  searchInput: {
+    flex: 1,
+    fontSize: 13.5,
+    color: BUYER_COLORS.ink,
+    paddingVertical: 0,
+  },
+  searchFindBtn: {
+    backgroundColor: BUYER_COLORS.sageSoftBg,
+    paddingHorizontal: 11,
+    paddingVertical: 5,
+    borderRadius: BUYER_RADIUS.pill,
+  },
+  searchFindText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: BUYER_COLORS.forest,
+  },
+  mapFrame: {
+    height: 232,
+    borderRadius: BUYER_RADIUS.lg,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.line,
+    backgroundColor: BUYER_COLORS.ivorySoft,
+    position: 'relative',
+    ...BUYER_SHADOWS.card,
+  },
+  mapTooltipPill: {
+    position: 'absolute',
+    top: 12,
+    alignSelf: 'center',
+    backgroundColor: 'rgba(255, 255, 250, 0.96)',
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    borderRadius: BUYER_RADIUS.pill,
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.line,
+    ...BUYER_SHADOWS.card,
+  },
+  mapTooltipText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: BUYER_COLORS.ink,
+  },
+  gpsFab: {
+    position: 'absolute',
+    bottom: 12,
+    right: 12,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...BUYER_SHADOWS.floatingBtn,
+  },
+  mapBlockerCard: {
+    minHeight: 192,
+    borderRadius: BUYER_RADIUS.lg,
+    backgroundColor: '#EFF2EB',
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    borderColor: '#C4CEC0',
+    padding: 14,
+    gap: 10,
+  },
+  mapBlockerTopRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    backgroundColor: DFARM_COLORS.paper,
-    borderBottomWidth: 1,
-    borderBottomColor: DFARM_COLORS.line,
+    gap: 8,
   },
-  backBtn: {
+  mapBlockerBadge: {
+    backgroundColor: BUYER_COLORS.amberBg,
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.amberBorder,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: BUYER_RADIUS.pill,
+  },
+  mapBlockerBadgeText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: BUYER_COLORS.amberText,
+  },
+  gpsInlineBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.line,
     paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: DFARM_RADIUS.pill,
-    borderWidth: 1,
-    borderColor: DFARM_COLORS.line,
-    backgroundColor: DFARM_COLORS.ivory,
+    paddingVertical: 5,
+    borderRadius: BUYER_RADIUS.pill,
+    ...BUYER_SHADOWS.card,
   },
-  backText: { fontSize: 12, fontWeight: '700', color: DFARM_COLORS.forest },
-  title: { ...DFARM_TYPOGRAPHY.h3, color: DFARM_COLORS.forest },
-  content: { padding: 14, paddingBottom: 110, gap: 12 },
-  neutralNotice: {
-    padding: 10,
-    borderRadius: DFARM_RADIUS.md,
-    backgroundColor: DFARM_COLORS.brassPale,
-    borderWidth: 1,
-    borderColor: DFARM_COLORS.brassBorder,
+  gpsInlineText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: BUYER_COLORS.forest,
   },
-  neutralText: { fontSize: 12, fontWeight: '600', color: DFARM_COLORS.brassInk },
-  emptyCard: { padding: 18, alignItems: 'center', gap: 10 },
-  sectionTitle: { ...DFARM_TYPOGRAPHY.h3, color: DFARM_COLORS.ink },
-  muted: { ...DFARM_TYPOGRAPHY.bodySm, color: DFARM_COLORS.muted, textAlign: 'center' },
-  tinyMuted: { fontSize: 11, color: DFARM_COLORS.muted, textAlign: 'center' },
-  addrCard: { padding: 14, gap: 8 },
-  rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  badgeRow: { flexDirection: 'row', gap: 6 },
-  addrText: { ...DFARM_TYPOGRAPHY.bodyMd, fontWeight: '700', color: DFARM_COLORS.ink },
-  actions: { flexDirection: 'row', gap: 8, marginTop: 2 },
-  actionPill: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: DFARM_RADIUS.pill,
-    borderWidth: 1,
-    borderColor: DFARM_COLORS.line,
-    backgroundColor: DFARM_COLORS.ivory,
-    justifyContent: 'center',
+  mapBlockerCenter: {
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 8,
+    paddingBottom: 4,
   },
-  actionText: { fontSize: 11, fontWeight: '800', color: DFARM_COLORS.forest },
-  modalBackdrop: { flex: 1, backgroundColor: 'rgba(28,44,37,0.45)', justifyContent: 'center', padding: 14 },
-  modalCard: { backgroundColor: DFARM_COLORS.paper, borderRadius: DFARM_RADIUS.lg, padding: 16, gap: 8 },
-  modalTitle: { ...DFARM_TYPOGRAPHY.h3, color: DFARM_COLORS.ink },
-  searchRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
-  mapFrame: {
-    height: 220,
-    borderRadius: DFARM_RADIUS.md,
-    overflow: 'hidden',
-    borderWidth: 1,
-    borderColor: DFARM_COLORS.line,
-    backgroundColor: DFARM_COLORS.ivory,
+  mapBlockerTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: BUYER_COLORS.ink,
+    textAlign: 'center',
   },
-  pinPad: {
-    height: 110,
-    borderRadius: DFARM_RADIUS.md,
+  mapBlockerDesc: {
+    fontSize: 11.5,
+    color: BUYER_COLORS.inkMuted,
+    textAlign: 'center',
+    lineHeight: 16,
+  },
+  coordChip: {
+    marginTop: 4,
+    backgroundColor: '#FFFFFF',
+    paddingHorizontal: 11,
+    paddingVertical: 5,
+    borderRadius: BUYER_RADIUS.pill,
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.line,
+  },
+  coordChipText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: BUYER_COLORS.forest,
+  },
+  gpsStatusText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: BUYER_COLORS.forest,
+    paddingHorizontal: 2,
+  },
+  listSection: {
+    gap: 10,
+  },
+  center: {
+    paddingVertical: 28,
+    alignItems: 'center',
+  },
+  emptyCard: {
+    backgroundColor: BUYER_COLORS.paper,
+    borderRadius: BUYER_RADIUS.lg,
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.line,
+    padding: 20,
+    alignItems: 'center',
+    gap: 8,
+  },
+  emptyTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: BUYER_COLORS.ink,
+  },
+  emptyDesc: {
+    fontSize: 12.5,
+    color: BUYER_COLORS.muted,
+    textAlign: 'center',
+  },
+  emptyAddBtn: {
+    marginTop: 4,
+    paddingHorizontal: 18,
+    paddingVertical: 9,
+    borderRadius: BUYER_RADIUS.pill,
+    backgroundColor: BUYER_COLORS.sageSoftBg,
+  },
+  emptyAddText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: BUYER_COLORS.forest,
+  },
+  addrCard: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    backgroundColor: BUYER_COLORS.paper,
+    borderRadius: BUYER_RADIUS.lg,
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.line,
+    padding: 14,
+    gap: 12,
+    ...BUYER_SHADOWS.card,
+  },
+  addrCardSelected: {
+    borderColor: BUYER_COLORS.forest,
     borderWidth: 1.5,
-    borderStyle: 'dashed',
-    borderColor: DFARM_COLORS.evergreen,
-    backgroundColor: DFARM_COLORS.sageSoft,
+  },
+  radioOuter: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    borderWidth: 2,
+    borderColor: '#AEB6B0',
     alignItems: 'center',
     justifyContent: 'center',
-    padding: 8,
-    gap: 2,
+    marginTop: 2,
   },
-  pinIcon: { fontSize: 22 },
-  pinTitle: { fontSize: 12, fontWeight: '800', color: DFARM_COLORS.forest },
-  gpsNote: { fontSize: 11, fontWeight: '700', color: DFARM_COLORS.forest },
-  errText: { fontSize: 12, fontWeight: '700', color: DFARM_COLORS.error },
-  label: { fontSize: 11, fontWeight: '700', color: DFARM_COLORS.ink },
+  radioOuterSelected: {
+    borderColor: BUYER_COLORS.forest,
+  },
+  radioInner: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: BUYER_COLORS.forest,
+  },
+  addrBody: {
+    flex: 1,
+    gap: 3,
+  },
+  addrTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  addrTitle: {
+    fontSize: 14.5,
+    fontWeight: '700',
+    color: BUYER_COLORS.ink,
+    flexShrink: 1,
+  },
+  addrRightControls: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  tagPill: {
+    backgroundColor: BUYER_COLORS.sagePillBg,
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: BUYER_RADIUS.pill,
+  },
+  tagPillText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: BUYER_COLORS.sagePillText,
+  },
+  addrLine: {
+    fontSize: 12.5,
+    color: BUYER_COLORS.inkMuted,
+    lineHeight: 17,
+  },
+  addrSub: {
+    fontSize: 11,
+    color: BUYER_COLORS.muted,
+  },
+  neutralFoot: {
+    fontSize: 11,
+    color: BUYER_COLORS.muted,
+    textAlign: 'center',
+  },
+  bottomBar: {
+    paddingHorizontal: BUYER_SPACING.screenX,
+    paddingTop: 10,
+    paddingBottom: 14,
+    backgroundColor: BUYER_COLORS.ivory,
+    borderTopWidth: 1,
+    borderTopColor: BUYER_COLORS.lineSoft,
+  },
+  primaryBtn: {
+    backgroundColor: BUYER_COLORS.forest,
+    height: 50,
+    borderRadius: BUYER_RADIUS.md,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...BUYER_SHADOWS.cardRaised,
+  },
+  primaryBtnText: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  disabledBtn: {
+    opacity: 0.55,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(20, 35, 29, 0.48)',
+    justifyContent: 'flex-end',
+  },
+  modalSheet: {
+    maxHeight: '88%',
+    backgroundColor: BUYER_COLORS.paper,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    padding: 18,
+    gap: 10,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  modalTitle: {
+    fontSize: 17,
+    fontWeight: '700',
+    color: BUYER_COLORS.ink,
+  },
+  deleteLink: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: BUYER_COLORS.errorText,
+  },
+  formBody: {
+    gap: 8,
+    paddingBottom: 10,
+  },
+  errText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: BUYER_COLORS.errorText,
+  },
+  fieldLabel: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: BUYER_COLORS.forest,
+    marginTop: 2,
+  },
+  labelChips: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  labelChip: {
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: BUYER_RADIUS.pill,
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.line,
+    backgroundColor: BUYER_COLORS.ivory,
+  },
+  labelChipActive: {
+    backgroundColor: BUYER_COLORS.forest,
+    borderColor: BUYER_COLORS.forest,
+  },
+  labelChipText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: BUYER_COLORS.ink,
+  },
+  labelChipTextActive: {
+    color: '#FFFFFF',
+    fontWeight: '700',
+  },
   input: {
-    backgroundColor: DFARM_COLORS.ivory,
-    borderRadius: DFARM_RADIUS.md,
+    backgroundColor: BUYER_COLORS.ivorySoft,
+    borderRadius: BUYER_RADIUS.md,
     borderWidth: 1,
-    borderColor: DFARM_COLORS.line,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    color: DFARM_COLORS.ink,
-  },
-  twoCol: { flexDirection: 'row', gap: 8 },
-  chipRow: { flexDirection: 'row', gap: 8 },
-  chip: {
+    borderColor: BUYER_COLORS.line,
     paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: DFARM_RADIUS.pill,
-    borderWidth: 1,
-    borderColor: DFARM_COLORS.line,
-    backgroundColor: DFARM_COLORS.ivory,
+    paddingVertical: 10,
+    fontSize: 13.5,
+    color: BUYER_COLORS.ink,
   },
-  chipActive: { backgroundColor: DFARM_COLORS.forest, borderColor: DFARM_COLORS.forest },
-  chipText: { fontSize: 11, fontWeight: '800', color: DFARM_COLORS.ink },
-  chipTextActive: { color: '#FFFFFF' },
-  modalActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 8, marginTop: 8 },
+  twoCol: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  modalActions: {
+    flexDirection: 'row',
+    gap: 10,
+    paddingTop: 4,
+  },
+  cancelBtn: {
+    flex: 1,
+    height: 46,
+    borderRadius: BUYER_RADIUS.md,
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.line,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: BUYER_COLORS.ivory,
+  },
+  cancelBtnText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: BUYER_COLORS.ink,
+  },
+  saveBtn: {
+    flex: 2,
+    height: 46,
+    borderRadius: BUYER_RADIUS.md,
+    backgroundColor: BUYER_COLORS.forest,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  saveBtnText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#FFFFFF',
+  },
 });

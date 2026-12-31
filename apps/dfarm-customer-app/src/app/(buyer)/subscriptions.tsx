@@ -12,14 +12,9 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  ClayBadge,
-  ClayButton,
-  ClayCard,
-  DFARM_COLORS,
-  DFARM_RADIUS,
-  DFARM_TYPOGRAPHY,
-} from '../../design-system';
+import { BuyerCalendarIcon } from '../../components/buyer/BuyerIcons';
+import { BuyerScreenHeader } from '../../components/buyer/BuyerScreenHeader';
+import { BUYER_COLORS, BUYER_RADIUS, BUYER_SHADOWS } from '../../components/buyer/buyerTheme';
 import { useAuth } from '../../features/auth/useAuth';
 import {
   buyerApi,
@@ -60,7 +55,7 @@ export default function BuyerSubscriptionsScreen() {
   });
 
   const catalogQuery = useQuery({
-    queryKey: ['buyerHomeCatalog', session?.dairyId],
+    queryKey: ['buyerCatalogHome', session?.dairyId],
     queryFn: () => buyerApi.getHomeCatalog(),
     enabled: Boolean(session?.token && createOpen),
   });
@@ -92,7 +87,9 @@ export default function BuyerSubscriptionsScreen() {
 
   const createMutation = useMutation({
     mutationFn: () => {
-      const chosen = productOptions.find((p) => `${p.ownershipType}:${p.id}` === selectedProductKey) || productOptions[0];
+      const chosen =
+        productOptions.find((p) => `${p.ownershipType}:${p.id}` === selectedProductKey) ||
+        productOptions[0];
       if (!chosen) throw new Error('Select an available product first.');
       if (!activeAddressId) throw new Error('Add a delivery address first.');
       return buyerApi.createSubscription({
@@ -138,69 +135,94 @@ export default function BuyerSubscriptionsScreen() {
   const subscriptions = subsQuery.data || [];
 
   return (
-    <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
-      <View style={styles.header}>
-        <Pressable onPress={() => router.back()} style={styles.backBtn}>
-          <Text style={styles.backText}>← Back</Text>
-        </Pressable>
-        <Text style={styles.title}>Subscriptions</Text>
-        <Pressable onPress={() => setCreateOpen(true)} style={styles.addBtn}>
-          <Text style={styles.addBtnText}>+ New</Text>
-        </Pressable>
-      </View>
+    <SafeAreaView style={styles.container} edges={['top', 'left', 'right', 'bottom']}>
+      <BuyerScreenHeader
+        title="My Subscriptions"
+        onBack={() => (router.canGoBack() ? router.back() : router.replace('/(buyer)/profile' as any))}
+        borderBottom
+        rightElement={
+          <Pressable onPress={() => setCreateOpen(true)} style={styles.addBtn}>
+            <Text style={styles.addBtnText}>+ New</Text>
+          </Pressable>
+        }
+      />
 
-      <ScrollView contentContainerStyle={styles.content}>
-        <ClayCard variant="inset" style={styles.noticeBox}>
-          <Text style={styles.tiny}>
-            Scheduled subscriptions generate real seller orders on due dates when the seller enables subscriptions and serves your PIN code. Payment is COD per delivery because recurring online mandates are not configured.
+      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+        <View style={styles.noticeBox}>
+          <Text style={styles.noticeText}>
+            Scheduled subscriptions create real seller orders on due dates when the seller enables subscriptions and serves your PIN code. Payment is COD per delivery because recurring online mandates are not configured.
           </Text>
-        </ClayCard>
+        </View>
 
-        {feedback && (
-          <ClayCard variant="inset" style={styles.feedbackCard}>
+        {feedback ? (
+          <View style={styles.feedbackCard}>
             <Text style={styles.bodySm}>{feedback}</Text>
             <Pressable onPress={() => setFeedback(null)}>
               <Text style={styles.link}>Dismiss</Text>
             </Pressable>
-          </ClayCard>
-        )}
+          </View>
+        ) : null}
 
         {subsQuery.isLoading ? (
-          <ActivityIndicator size="large" color={DFARM_COLORS.forest} />
+          <View style={styles.center}>
+            <ActivityIndicator size="large" color={BUYER_COLORS.forest} />
+          </View>
         ) : subscriptions.length === 0 ? (
-          <ClayCard variant="raised" style={styles.emptyCard}>
-            <Text style={styles.emoji}>📅</Text>
-            <ClayBadge label="No Active Plans" variant="brass" />
-            <Text style={styles.heading}>No subscriptions yet</Text>
+          <View style={styles.emptyCard}>
+            <View style={styles.emptyIconCircle}>
+              <BuyerCalendarIcon size={28} color={BUYER_COLORS.forest} />
+            </View>
+            <Text style={styles.heading}>No active subscriptions</Text>
             <Text style={styles.muted}>
               Set up Daily, Alternate Days, or Weekly milk and product deliveries with pause, resume, and skip-date controls.
             </Text>
-            <ClayButton title="Create Subscription" variant="primary" size="md" onPress={() => setCreateOpen(true)} />
-          </ClayCard>
+            <Pressable onPress={() => setCreateOpen(true)} style={styles.primaryBtn}>
+              <Text style={styles.primaryBtnText}>Create Subscription</Text>
+            </Pressable>
+          </View>
         ) : (
           subscriptions.map((sub) => (
-            <ClayCard key={sub.id} variant="raised" style={styles.card}>
+            <View key={sub.id} style={styles.card}>
               <View style={styles.rowBetween}>
                 <View style={{ flex: 1 }}>
                   <Text style={styles.bodyBold}>{sub.productName}</Text>
                   <Text style={styles.tiny}>
-                    {sub.subscriptionRef} · {sub.sellerName}
+                    {sub.subscriptionRef} • {sub.sellerName}
                   </Text>
                 </View>
-                <ClayBadge
-                  label={sub.status}
-                  variant={sub.status === 'ACTIVE' ? 'forest' : sub.status === 'PAUSED' ? 'brass' : 'error'}
-                />
+                <View
+                  style={[
+                    styles.statusPill,
+                    sub.status === 'ACTIVE'
+                      ? styles.statusActive
+                      : sub.status === 'PAUSED'
+                        ? styles.statusPaused
+                        : styles.statusCancelled,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.statusPillText,
+                      sub.status === 'ACTIVE'
+                        ? { color: BUYER_COLORS.sagePillText }
+                        : sub.status === 'PAUSED'
+                          ? { color: BUYER_COLORS.amberText }
+                          : { color: BUYER_COLORS.errorText },
+                    ]}
+                  >
+                    {sub.status}
+                  </Text>
+                </View>
               </View>
               <Text style={styles.bodySm}>
-                {sub.quantity} {sub.unit} · {sub.frequency.replace(/_/g, ' ')} · Next run: {sub.nextRunDate}
+                {sub.quantity} {sub.unit} • {sub.frequency.replace(/_/g, ' ')} • Next: {sub.nextRunDate}
               </Text>
               <Text style={styles.tiny}>Payment: {sub.paymentMethod} per delivery</Text>
-              {sub.skippedDates.length > 0 && (
+              {sub.skippedDates.length > 0 ? (
                 <Text style={styles.tiny}>Skipped dates: {sub.skippedDates.join(', ')}</Text>
-              )}
+              ) : null}
 
-              {sub.executions.length > 0 && (
+              {sub.executions.length > 0 ? (
                 <View style={styles.execBox}>
                   <Text style={styles.tinyBold}>Recent Runs</Text>
                   {sub.executions.slice(0, 5).map((e) => (
@@ -210,51 +232,50 @@ export default function BuyerSubscriptionsScreen() {
                     </Text>
                   ))}
                 </View>
-              )}
+              ) : null}
 
-              {sub.status !== 'CANCELLED' && (
+              {sub.status !== 'CANCELLED' ? (
                 <View style={styles.actionsRow}>
                   {sub.status === 'ACTIVE' ? (
-                    <ClayButton
-                      title="Pause"
-                      variant="secondary"
-                      size="sm"
+                    <Pressable
                       onPress={() => statusMutation.mutate({ id: sub.id, action: 'pause' })}
-                    />
+                      style={styles.secondaryPill}
+                    >
+                      <Text style={styles.secondaryPillText}>Pause</Text>
+                    </Pressable>
                   ) : (
-                    <ClayButton
-                      title="Resume"
-                      variant="primary"
-                      size="sm"
+                    <Pressable
                       onPress={() => statusMutation.mutate({ id: sub.id, action: 'resume' })}
-                    />
+                      style={styles.smallPrimaryPill}
+                    >
+                      <Text style={styles.smallPrimaryPillText}>Resume</Text>
+                    </Pressable>
                   )}
-                  <ClayButton
-                    title="Skip Date"
-                    variant="secondary"
-                    size="sm"
+                  <Pressable
                     onPress={() => {
                       setSkipTarget(sub);
                       setSkipDate(sub.nextRunDate || defaultStartDate());
                     }}
-                  />
-                  <ClayButton
-                    title="Cancel"
-                    variant="danger"
-                    size="sm"
+                    style={styles.secondaryPill}
+                  >
+                    <Text style={styles.secondaryPillText}>Skip Date</Text>
+                  </Pressable>
+                  <Pressable
                     onPress={() => statusMutation.mutate({ id: sub.id, action: 'cancel' })}
-                  />
+                    style={styles.dangerPill}
+                  >
+                    <Text style={styles.dangerPillText}>Cancel</Text>
+                  </Pressable>
                 </View>
-              )}
-            </ClayCard>
+              ) : null}
+            </View>
           ))
         )}
       </ScrollView>
 
-      {/* Create Subscription Modal */}
       <Modal visible={createOpen} transparent animationType="slide">
         <View style={styles.modalBackdrop}>
-          <ClayCard variant="raised" style={styles.modalCard}>
+          <View style={styles.modalCard}>
             <Text style={styles.heading}>New Subscription</Text>
             <ScrollView style={{ maxHeight: 380 }} contentContainerStyle={{ gap: 10 }}>
               <Text style={styles.label}>Select Product</Text>
@@ -264,7 +285,9 @@ export default function BuyerSubscriptionsScreen() {
                 <View style={styles.chipWrap}>
                   {productOptions.slice(0, 12).map((p) => {
                     const key = `${p.ownershipType}:${p.id}`;
-                    const selected = (selectedProductKey || `${productOptions[0]?.ownershipType}:${productOptions[0]?.id}`) === key;
+                    const selected =
+                      (selectedProductKey ||
+                        `${productOptions[0]?.ownershipType}:${productOptions[0]?.id}`) === key;
                     return (
                       <Pressable
                         key={key}
@@ -313,7 +336,15 @@ export default function BuyerSubscriptionsScreen() {
 
               <Text style={styles.label}>Delivery Address</Text>
               {addresses.length === 0 ? (
-                <ClayButton title="Add Delivery Address" variant="secondary" size="sm" onPress={() => { setCreateOpen(false); router.push('/(buyer)/addresses' as any); }} />
+                <Pressable
+                  onPress={() => {
+                    setCreateOpen(false);
+                    router.push('/(buyer)/addresses' as any);
+                  }}
+                  style={styles.secondaryPill}
+                >
+                  <Text style={styles.secondaryPillText}>Add Delivery Address</Text>
+                </Pressable>
               ) : (
                 <View style={styles.chipWrap}>
                   {addresses.map((a) => {
@@ -335,37 +366,53 @@ export default function BuyerSubscriptionsScreen() {
             </ScrollView>
 
             <View style={styles.actionsRow}>
-              <ClayButton title="Cancel" variant="secondary" size="sm" onPress={() => setCreateOpen(false)} />
-              <ClayButton
-                title={createMutation.isPending ? 'Saving…' : 'Start Plan (COD)'}
-                variant="primary"
-                size="sm"
+              <Pressable onPress={() => setCreateOpen(false)} style={styles.secondaryPill}>
+                <Text style={styles.secondaryPillText}>Cancel</Text>
+              </Pressable>
+              <Pressable
                 disabled={createMutation.isPending || !activeAddressId || productOptions.length === 0}
                 onPress={() => createMutation.mutate()}
-              />
+                style={[
+                  styles.smallPrimaryPill,
+                  (createMutation.isPending || !activeAddressId || productOptions.length === 0) &&
+                    styles.disabledBtn,
+                ]}
+              >
+                <Text style={styles.smallPrimaryPillText}>
+                  {createMutation.isPending ? 'Saving…' : 'Start Plan (COD)'}
+                </Text>
+              </Pressable>
             </View>
-          </ClayCard>
+          </View>
         </View>
       </Modal>
 
-      {/* Skip Date Modal */}
       <Modal visible={Boolean(skipTarget)} transparent animationType="fade">
         <View style={styles.modalBackdrop}>
-          <ClayCard variant="raised" style={styles.modalCard}>
+          <View style={styles.modalCard}>
             <Text style={styles.heading}>Skip Delivery Date</Text>
             <Text style={styles.muted}>Enter date to skip (YYYY-MM-DD):</Text>
-            <TextInput style={styles.input} value={skipDate} onChangeText={setSkipDate} placeholder="YYYY-MM-DD" />
+            <TextInput
+              style={styles.input}
+              value={skipDate}
+              onChangeText={setSkipDate}
+              placeholder="YYYY-MM-DD"
+            />
             <View style={styles.actionsRow}>
-              <ClayButton title="Cancel" variant="secondary" size="sm" onPress={() => setSkipTarget(null)} />
-              <ClayButton
-                title="Confirm Skip"
-                variant="primary"
-                size="sm"
+              <Pressable onPress={() => setSkipTarget(null)} style={styles.secondaryPill}>
+                <Text style={styles.secondaryPillText}>Cancel</Text>
+              </Pressable>
+              <Pressable
                 disabled={skipMutation.isPending}
-                onPress={() => skipTarget && skipMutation.mutate({ id: skipTarget.id, date: skipDate.trim() })}
-              />
+                onPress={() =>
+                  skipTarget && skipMutation.mutate({ id: skipTarget.id, date: skipDate.trim() })
+                }
+                style={styles.smallPrimaryPill}
+              >
+                <Text style={styles.smallPrimaryPillText}>Confirm Skip</Text>
+              </Pressable>
             </View>
-          </ClayCard>
+          </View>
         </View>
       </Modal>
     </SafeAreaView>
@@ -373,78 +420,149 @@ export default function BuyerSubscriptionsScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: DFARM_COLORS.ivory },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    backgroundColor: DFARM_COLORS.paper,
-    borderBottomWidth: 1,
-    borderBottomColor: DFARM_COLORS.line,
-  },
-  backBtn: {
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: DFARM_RADIUS.pill,
-    borderWidth: 1,
-    borderColor: DFARM_COLORS.line,
-    backgroundColor: DFARM_COLORS.ivory,
-  },
-  backText: { fontSize: 12, fontWeight: '700', color: DFARM_COLORS.forest },
+  container: { flex: 1, backgroundColor: BUYER_COLORS.ivory },
   addBtn: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: DFARM_RADIUS.pill,
-    backgroundColor: DFARM_COLORS.forest,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: BUYER_RADIUS.pill,
+    backgroundColor: BUYER_COLORS.forest,
   },
-  addBtnText: { fontSize: 12, fontWeight: '800', color: DFARM_COLORS.ivory },
-  title: { ...DFARM_TYPOGRAPHY.h3, color: DFARM_COLORS.forest },
-  content: { padding: 14, paddingBottom: 110, gap: 12 },
-  noticeBox: { padding: 12 },
-  feedbackCard: { padding: 12, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
-  emptyCard: { padding: 22, alignItems: 'center', gap: 10 },
-  card: { padding: 14, gap: 8 },
-  rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-  emoji: { fontSize: 40 },
-  heading: { ...DFARM_TYPOGRAPHY.h3, color: DFARM_COLORS.ink },
-  label: { ...DFARM_TYPOGRAPHY.bodySm, fontWeight: '800', color: DFARM_COLORS.forest },
-  bodyBold: { ...DFARM_TYPOGRAPHY.bodyMd, fontWeight: '700', color: DFARM_COLORS.ink },
-  bodySm: { ...DFARM_TYPOGRAPHY.bodySm, color: DFARM_COLORS.ink },
-  tiny: { fontSize: 11, color: DFARM_COLORS.muted, lineHeight: 16 },
-  tinyBold: { fontSize: 11, fontWeight: '800', color: DFARM_COLORS.forest },
-  muted: { ...DFARM_TYPOGRAPHY.bodySm, color: DFARM_COLORS.muted, textAlign: 'center', lineHeight: 18 },
-  link: { fontSize: 12, fontWeight: '800', color: DFARM_COLORS.evergreen },
-  execBox: {
-    padding: 8,
-    borderRadius: DFARM_RADIUS.md,
-    backgroundColor: DFARM_COLORS.ivory,
+  addBtnText: { fontSize: 12, fontWeight: '700', color: '#FFFFFF' },
+  content: { padding: 16, paddingBottom: 36, gap: 12 },
+  center: { paddingVertical: 60, alignItems: 'center' },
+  noticeBox: {
+    backgroundColor: BUYER_COLORS.amberBg,
     borderWidth: 1,
-    borderColor: DFARM_COLORS.line,
+    borderColor: BUYER_COLORS.amberBorder,
+    borderRadius: BUYER_RADIUS.md,
+    padding: 12,
+  },
+  noticeText: { fontSize: 11.5, color: BUYER_COLORS.amberText, lineHeight: 16 },
+  feedbackCard: {
+    backgroundColor: BUYER_COLORS.sageSoftBg,
+    borderRadius: BUYER_RADIUS.md,
+    padding: 12,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 8,
+  },
+  emptyCard: {
+    backgroundColor: BUYER_COLORS.paper,
+    borderRadius: BUYER_RADIUS.lg,
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.line,
+    padding: 26,
+    alignItems: 'center',
+    gap: 10,
+    ...BUYER_SHADOWS.card,
+  },
+  emptyIconCircle: {
+    width: 60,
+    height: 60,
+    borderRadius: 30,
+    backgroundColor: BUYER_COLORS.sageSoftBg,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  primaryBtn: {
+    marginTop: 6,
+    paddingHorizontal: 22,
+    paddingVertical: 12,
+    borderRadius: BUYER_RADIUS.md,
+    backgroundColor: BUYER_COLORS.forest,
+  },
+  primaryBtnText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
+  card: {
+    backgroundColor: BUYER_COLORS.paper,
+    borderRadius: BUYER_RADIUS.lg,
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.line,
+    padding: 14,
+    gap: 8,
+    ...BUYER_SHADOWS.card,
+  },
+  rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  statusPill: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: BUYER_RADIUS.pill },
+  statusActive: { backgroundColor: BUYER_COLORS.sagePillBg },
+  statusPaused: { backgroundColor: BUYER_COLORS.amberBg },
+  statusCancelled: { backgroundColor: BUYER_COLORS.errorBg },
+  statusPillText: { fontSize: 11, fontWeight: '700' },
+  heading: { fontSize: 16, fontWeight: '700', color: BUYER_COLORS.ink },
+  label: { fontSize: 12, fontWeight: '700', color: BUYER_COLORS.forest },
+  bodyBold: { fontSize: 14.5, fontWeight: '700', color: BUYER_COLORS.ink },
+  bodySm: { fontSize: 12.5, color: BUYER_COLORS.ink, flexShrink: 1 },
+  tiny: { fontSize: 11, color: BUYER_COLORS.muted, lineHeight: 16 },
+  tinyBold: { fontSize: 11, fontWeight: '700', color: BUYER_COLORS.forest },
+  muted: { fontSize: 12.5, color: BUYER_COLORS.muted, textAlign: 'center', lineHeight: 18 },
+  link: { fontSize: 12, fontWeight: '700', color: BUYER_COLORS.forest },
+  execBox: {
+    padding: 10,
+    borderRadius: BUYER_RADIUS.sm,
+    backgroundColor: BUYER_COLORS.ivorySoft,
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.lineSoft,
     gap: 2,
   },
-  actionsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, justifyContent: 'flex-end' },
-  modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'center', padding: 18 },
-  modalCard: { padding: 16, gap: 12 },
+  actionsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, justifyContent: 'flex-end', marginTop: 2 },
+  secondaryPill: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: BUYER_RADIUS.pill,
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.line,
+    backgroundColor: BUYER_COLORS.ivory,
+  },
+  secondaryPillText: { fontSize: 12, fontWeight: '700', color: BUYER_COLORS.ink },
+  smallPrimaryPill: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: BUYER_RADIUS.pill,
+    backgroundColor: BUYER_COLORS.forest,
+  },
+  smallPrimaryPillText: { fontSize: 12, fontWeight: '700', color: '#FFFFFF' },
+  dangerPill: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: BUYER_RADIUS.pill,
+    backgroundColor: BUYER_COLORS.errorBg,
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.errorBorder,
+  },
+  dangerPillText: { fontSize: 12, fontWeight: '700', color: BUYER_COLORS.errorText },
+  disabledBtn: { opacity: 0.45 },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(20, 35, 29, 0.48)',
+    justifyContent: 'center',
+    padding: 18,
+  },
+  modalCard: {
+    backgroundColor: BUYER_COLORS.paper,
+    borderRadius: BUYER_RADIUS.lg,
+    padding: 18,
+    gap: 12,
+  },
   chipWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chip: {
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: DFARM_RADIUS.pill,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: BUYER_RADIUS.pill,
     borderWidth: 1,
-    borderColor: DFARM_COLORS.line,
-    backgroundColor: DFARM_COLORS.ivory,
+    borderColor: BUYER_COLORS.line,
+    backgroundColor: BUYER_COLORS.ivory,
   },
-  chipSelected: { backgroundColor: DFARM_COLORS.forest, borderColor: DFARM_COLORS.forest },
-  chipText: { fontSize: 11, fontWeight: '700', color: DFARM_COLORS.ink },
-  chipTextSelected: { color: DFARM_COLORS.ivory },
+  chipSelected: { backgroundColor: BUYER_COLORS.forest, borderColor: BUYER_COLORS.forest },
+  chipText: { fontSize: 11.5, fontWeight: '600', color: BUYER_COLORS.ink },
+  chipTextSelected: { color: '#FFFFFF' },
   input: {
     borderWidth: 1,
-    borderColor: DFARM_COLORS.line,
-    borderRadius: DFARM_RADIUS.md,
-    padding: 10,
-    backgroundColor: '#FFFFFF',
-    color: DFARM_COLORS.ink,
+    borderColor: BUYER_COLORS.line,
+    borderRadius: BUYER_RADIUS.md,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    backgroundColor: BUYER_COLORS.ivorySoft,
+    color: BUYER_COLORS.ink,
+    fontSize: 13.5,
   },
 });

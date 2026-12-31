@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  Image,
   Modal,
   Pressable,
   ScrollView,
@@ -13,30 +14,54 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  ClayBadge,
-  ClayButton,
-  ClayCard,
-  DFARM_COLORS,
-  DFARM_RADIUS,
-  DFARM_TYPOGRAPHY,
-} from '../../design-system';
+  BuyerArrowRightIcon,
+  BuyerOrdersDocIcon,
+  BuyerSettingsIcon,
+} from '../../components/buyer/BuyerIcons';
+import { BuyerScreenHeader } from '../../components/buyer/BuyerScreenHeader';
+import { BuyerSellerEmblem } from '../../components/buyer/BuyerSellerEmblem';
+import {
+  BUYER_COLORS,
+  BUYER_RADIUS,
+  BUYER_SHADOWS,
+  BUYER_SPACING,
+} from '../../components/buyer/buyerTheme';
 import { useAuth } from '../../features/auth/useAuth';
-import { buyerApi, type BuyerSellerOrderRecord } from '../../features/buyer/buyerApi';
+import {
+  buyerApi,
+  type BuyerCheckoutRecord,
+  type BuyerSellerOrderRecord,
+} from '../../features/buyer/buyerApi';
 import { useBuyerCartStore } from '../../features/buyer/buyerCartStore';
+import {
+  countOrderItems,
+  formatOrderDate,
+  formatOrderStatusLabel,
+  formatPackUnit,
+  formatRupees,
+  hasRealTrackingData,
+  matchesOrderFilter,
+  type BuyerOrderFilterTab,
+} from '../../features/buyer/buyerFormat';
+import { getBuyerProductImageSource } from '../../features/buyer/buyerMedia';
 
 const CANCELLABLE_STATUSES = new Set(['PENDING_PAYMENT', 'PLACED', 'ACCEPTED', 'PREPARING']);
 
-function badgeVariantForStatus(status: string): 'forest' | 'sage' | 'brass' | 'error' {
-  if (status === 'DELIVERED' || status === 'PAID' || status === 'COD_COLLECTED') return 'forest';
-  if (status === 'CANCELLED' || status === 'REJECTED' || status === 'FAILED') return 'error';
-  if (status === 'PENDING_PAYMENT' || status === 'PLACED') return 'brass';
-  return 'sage';
-}
+const FILTER_TABS: { key: BuyerOrderFilterTab; label: string }[] = [
+  { key: 'ALL', label: 'All' },
+  { key: 'ONGOING', label: 'Ongoing' },
+  { key: 'DELIVERED', label: 'Delivered' },
+  { key: 'CANCELLED', label: 'Cancelled' },
+];
 
-function formatDateTime(iso: string | null): string {
-  if (!iso) return '—';
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
+function statusStyle(status: string): { bg: string; fg: string } {
+  const s = String(status || '').toUpperCase();
+  if (s === 'DELIVERED') return { bg: BUYER_COLORS.sagePillBg, fg: BUYER_COLORS.sagePillText };
+  if (s === 'CANCELLED' || s === 'REJECTED' || s === 'FAILED') {
+    return { bg: BUYER_COLORS.errorBg, fg: BUYER_COLORS.errorText };
+  }
+  if (s === 'PENDING_PAYMENT') return { bg: BUYER_COLORS.amberBg, fg: BUYER_COLORS.amberText };
+  return { bg: BUYER_COLORS.blueStatusBg, fg: BUYER_COLORS.blueStatusText };
 }
 
 export default function BuyerOrdersScreen() {
@@ -46,7 +71,8 @@ export default function BuyerOrdersScreen() {
   const { session } = useAuth();
   const addItem = useBuyerCartStore((s) => s.addItem);
 
-  const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
+  const [filterTab, setFilterTab] = useState<BuyerOrderFilterTab>('ALL');
+  const [selectedOrder, setSelectedOrder] = useState<BuyerSellerOrderRecord | null>(null);
   const [cancelTarget, setCancelTarget] = useState<BuyerSellerOrderRecord | null>(null);
   const [cancelReason, setCancelReason] = useState('');
   const [banner, setBanner] = useState<string | null>(null);
@@ -62,6 +88,7 @@ export default function BuyerOrdersScreen() {
       buyerApi.cancelOrder(v.orderId, v.reason),
     onSuccess: (updated) => {
       setCancelTarget(null);
+      setSelectedOrder(null);
       setCancelReason('');
       setBanner(`Order ${updated.orderNumber} cancelled. Tracked stock has been restored.`);
       qc.invalidateQueries({ queryKey: ['buyerCheckouts'] });
@@ -85,6 +112,7 @@ export default function BuyerOrdersScreen() {
         skipped++;
       }
     }
+    setSelectedOrder(null);
     if (added > 0) {
       setBanner(
         skipped > 0
@@ -97,161 +125,212 @@ export default function BuyerOrdersScreen() {
     }
   };
 
-  const checkouts = checkoutsQuery.data || [];
+  const filteredGroups = useMemo<
+    { checkout: BuyerCheckoutRecord['checkout']; orders: BuyerSellerOrderRecord[]; totalSplit: number }[]
+  >(() => {
+    const raw = checkoutsQuery.data || [];
+    const results: {
+      checkout: BuyerCheckoutRecord['checkout'];
+      orders: BuyerSellerOrderRecord[];
+      totalSplit: number;
+    }[] = [];
+    for (const group of raw) {
+      const matching = (group.sellerOrders || []).filter((ord) =>
+        matchesOrderFilter(ord.orderStatus, filterTab)
+      );
+      if (matching.length > 0) {
+        results.push({
+          checkout: group.checkout,
+          orders: matching,
+          totalSplit: group.sellerOrders.length,
+        });
+      }
+    }
+    return results;
+  }, [checkoutsQuery.data, filterTab]);
 
   return (
     <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
-      <View style={styles.header}>
-        <Text style={styles.title}>My Orders</Text>
-        <Pressable onPress={() => router.push('/(buyer)/subscriptions' as any)} style={styles.subBtn}>
-          <Text style={styles.subBtnText}>Subscriptions</Text>
-        </Pressable>
+      <BuyerScreenHeader
+        title="My Orders"
+        onBack={() => (router.canGoBack() ? router.back() : router.replace('/(buyer)' as any))}
+        rightElement={
+          <Pressable
+            onPress={() => router.push('/(buyer)/subscriptions' as any)}
+            hitSlop={8}
+            style={styles.headerAction}
+            accessibilityRole="button"
+            accessibilityLabel="Subscriptions"
+          >
+            <BuyerSettingsIcon size={21} color={BUYER_COLORS.ink} />
+          </Pressable>
+        }
+      />
+
+      {/* Filter Tabs */}
+      <View style={styles.tabsWrap}>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.tabsRow}
+        >
+          {FILTER_TABS.map((tab) => {
+            const active = filterTab === tab.key;
+            return (
+              <Pressable
+                key={tab.key}
+                onPress={() => setFilterTab(tab.key)}
+                style={[styles.tabPill, active && styles.tabPillActive]}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: active }}
+              >
+                <Text style={[styles.tabText, active && styles.tabTextActive]}>{tab.label}</Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
       </View>
 
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-        {checkoutRef && (
-          <ClayCard variant="raised" style={styles.confirmCard}>
-            <ClayBadge label="Order Placed" variant="forest" />
-            <Text style={styles.bodyBold}>Checkout {checkoutRef} confirmed by server.</Text>
-            <Text style={styles.muted}>Each seller fulfils their order independently below.</Text>
-          </ClayCard>
-        )}
+        {checkoutRef ? (
+          <View style={styles.confirmBanner}>
+            <Text style={styles.confirmTitle}>Checkout {checkoutRef} confirmed</Text>
+            <Text style={styles.confirmSub}>
+              Each seller fulfils their order independently below.
+            </Text>
+          </View>
+        ) : null}
 
-        {banner && (
-          <ClayCard variant="inset" style={styles.noticeCard}>
-            <Text style={styles.bodySm}>{banner}</Text>
-            <Pressable onPress={() => setBanner(null)}>
-              <Text style={styles.link}>Dismiss</Text>
+        {banner ? (
+          <View style={styles.noticeBanner}>
+            <Text style={styles.noticeText}>{banner}</Text>
+            <Pressable onPress={() => setBanner(null)} hitSlop={8}>
+              <Text style={styles.noticeDismiss}>OK</Text>
             </Pressable>
-          </ClayCard>
-        )}
+          </View>
+        ) : null}
 
         {checkoutsQuery.isLoading ? (
-          <ActivityIndicator size="large" color={DFARM_COLORS.forest} />
+          <View style={styles.center}>
+            <ActivityIndicator size="large" color={BUYER_COLORS.forest} />
+          </View>
         ) : checkoutsQuery.isError ? (
-          <ClayCard variant="raised" style={styles.emptyCard}>
-            <Text style={styles.heading}>Could not load orders</Text>
-            <ClayButton title="Retry" variant="secondary" size="sm" onPress={() => checkoutsQuery.refetch()} />
-          </ClayCard>
-        ) : checkouts.length === 0 ? (
-          <ClayCard variant="raised" style={styles.emptyCard}>
-            <Text style={styles.emoji}>📦</Text>
-            <ClayBadge label="No Orders Yet" variant="brass" />
-            <Text style={styles.heading}>No orders placed yet</Text>
-            <Text style={styles.muted}>
-              Order fresh Dairy Milk, Dairy Store items, or DFarm Central Store products to track each seller’s status timeline here.
+          <View style={styles.emptyCard}>
+            <Text style={styles.emptyTitle}>Could not load orders</Text>
+            <Text style={styles.emptyDesc}>Please check your connection and try again.</Text>
+            <Pressable onPress={() => checkoutsQuery.refetch()} style={styles.primaryBtn}>
+              <Text style={styles.primaryBtnText}>Retry</Text>
+            </Pressable>
+          </View>
+        ) : filteredGroups.length === 0 ? (
+          <View style={styles.emptyCard}>
+            <View style={styles.emptyIconCircle}>
+              <BuyerOrdersDocIcon size={28} color={BUYER_COLORS.forest} />
+            </View>
+            <Text style={styles.emptyTitle}>
+              {filterTab === 'ALL'
+                ? 'No orders placed yet'
+                : `No ${filterTab.toLowerCase()} orders`}
             </Text>
-            <ClayButton
-              title="Browse Products"
-              variant="primary"
-              size="md"
-              onPress={() => router.push('/(buyer)/explore' as any)}
-            />
-          </ClayCard>
+            <Text style={styles.emptyDesc}>
+              {filterTab === 'ALL'
+                ? 'Order fresh Dairy Milk, Dairy Store items, or DFarm Central Store products to track status updates here.'
+                : 'Switch tabs to view your other DFarm orders.'}
+            </Text>
+            {filterTab === 'ALL' ? (
+              <Pressable
+                onPress={() => router.push('/(buyer)/explore' as any)}
+                style={styles.primaryBtn}
+              >
+                <Text style={styles.primaryBtnText}>Browse Products</Text>
+              </Pressable>
+            ) : null}
+          </View>
         ) : (
-          checkouts.map((group) => (
-            <View key={group.checkout.id} style={styles.checkoutWrap}>
-              <View style={styles.checkoutHeader}>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.checkoutRef}>{group.checkout.checkoutRef}</Text>
-                  <Text style={styles.tiny}>
-                    {formatDateTime(group.checkout.createdAt)} · ₹{group.checkout.grandTotal.toFixed(2)} ({group.checkout.paymentMethod})
+          filteredGroups.map((group) => (
+            <View key={group.checkout.id} style={styles.checkoutGroup}>
+              {group.totalSplit > 1 ? (
+                <View style={styles.splitNotice}>
+                  <Text style={styles.splitNoticeText}>
+                    Checkout {group.checkout.checkoutRef} • Split into {group.totalSplit} seller orders
                   </Text>
                 </View>
-                <ClayBadge
-                  label={group.checkout.checkoutStatus}
-                  variant={badgeVariantForStatus(group.checkout.checkoutStatus)}
-                />
-              </View>
+              ) : null}
 
-              {group.sellerOrders.map((ord) => {
-                const expanded = expandedOrderId === ord.id;
+              {group.orders.map((ord) => {
+                const pill = statusStyle(ord.orderStatus);
+                const itemCount = countOrderItems(ord);
+                const canTrack = hasRealTrackingData(ord);
+                const visibleItems = (ord.items || []).slice(0, 4);
+                const extraCount = Math.max(0, (ord.items || []).length - 4);
+
                 return (
-                  <ClayCard key={ord.id} variant="raised" style={styles.orderCard}>
-                    <View style={styles.rowBetween}>
-                      <View style={{ flex: 1 }}>
-                        <Text style={styles.bodyBold}>{ord.orderNumber}</Text>
-                        <Text style={styles.tiny}>
-                          {ord.sellerName} ({ord.sellerType === 'DFARM_STORE' ? 'DFarm Central Store' : 'Dairy'})
-                        </Text>
-                      </View>
-                      <ClayBadge label={ord.orderStatus} variant={badgeVariantForStatus(ord.orderStatus)} />
-                    </View>
-
-                    <View style={styles.rowBetween}>
-                      <Text style={styles.tiny}>
-                        Payment: {ord.paymentMethod} · {ord.paymentStatus}
+                  <View key={ord.id} style={styles.orderCard}>
+                    <View style={styles.orderTopRow}>
+                      <Text style={styles.orderId} numberOfLines={1}>
+                        Order #{ord.orderNumber}
                       </Text>
-                      <Text style={styles.bodyBold}>₹{ord.totalAmount.toFixed(2)}</Text>
-                    </View>
-
-                    {ord.deliverySlotLabel && (
-                      <Text style={styles.tiny}>Slot: {ord.deliverySlotLabel}</Text>
-                    )}
-
-                    {ord.items.map((item) => (
-                      <View key={item.id} style={styles.itemRow}>
-                        <Text style={styles.bodySm}>
-                          {item.quantity} × {item.productName} ({item.packSize || item.unit})
+                      <View style={[styles.statusPill, { backgroundColor: pill.bg }]}>
+                        <Text style={[styles.statusPillText, { color: pill.fg }]}>
+                          {formatOrderStatusLabel(ord.orderStatus)}
                         </Text>
-                        <Text style={styles.bodySmBold}>₹{item.lineTotal.toFixed(2)}</Text>
                       </View>
-                    ))}
-
-                    {ord.refunds.length > 0 && (
-                      <View style={styles.refundBox}>
-                        {ord.refunds.map((r) => (
-                          <Text key={r.id} style={styles.tiny}>
-                            Refund {r.refundRef}: ₹{r.amount.toFixed(2)} — {r.status}
-                          </Text>
-                        ))}
-                      </View>
-                    )}
-
-                    {expanded && (
-                      <View style={styles.timelineBox}>
-                        <Text style={styles.label}>Fulfilment Status Timeline</Text>
-                        {ord.timeline.map((evt) => (
-                          <View key={evt.id} style={styles.timelineRow}>
-                            <View style={styles.timelineDot} />
-                            <View style={{ flex: 1 }}>
-                              <Text style={styles.bodySmBold}>{evt.newStatus}</Text>
-                              <Text style={styles.tiny}>
-                                {formatDateTime(evt.createdAt)} · {evt.actorRole || evt.actorType}
-                                {evt.reason ? ` — ${evt.reason}` : ''}
-                              </Text>
-                            </View>
-                          </View>
-                        ))}
-                      </View>
-                    )}
-
-                    <View style={styles.actionsRow}>
-                      <ClayButton
-                        title={expanded ? 'Hide Timeline' : 'Status Timeline'}
-                        variant="secondary"
-                        size="sm"
-                        onPress={() => setExpandedOrderId(expanded ? null : ord.id)}
-                      />
-                      <ClayButton
-                        title="Reorder"
-                        variant="secondary"
-                        size="sm"
-                        onPress={() => handleReorder(ord)}
-                      />
-                      {CANCELLABLE_STATUSES.has(ord.orderStatus) && (
-                        <ClayButton
-                          title="Cancel"
-                          variant="danger"
-                          size="sm"
-                          onPress={() => {
-                            setCancelTarget(ord);
-                            setCancelReason('');
-                          }}
-                        />
-                      )}
                     </View>
-                  </ClayCard>
+
+                    <View style={styles.metaRow}>
+                      <Text style={styles.orderDate}>{formatOrderDate(ord.createdAt)}</Text>
+                      <View style={styles.sellerMini}>
+                        <BuyerSellerEmblem ownershipType={ord.sellerType} size={16} />
+                        <Text style={styles.sellerMiniText} numberOfLines={1}>
+                          {ord.sellerName}
+                        </Text>
+                      </View>
+                    </View>
+
+                    <View style={styles.thumbStrip}>
+                      {visibleItems.map((line) => (
+                        <View
+                          key={line.id}
+                          style={[
+                            styles.thumbBox,
+                            line.sourceType === 'DAIRY_MILK' && styles.milkThumbBox,
+                          ]}
+                        >
+                          <Image
+                            source={getBuyerProductImageSource({
+                              name: line.productName,
+                              ownershipType: line.sourceType,
+                            })}
+                            style={styles.thumbImg}
+                            resizeMode={line.sourceType === 'DAIRY_MILK' ? 'contain' : 'cover'}
+                          />
+                        </View>
+                      ))}
+                      {extraCount > 0 ? (
+                        <View style={styles.thumbMore}>
+                          <Text style={styles.thumbMoreText}>+{extraCount}</Text>
+                        </View>
+                      ) : null}
+                    </View>
+
+                    <View style={styles.orderFooterRow}>
+                      <Text style={styles.orderSummary}>
+                        {itemCount} {itemCount === 1 ? 'item' : 'items'} •{' '}
+                        {formatRupees(ord.totalAmount)}
+                      </Text>
+                      <Pressable
+                        onPress={() => setSelectedOrder(ord)}
+                        style={styles.actionLinkRow}
+                        hitSlop={8}
+                        accessibilityRole="button"
+                      >
+                        <Text style={styles.actionLinkText}>
+                          {canTrack ? 'Track Order' : 'View Details'}
+                        </Text>
+                        <BuyerArrowRightIcon size={14} color={BUYER_COLORS.forest} />
+                      </Pressable>
+                    </View>
+                  </View>
                 );
               })}
             </View>
@@ -259,25 +338,158 @@ export default function BuyerOrdersScreen() {
         )}
       </ScrollView>
 
-      <Modal visible={Boolean(cancelTarget)} transparent animationType="fade">
+      {/* Order Details / Tracking Timeline Modal */}
+      <Modal visible={Boolean(selectedOrder)} transparent animationType="slide">
         <View style={styles.modalBackdrop}>
-          <ClayCard variant="raised" style={styles.modalCard}>
-            <Text style={styles.heading}>Cancel {cancelTarget?.orderNumber}</Text>
-            <Text style={styles.muted}>
+          <View style={styles.modalSheet}>
+            {selectedOrder ? (
+              <>
+                <View style={styles.modalHeader}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.modalTitle}>Order #{selectedOrder.orderNumber}</Text>
+                    <Text style={styles.modalSub}>{selectedOrder.sellerName}</Text>
+                  </View>
+                  <View
+                    style={[
+                      styles.statusPill,
+                      { backgroundColor: statusStyle(selectedOrder.orderStatus).bg },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.statusPillText,
+                        { color: statusStyle(selectedOrder.orderStatus).fg },
+                      ]}
+                    >
+                      {formatOrderStatusLabel(selectedOrder.orderStatus)}
+                    </Text>
+                  </View>
+                </View>
+
+                <ScrollView
+                  showsVerticalScrollIndicator={false}
+                  contentContainerStyle={styles.modalBody}
+                >
+                  <View style={styles.detailCard}>
+                    <Text style={styles.detailLabel}>Order Info</Text>
+                    <Text style={styles.detailText}>
+                      Placed: {formatOrderDate(selectedOrder.createdAt)}
+                    </Text>
+                    <Text style={styles.detailText}>
+                      Payment: {selectedOrder.paymentMethod} • {selectedOrder.paymentStatus}
+                    </Text>
+                    {selectedOrder.deliverySlotLabel ? (
+                      <Text style={styles.detailText}>Slot: {selectedOrder.deliverySlotLabel}</Text>
+                    ) : null}
+                    {selectedOrder.deliveryAssigneeName ? (
+                      <Text style={styles.detailText}>
+                        Assigned Delivery: {selectedOrder.deliveryAssigneeName}
+                      </Text>
+                    ) : null}
+                  </View>
+
+                  <View style={styles.detailCard}>
+                    <Text style={styles.detailLabel}>Items</Text>
+                    {selectedOrder.items.map((line) => (
+                      <View key={line.id} style={styles.modalLine}>
+                        <Text style={styles.modalLineName}>
+                          {line.quantity} × {line.productName}{' '}
+                          {formatPackUnit(line.packSize, line.unit)}
+                        </Text>
+                        <Text style={styles.modalLinePrice}>{formatRupees(line.lineTotal)}</Text>
+                      </View>
+                    ))}
+                    <View style={styles.modalDivider} />
+                    <View style={styles.modalLine}>
+                      <Text style={styles.modalTotalLabel}>Order Total</Text>
+                      <Text style={styles.modalTotalVal}>
+                        {formatRupees(selectedOrder.totalAmount)}
+                      </Text>
+                    </View>
+                  </View>
+
+                  {selectedOrder.refunds.length > 0 ? (
+                    <View style={styles.refundBox}>
+                      {selectedOrder.refunds.map((r) => (
+                        <Text key={r.id} style={styles.refundText}>
+                          Refund {r.refundRef}: {formatRupees(r.amount)} — {r.status}
+                        </Text>
+                      ))}
+                    </View>
+                  ) : null}
+
+                  {selectedOrder.timeline.length > 0 ? (
+                    <View style={styles.detailCard}>
+                      <Text style={styles.detailLabel}>Status Timeline</Text>
+                      {selectedOrder.timeline.map((evt) => (
+                        <View key={evt.id} style={styles.timelineRow}>
+                          <View style={styles.timelineDot} />
+                          <View style={{ flex: 1 }}>
+                            <Text style={styles.timelineStatus}>
+                              {formatOrderStatusLabel(evt.newStatus)}
+                            </Text>
+                            <Text style={styles.timelineMeta}>
+                              {formatOrderDate(evt.createdAt)} • {evt.actorRole || evt.actorType}
+                              {evt.reason ? ` — ${evt.reason}` : ''}
+                            </Text>
+                          </View>
+                        </View>
+                      ))}
+                    </View>
+                  ) : null}
+                </ScrollView>
+
+                <View style={styles.modalActions}>
+                  <Pressable
+                    onPress={() => setSelectedOrder(null)}
+                    style={styles.outlineBtn}
+                  >
+                    <Text style={styles.outlineBtnText}>Close</Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => handleReorder(selectedOrder)}
+                    style={styles.primaryModalBtn}
+                  >
+                    <Text style={styles.primaryBtnText}>Reorder</Text>
+                  </Pressable>
+                  {CANCELLABLE_STATUSES.has(selectedOrder.orderStatus) ? (
+                    <Pressable
+                      onPress={() => {
+                        setCancelTarget(selectedOrder);
+                        setCancelReason('');
+                      }}
+                      style={styles.dangerBtn}
+                    >
+                      <Text style={styles.dangerBtnText}>Cancel</Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+              </>
+            ) : null}
+          </View>
+        </View>
+      </Modal>
+
+      {/* Cancel Order Modal */}
+      <Modal visible={Boolean(cancelTarget)} transparent animationType="fade">
+        <View style={styles.cancelBackdrop}>
+          <View style={styles.cancelCard}>
+            <Text style={styles.modalTitle}>Cancel #{cancelTarget?.orderNumber}</Text>
+            <Text style={styles.emptyDesc}>
               Only this seller order will be cancelled. Sibling orders from other sellers stay active.
             </Text>
             <TextInput
               style={styles.input}
               placeholder="Optional reason (e.g., Ordered by mistake)"
+              placeholderTextColor={BUYER_COLORS.muted}
               value={cancelReason}
               onChangeText={setCancelReason}
             />
-            <View style={styles.actionsRow}>
-              <ClayButton title="Keep Order" variant="secondary" size="sm" onPress={() => setCancelTarget(null)} />
-              <ClayButton
-                title={cancelMutation.isPending ? 'Cancelling…' : 'Confirm Cancel'}
-                variant="danger"
-                size="sm"
+            <View style={styles.modalActions}>
+              <Pressable onPress={() => setCancelTarget(null)} style={styles.outlineBtn}>
+                <Text style={styles.outlineBtnText}>Keep Order</Text>
+              </Pressable>
+              <Pressable
                 disabled={cancelMutation.isPending}
                 onPress={() =>
                   cancelTarget &&
@@ -286,9 +498,14 @@ export default function BuyerOrdersScreen() {
                     reason: cancelReason.trim() || 'Cancelled by buyer',
                   })
                 }
-              />
+                style={styles.dangerBtn}
+              >
+                <Text style={styles.dangerBtnText}>
+                  {cancelMutation.isPending ? 'Cancelling…' : 'Confirm Cancel'}
+                </Text>
+              </Pressable>
             </View>
-          </ClayCard>
+          </View>
         </View>
       </Modal>
     </SafeAreaView>
@@ -296,95 +513,334 @@ export default function BuyerOrdersScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: DFARM_COLORS.ivory },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    backgroundColor: DFARM_COLORS.paper,
-    borderBottomWidth: 1,
-    borderBottomColor: DFARM_COLORS.line,
+  container: {
+    flex: 1,
+    backgroundColor: BUYER_COLORS.ivory,
   },
-  title: { ...DFARM_TYPOGRAPHY.h2, color: DFARM_COLORS.forest },
-  subBtn: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: DFARM_RADIUS.pill,
+  headerAction: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  tabsWrap: {
+    paddingBottom: 10,
+  },
+  tabsRow: {
+    paddingHorizontal: BUYER_SPACING.screenX,
+    gap: 8,
+  },
+  tabPill: {
+    paddingHorizontal: 15,
+    height: 34,
+    borderRadius: BUYER_RADIUS.pill,
+    backgroundColor: BUYER_COLORS.paper,
     borderWidth: 1,
-    borderColor: DFARM_COLORS.forest,
-    backgroundColor: DFARM_COLORS.ivory,
+    borderColor: BUYER_COLORS.line,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  subBtnText: { fontSize: 12, fontWeight: '800', color: DFARM_COLORS.forest },
-  content: { padding: 14, paddingBottom: 110, gap: 14 },
-  confirmCard: { padding: 14, gap: 4, borderColor: DFARM_COLORS.forest },
-  noticeCard: { padding: 12, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
-  emptyCard: { padding: 20, alignItems: 'center', gap: 10 },
-  checkoutWrap: { gap: 8 },
-  checkoutHeader: {
+  tabPillActive: {
+    backgroundColor: BUYER_COLORS.forest,
+    borderColor: BUYER_COLORS.forest,
+  },
+  tabText: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: BUYER_COLORS.ink,
+  },
+  tabTextActive: {
+    color: '#FFFFFF',
+    fontWeight: '700',
+  },
+  content: {
+    paddingHorizontal: BUYER_SPACING.screenX,
+    paddingBottom: 24,
+    gap: 12,
+  },
+  confirmBanner: {
+    backgroundColor: BUYER_COLORS.sagePillBg,
+    borderWidth: 1,
+    borderColor: '#C5E0C9',
+    borderRadius: BUYER_RADIUS.md,
+    padding: 12,
+    gap: 2,
+  },
+  confirmTitle: { fontSize: 13.5, fontWeight: '700', color: BUYER_COLORS.forest },
+  confirmSub: { fontSize: 12, color: BUYER_COLORS.sagePillText },
+  noticeBanner: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 4,
+    backgroundColor: BUYER_COLORS.sageSoftBg,
+    borderRadius: BUYER_RADIUS.md,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    gap: 8,
   },
-  checkoutRef: { fontSize: 13, fontWeight: '900', color: DFARM_COLORS.forest },
-  orderCard: { padding: 14, gap: 8 },
-  rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-  bodyBold: { ...DFARM_TYPOGRAPHY.bodyMd, fontWeight: '700', color: DFARM_COLORS.ink },
-  bodySm: { ...DFARM_TYPOGRAPHY.bodySm, color: DFARM_COLORS.ink, flex: 1 },
-  bodySmBold: { ...DFARM_TYPOGRAPHY.bodySm, fontWeight: '700', color: DFARM_COLORS.forest },
-  tiny: { fontSize: 11, color: DFARM_COLORS.muted, lineHeight: 16 },
-  label: { ...DFARM_TYPOGRAPHY.bodySm, fontWeight: '800', color: DFARM_COLORS.forest },
-  link: { fontSize: 12, fontWeight: '800', color: DFARM_COLORS.evergreen },
-  heading: { ...DFARM_TYPOGRAPHY.h3, color: DFARM_COLORS.ink, textAlign: 'center' },
-  muted: { ...DFARM_TYPOGRAPHY.bodySm, color: DFARM_COLORS.muted, lineHeight: 18 },
-  emoji: { fontSize: 40 },
-  itemRow: {
+  noticeText: { flex: 1, fontSize: 12, fontWeight: '600', color: BUYER_COLORS.forest },
+  noticeDismiss: { fontSize: 12, fontWeight: '800', color: BUYER_COLORS.forest },
+  center: { paddingVertical: 60, alignItems: 'center' },
+  emptyCard: {
+    backgroundColor: BUYER_COLORS.paper,
+    borderRadius: BUYER_RADIUS.lg,
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.line,
+    padding: 26,
+    alignItems: 'center',
+    gap: 10,
+    ...BUYER_SHADOWS.card,
+  },
+  emptyIconCircle: {
+    width: 60,
+    height: 60,
+    borderRadius: 30,
+    backgroundColor: BUYER_COLORS.sageSoftBg,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  emptyTitle: { fontSize: 16.5, fontWeight: '700', color: BUYER_COLORS.ink },
+  emptyDesc: { fontSize: 12.5, color: BUYER_COLORS.muted, textAlign: 'center', lineHeight: 18 },
+  primaryBtn: {
+    marginTop: 4,
+    backgroundColor: BUYER_COLORS.forest,
+    paddingHorizontal: 20,
+    paddingVertical: 11,
+    borderRadius: BUYER_RADIUS.pill,
+  },
+  primaryBtnText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
+  checkoutGroup: {
+    gap: 8,
+  },
+  splitNotice: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: BUYER_RADIUS.sm,
+    backgroundColor: BUYER_COLORS.amberBg,
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.amberBorder,
+    alignSelf: 'flex-start',
+  },
+  splitNoticeText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: BUYER_COLORS.amberText,
+  },
+  orderCard: {
+    backgroundColor: BUYER_COLORS.paper,
+    borderRadius: BUYER_RADIUS.lg,
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.line,
+    padding: 14,
+    gap: 10,
+    ...BUYER_SHADOWS.card,
+  },
+  orderTopRow: {
     flexDirection: 'row',
+    alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
-    paddingVertical: 3,
-    borderBottomWidth: 1,
-    borderBottomColor: DFARM_COLORS.rowDivider,
   },
+  orderId: {
+    flex: 1,
+    fontSize: 14.5,
+    fontWeight: '800',
+    color: BUYER_COLORS.ink,
+    letterSpacing: -0.2,
+  },
+  statusPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: BUYER_RADIUS.pill,
+  },
+  statusPillText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+  },
+  metaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginTop: -4,
+  },
+  orderDate: {
+    fontSize: 11.5,
+    color: BUYER_COLORS.muted,
+    fontWeight: '500',
+  },
+  sellerMini: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    maxWidth: '48%',
+  },
+  sellerMiniText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: BUYER_COLORS.inkMuted,
+  },
+  thumbStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  thumbBox: {
+    width: 56,
+    height: 56,
+    borderRadius: 11,
+    backgroundColor: BUYER_COLORS.ivorySoft,
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.lineSoft,
+    overflow: 'hidden',
+  },
+  milkThumbBox: {
+    backgroundColor: '#F3F1E8',
+    padding: 2,
+  },
+  thumbImg: {
+    width: '100%',
+    height: '100%',
+  },
+  thumbMore: {
+    width: 44,
+    height: 56,
+    borderRadius: 11,
+    backgroundColor: BUYER_COLORS.sageSoftBg,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  thumbMoreText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: BUYER_COLORS.forest,
+  },
+  orderFooterRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingTop: 2,
+  },
+  orderSummary: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: BUYER_COLORS.ink,
+  },
+  actionLinkRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  actionLinkText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: BUYER_COLORS.forest,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(20, 35, 29, 0.48)',
+    justifyContent: 'flex-end',
+  },
+  modalSheet: {
+    maxHeight: '84%',
+    backgroundColor: BUYER_COLORS.paper,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    padding: 18,
+    paddingBottom: 24,
+    gap: 12,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  modalTitle: { fontSize: 17, fontWeight: '800', color: BUYER_COLORS.ink },
+  modalSub: { fontSize: 12.5, color: BUYER_COLORS.muted },
+  modalBody: { gap: 10 },
+  detailCard: {
+    backgroundColor: BUYER_COLORS.ivorySoft,
+    borderRadius: BUYER_RADIUS.md,
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.lineSoft,
+    padding: 12,
+    gap: 5,
+  },
+  detailLabel: { fontSize: 12, fontWeight: '700', color: BUYER_COLORS.forest, marginBottom: 2 },
+  detailText: { fontSize: 12.5, color: BUYER_COLORS.ink },
+  modalLine: { flexDirection: 'row', justifyContent: 'space-between', gap: 8 },
+  modalLineName: { flex: 1, fontSize: 12.5, color: BUYER_COLORS.ink },
+  modalLinePrice: { fontSize: 12.5, fontWeight: '700', color: BUYER_COLORS.ink },
+  modalDivider: { height: 1, backgroundColor: BUYER_COLORS.divider, marginVertical: 4 },
+  modalTotalLabel: { fontSize: 13.5, fontWeight: '700', color: BUYER_COLORS.ink },
+  modalTotalVal: { fontSize: 14.5, fontWeight: '800', color: BUYER_COLORS.forest },
   refundBox: {
-    padding: 8,
-    borderRadius: DFARM_RADIUS.md,
-    backgroundColor: DFARM_COLORS.brassPale,
-    borderWidth: 1,
-    borderColor: DFARM_COLORS.brassBorder,
-  },
-  timelineBox: {
+    backgroundColor: BUYER_COLORS.amberBg,
+    borderRadius: BUYER_RADIUS.sm,
     padding: 10,
-    borderRadius: DFARM_RADIUS.md,
-    backgroundColor: DFARM_COLORS.ivory,
-    borderWidth: 1,
-    borderColor: DFARM_COLORS.line,
-    gap: 6,
   },
-  timelineRow: { flexDirection: 'row', gap: 8, alignItems: 'flex-start' },
+  refundText: { fontSize: 12, fontWeight: '600', color: BUYER_COLORS.amberText },
+  timelineRow: { flexDirection: 'row', gap: 9, alignItems: 'flex-start', paddingVertical: 2 },
   timelineDot: {
     width: 8,
     height: 8,
     borderRadius: 4,
+    backgroundColor: BUYER_COLORS.forest,
     marginTop: 5,
-    backgroundColor: DFARM_COLORS.forest,
   },
-  actionsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, justifyContent: 'flex-end' },
-  modalBackdrop: {
+  timelineStatus: { fontSize: 12.5, fontWeight: '700', color: BUYER_COLORS.ink },
+  timelineMeta: { fontSize: 11, color: BUYER_COLORS.muted },
+  modalActions: {
+    flexDirection: 'row',
+    gap: 8,
+    justifyContent: 'flex-end',
+  },
+  outlineBtn: {
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: BUYER_RADIUS.pill,
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.line,
+    backgroundColor: BUYER_COLORS.ivory,
+  },
+  outlineBtnText: { fontSize: 12.5, fontWeight: '700', color: BUYER_COLORS.ink },
+  primaryModalBtn: {
+    paddingHorizontal: 18,
+    paddingVertical: 10,
+    borderRadius: BUYER_RADIUS.pill,
+    backgroundColor: BUYER_COLORS.forest,
+  },
+  dangerBtn: {
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: BUYER_RADIUS.pill,
+    backgroundColor: BUYER_COLORS.errorBg,
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.errorBorder,
+  },
+  dangerBtnText: { fontSize: 12.5, fontWeight: '700', color: BUYER_COLORS.errorText },
+  cancelBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.45)',
+    backgroundColor: 'rgba(20, 35, 29, 0.48)',
     justifyContent: 'center',
     padding: 20,
   },
-  modalCard: { padding: 16, gap: 10 },
+  cancelCard: {
+    backgroundColor: BUYER_COLORS.paper,
+    borderRadius: BUYER_RADIUS.lg,
+    padding: 18,
+    gap: 10,
+  },
   input: {
     borderWidth: 1,
-    borderColor: DFARM_COLORS.line,
-    borderRadius: DFARM_RADIUS.md,
-    padding: 10,
-    backgroundColor: '#FFFFFF',
-    color: DFARM_COLORS.ink,
+    borderColor: BUYER_COLORS.line,
+    borderRadius: BUYER_RADIUS.md,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    backgroundColor: BUYER_COLORS.ivorySoft,
+    color: BUYER_COLORS.ink,
+    fontSize: 13.5,
   },
 });
