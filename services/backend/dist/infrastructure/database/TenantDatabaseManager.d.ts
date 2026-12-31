@@ -166,6 +166,7 @@ export declare class TenantDatabaseManager {
         }[];
     }>;
     private wrapPgPool;
+    classifyDropDatabaseError(dbName: string, err: any): Error;
     private resolveProvisionerBaseUri;
     private deriveAdminDatabaseUri;
     private deriveTenantUri;

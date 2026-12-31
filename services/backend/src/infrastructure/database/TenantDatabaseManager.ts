@@ -8,6 +8,7 @@ import { logger } from '../../shared/logger/index.js';
 import { db as defaultControlPlaneDb, registerPgMemSqlFunctions } from './PostgresPool.js';
 import { CredentialEncryption } from '../security/CredentialEncryption.js';
 import { MigrationRunner } from './MigrationRunner.js';
+import { isPostgresConnectionError } from '../../shared/errors/postgres-error.js';
 
 export interface IDatabaseClient {
   query<T extends pg.QueryResultRow = any>(text: string, params?: any[]): Promise<pg.QueryResult<T>>;
@@ -1407,7 +1408,12 @@ export class TenantDatabaseManager {
     details: string;
   }> {
     if (this.isPlatformFederationDairy(dairyId)) {
-      throw new Error('PLATFORM_ORG_FORBIDDEN: Cannot deprovision the Platform Federation database.');
+      const forbiddenErr: any = new Error(
+        'PLATFORM_ORG_FORBIDDEN: Cannot deprovision the Platform Federation database.'
+      );
+      forbiddenErr.statusCode = 403;
+      forbiddenErr.code = 'PLATFORM_ORG_FORBIDDEN';
+      throw forbiddenErr;
     }
 
     const existingDeprovision = this.deprovisioningTenants.get(dairyId);
@@ -1479,6 +1485,7 @@ export class TenantDatabaseManager {
 
             maintenanceClient = new pg.Client({
               connectionString: maintenanceUrl,
+              connectionTimeoutMillis: config.TENANT_POOL_CONNECTION_TIMEOUT_MS || 30000,
               ssl: this.getSslConfig(maintenanceUrl),
             });
             maintenanceClient.on('error', (connErr: any) => {
@@ -1526,7 +1533,12 @@ export class TenantDatabaseManager {
                 lowerTarget === 'template1' ||
                 !/^[a-zA-Z0-9_]+$/.test(targetDbName)
               ) {
-                throw new Error(`Refusing to drop unsafe or reserved database name '${targetDbName}'`);
+                const unsafeErr: any = new Error(
+                  `Refusing to drop unsafe or reserved database name '${targetDbName}'`
+                );
+                unsafeErr.statusCode = 400;
+                unsafeErr.code = 'INVALID_TENANT_DATABASE_NAME';
+                throw unsafeErr;
               }
 
               const activityRes = await maintenanceClient.query(
@@ -1553,18 +1565,11 @@ export class TenantDatabaseManager {
               dbName = firstDropped;
             }
           } catch (err: any) {
-            logger.error({ dairyId, dbName, error: err.message }, 'Failed to drop physical tenant database');
-            const wrapped: any = new Error(
-              `Failed to drop physical tenant database ${dbName}: ${err.message}`,
-              { cause: err }
+            logger.error(
+              { dairyId, dbName, pgCode: err?.code, error: err?.message },
+              'Failed to drop physical tenant database'
             );
-            if (typeof err?.statusCode === 'number') {
-              wrapped.statusCode = err.statusCode;
-            }
-            if (typeof err?.code === 'string') {
-              wrapped.code = err.code;
-            }
-            throw wrapped;
+            throw this.classifyDropDatabaseError(dbName, err);
           } finally {
             if (maintenanceClient) {
               try {
@@ -1772,6 +1777,67 @@ export class TenantDatabaseManager {
     };
   }
 
+  public classifyDropDatabaseError(dbName: string, err: any): Error {
+    if (typeof err?.statusCode === 'number') {
+      const wrapped: any = new Error(
+        `Failed to drop physical tenant database ${dbName}: ${err.message}`,
+        { cause: err }
+      );
+      wrapped.statusCode = err.statusCode;
+      if (typeof err?.code === 'string') {
+        wrapped.code = err.code;
+      }
+      return wrapped;
+    }
+
+    const pgCode = typeof err?.code === 'string' ? err.code : undefined;
+    if (pgCode === '55006') {
+      const busyErr: any = new Error(
+        `Physical tenant database '${dbName}' is currently in use by another connection; close active sessions and retry deprovisioning.`,
+        { cause: err }
+      );
+      busyErr.statusCode = 409;
+      busyErr.code = 'TENANT_DATABASE_BUSY';
+      return busyErr;
+    }
+    if (pgCode === '25001') {
+      const txModeErr: any = new Error(
+        `Failed to drop physical tenant database '${dbName}': DROP DATABASE requires a direct or session-mode PostgreSQL connection (:5432), not a transaction-mode pooler (:6543). Configure DIRECT_URL or DATABASE_PROVISIONER_URL.`,
+        { cause: err }
+      );
+      txModeErr.statusCode = 503;
+      txModeErr.code = 'DEPROVISION_REQUIRES_SESSION_CONNECTION';
+      return txModeErr;
+    }
+    if (pgCode === '42501') {
+      const permErr: any = new Error(
+        `Insufficient PostgreSQL privileges to drop physical tenant database '${dbName}'.`,
+        { cause: err }
+      );
+      permErr.statusCode = 403;
+      permErr.code = 'DEPROVISION_PERMISSION_DENIED';
+      return permErr;
+    }
+    if (isPostgresConnectionError(err)) {
+      const connErr: any = new Error(
+        `Unable to connect to PostgreSQL maintenance database to drop '${dbName}': ${err?.message || String(err)}`,
+        { cause: err }
+      );
+      connErr.statusCode = 503;
+      connErr.code = 'DEPROVISION_DATABASE_UNAVAILABLE';
+      return connErr;
+    }
+
+    const wrapped: any = new Error(
+      `Failed to drop physical tenant database ${dbName}: ${err?.message || String(err)}`,
+      { cause: err }
+    );
+    if (pgCode) {
+      wrapped.code = pgCode;
+    }
+    return wrapped;
+  }
+
   private resolveProvisionerBaseUri(adminConnectionString?: string): string {
     if (adminConnectionString) return adminConnectionString;
     if (config.DATABASE_PROVISIONER_URL) return config.DATABASE_PROVISIONER_URL;
@@ -1785,7 +1851,7 @@ export class TenantDatabaseManager {
         const directParsed = new URL(config.DIRECT_URL);
         if (
           dbParsed.port === '6543' &&
-          directParsed.port === '5432' &&
+          (directParsed.port || '5432') === '5432' &&
           dbParsed.hostname === directParsed.hostname
         ) {
           return config.DIRECT_URL;

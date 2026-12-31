@@ -374,4 +374,72 @@ describe('Prompt 5 — Super Admin Security & Integrity Remediation Regressions'
       manager.setControlPlaneDb(origControlDb);
     }
   });
+
+  it('deprovision classifies DROP DATABASE errors into actionable HTTP statuses instead of 500', async () => {
+    const { TenantDatabaseManager } = await import('../dist/infrastructure/database/TenantDatabaseManager.js');
+    const manager = TenantDatabaseManager.getInstance();
+
+    const busy = manager.classifyDropDatabaseError('dfarm_tenant_test', Object.assign(new Error('database is being accessed by other users'), { code: '55006' }));
+    assert.equal(busy.statusCode, 409);
+    assert.equal(busy.code, 'TENANT_DATABASE_BUSY');
+
+    const txMode = manager.classifyDropDatabaseError('dfarm_tenant_test', Object.assign(new Error('DROP DATABASE cannot run inside a transaction block'), { code: '25001' }));
+    assert.equal(txMode.statusCode, 503);
+    assert.equal(txMode.code, 'DEPROVISION_REQUIRES_SESSION_CONNECTION');
+
+    const perm = manager.classifyDropDatabaseError('dfarm_tenant_test', Object.assign(new Error('permission denied'), { code: '42501' }));
+    assert.equal(perm.statusCode, 403);
+    assert.equal(perm.code, 'DEPROVISION_PERMISSION_DENIED');
+
+    const conn = manager.classifyDropDatabaseError('dfarm_tenant_test', Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }));
+    assert.equal(conn.statusCode, 503);
+    assert.equal(conn.code, 'DEPROVISION_DATABASE_UNAVAILABLE');
+
+    const preserved = manager.classifyDropDatabaseError('dfarm_tenant_test', Object.assign(new Error('busy'), { statusCode: 409, code: 'TENANT_DATABASE_BUSY' }));
+    assert.equal(preserved.statusCode, 409);
+    assert.equal(preserved.code, 'TENANT_DATABASE_BUSY');
+  });
+
+  it('DELETE /api/v1/dairies/:id/deprovision returns HTTP 409 (not 500) on 23503 dependency error', async () => {
+    const dairyCode = `FK409${Math.floor(100 + Math.random() * 899)}`;
+    const target = await seedIsolatedDairyTenant({
+      dairyCode,
+      dairyName: 'DFARM_DEPROVISION_HTTP_409_TEST',
+      adminRole: 'PRIMARY_DAIRY_ADMIN',
+    });
+
+    const { TenantDatabaseManager } = await import('../dist/infrastructure/database/TenantDatabaseManager.js');
+    const manager = TenantDatabaseManager.getInstance();
+    const origControlDb = manager.getControlPlaneDb();
+
+    const wrappedControlDb = {
+      query: (sql, params) => origControlDb.query(sql, params),
+      withTransaction: async (fn) =>
+        origControlDb.withTransaction(async (client) => {
+          const proxyClient = {
+            query: async (sql, params) => {
+              if (/^\s*DELETE FROM users\b/i.test(sql)) {
+                const fkErr = new Error('update or delete on table "users" violates foreign key constraint');
+                fkErr.code = '23503';
+                throw fkErr;
+              }
+              return client.query(sql, params);
+            },
+          };
+          return fn(proxyClient);
+        }),
+    };
+
+    manager.setControlPlaneDb(wrappedControlDb);
+    try {
+      const res = await api
+        .delete(`/api/v1/dairies/${target.orgId}/deprovision`)
+        .set('Authorization', `Bearer ${superAdminToken}`)
+        .send({ confirmDairyCode: dairyCode });
+      assert.equal(res.status, 409, `Expected 409, got ${res.status}: ${JSON.stringify(res.body)}`);
+      assert.equal(res.body.code, 'DEPROVISION_DEPENDENCY_EXISTS');
+    } finally {
+      manager.setControlPlaneDb(origControlDb);
+    }
+  });
 });
