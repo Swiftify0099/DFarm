@@ -4786,26 +4786,6 @@ export const api = {
       const res = await apiRequest<{ success: boolean; data: any[] }>('/dairy-store/categories')
       return Array.isArray(res.data) ? res.data : []
     },
-    createCategory: async (payload: { name: string; description?: string | null; sortOrder?: number }) => {
-      const res = await apiRequest<{ success: boolean; data: any }>('/dairy-store/categories', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      })
-      return res.data
-    },
-    updateCategory: async (
-      categoryId: string,
-      payload: { name?: string; description?: string | null; sortOrder?: number; isActive?: boolean }
-    ) => {
-      const res = await apiRequest<{ success: boolean; data: any }>(
-        `/dairy-store/categories/${encodeURIComponent(categoryId)}`,
-        {
-          method: 'PATCH',
-          body: JSON.stringify(payload),
-        }
-      )
-      return res.data
-    },
     listProducts: async (params?: {
       search?: string
       categoryId?: string

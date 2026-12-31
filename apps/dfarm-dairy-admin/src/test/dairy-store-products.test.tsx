@@ -11,8 +11,6 @@ const mockApi = vi.hoisted(() => ({
     getAccess: vi.fn(),
     listMilkOfferings: vi.fn(),
     listProducts: vi.fn(),
-    createCategory: vi.fn(),
-    updateCategory: vi.fn(),
     createProduct: vi.fn(),
     updateProduct: vi.fn(),
     updatePrice: vi.fn(),
@@ -144,7 +142,7 @@ describe('DairyStoreProducts', () => {
     })
   })
 
-  it('allows adding a custom category inline and assigning it to a new product', async () => {
+  it('restricts category creation/editing to Super Admin while allowing Dairy Admin to select synced categories', async () => {
     mockApi.dairyStore.getAccess.mockResolvedValue({
       organizationId: 'd-1',
       hasOwnShop: true,
@@ -153,7 +151,15 @@ describe('DairyStoreProducts', () => {
       dairyStatus: 'ACTIVE',
     })
     mockApi.dairyStore.listProducts.mockResolvedValue({
-      categories: [{ id: 'cat-1', name: 'Paneer & Cheese', sortOrder: 3, isActive: true }],
+      categories: [
+        {
+          id: 'cat-1',
+          name: 'Paneer & Cheese',
+          sortOrder: 3,
+          isActive: true,
+          imageUrl: '/api/v1/platform/central-store/category-images/cat-1?token=tok',
+        },
+      ],
       summary: {
         totalProducts: 0,
         activeProducts: 0,
@@ -163,45 +169,34 @@ describe('DairyStoreProducts', () => {
       },
       products: [],
     })
-    mockApi.dairyStore.createCategory.mockResolvedValue({
-      id: 'cat-new',
-      name: 'Shrikhand',
-      sortOrder: 50,
-      isActive: true,
-    })
     mockApi.dairyStore.createProduct.mockResolvedValue({ id: 'p-3' })
 
     renderWithClient(<DairyStoreProducts />)
 
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: /manage categories/i })).toBeTruthy()
+      expect(screen.getByRole('button', { name: /add product/i })).toBeTruthy()
     })
+
+    // Dairy Admin must NOT see Manage Categories button
+    expect(screen.queryByRole('button', { name: /manage categories/i })).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: /add product/i }))
-    fireEvent.click(screen.getByRole('button', { name: /\+ new category/i }))
-    fireEvent.change(screen.getByLabelText(/new category name/i), {
-      target: { value: 'Shrikhand' },
-    })
-    fireEvent.click(screen.getByRole('button', { name: /^add$/i }))
+    // Dairy Admin must NOT see + New Category button
+    expect(screen.queryByRole('button', { name: /\+ new category/i })).toBeNull()
+    expect(screen.getByText(/Managed by Super Admin/i)).toBeTruthy()
 
-    await waitFor(() => {
-      expect(mockApi.dairyStore.createCategory).toHaveBeenCalledWith({
-        name: 'Shrikhand',
-        description: null,
-        sortOrder: undefined,
-      })
-    })
-
+    // Dairy Admin CAN still select the Super Admin category and see its preview image
     const categorySelect = document.getElementById('dairy-product-category') as HTMLSelectElement
+    fireEvent.change(categorySelect, { target: { value: 'cat-1' } })
     await waitFor(() => {
-      expect(categorySelect.value).toBe('cat-new')
+      expect(screen.getByText(/Category image configured by Super Admin/i)).toBeTruthy()
     })
 
     fireEvent.change(screen.getByPlaceholderText(/Fresh Malai Paneer/i), {
-      target: { value: 'Amrakhand 250g' },
+      target: { value: 'Malai Paneer 250g' },
     })
     fireEvent.change(screen.getByPlaceholderText(/PANEER-200G/i), {
-      target: { value: 'AMRA-250G' },
+      target: { value: 'MPAN-250G' },
     })
     const priceInputs = document.querySelectorAll('input[type="number"]')
     fireEvent.change(priceInputs[0]!, { target: { value: '120' } })
@@ -210,77 +205,12 @@ describe('DairyStoreProducts', () => {
     await waitFor(() => {
       expect(mockApi.dairyStore.createProduct).toHaveBeenCalledWith(
         expect.objectContaining({
-          name: 'Amrakhand 250g',
-          sku: 'AMRA-250G',
-          categoryId: 'cat-new',
+          name: 'Malai Paneer 250g',
+          sku: 'MPAN-250G',
+          categoryId: 'cat-1',
           sellingPrice: 120,
         })
       )
-    })
-  })
-
-  it('allows adding and toggling categories via Manage Categories modal', async () => {
-    mockApi.dairyStore.getAccess.mockResolvedValue({
-      organizationId: 'd-1',
-      hasOwnShop: true,
-      canRead: true,
-      canManage: true,
-      dairyStatus: 'ACTIVE',
-    })
-    mockApi.dairyStore.listProducts.mockResolvedValue({
-      categories: [{ id: 'cat-1', name: 'Paneer & Cheese', sortOrder: 3, isActive: true }],
-      summary: {
-        totalProducts: 0,
-        activeProducts: 0,
-        inactiveProducts: 0,
-        lowStockProducts: 0,
-        outOfStockProducts: 0,
-      },
-      products: [],
-    })
-    mockApi.dairyStore.createCategory.mockResolvedValue({
-      id: 'cat-2',
-      name: 'Beverages',
-      sortOrder: 50,
-      isActive: true,
-    })
-    mockApi.dairyStore.updateCategory.mockResolvedValue({
-      id: 'cat-1',
-      name: 'Paneer & Cheese',
-      sortOrder: 3,
-      isActive: false,
-    })
-
-    renderWithClient(<DairyStoreProducts />)
-
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: /manage categories/i })).toBeTruthy()
-    })
-
-    fireEvent.click(screen.getByRole('button', { name: /manage categories/i }))
-    fireEvent.change(screen.getByPlaceholderText(/Traditional Sweets, Beverages/i), {
-      target: { value: 'Beverages' },
-    })
-    fireEvent.click(screen.getByRole('button', { name: /^add category$/i }))
-
-    await waitFor(() => {
-      expect(mockApi.dairyStore.createCategory).toHaveBeenCalledWith(
-        expect.objectContaining({ name: 'Beverages' })
-      )
-    })
-    await waitFor(() => {
-      expect(screen.getByText('Category "Beverages" added.')).toBeTruthy()
-    })
-
-    const deactivateButtons = screen.getAllByRole('button', { name: /^deactivate$/i })
-    fireEvent.click(deactivateButtons[0]!)
-    await waitFor(() => {
-      expect(mockApi.dairyStore.updateCategory).toHaveBeenCalledWith('cat-1', {
-        name: undefined,
-        description: undefined,
-        sortOrder: undefined,
-        isActive: false,
-      })
     })
   })
 })

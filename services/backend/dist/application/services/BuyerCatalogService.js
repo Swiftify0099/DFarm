@@ -12,7 +12,28 @@ function toIso(val) {
         return val.toISOString();
     return String(val);
 }
-function mapCategoryRow(row) {
+function mapCentralCategoryRow(row) {
+    const storageKey = row.image_storage_key || null;
+    return {
+        id: row.id,
+        slug: row.slug,
+        name: row.name,
+        description: row.description ?? null,
+        imageUrl: ProductImageStorage.buildSignedImagePath({
+            scope: 'CENTRAL_CATEGORY',
+            productId: row.id,
+            storageKey,
+        }),
+        hasImage: Boolean(storageKey),
+        imageMimeType: row.image_mime_type ?? null,
+        imageOriginalName: row.image_original_name ?? null,
+        sortOrder: Number(row.sort_order ?? 0),
+        isActive: Boolean(row.is_active),
+        createdAt: toIso(row.created_at) || new Date(0).toISOString(),
+        updatedAt: toIso(row.updated_at) || new Date(0).toISOString(),
+    };
+}
+function mapTenantCategoryRow(row) {
     return {
         id: row.id,
         slug: row.slug,
@@ -70,6 +91,7 @@ export class BuyerCatalogService {
                 name: m.displayName,
                 description: `Fresh ${m.displayName.toLowerCase()} offered directly by ${dairy.name}. Priced from approved Dairy sales rates.`,
                 categoryId: null,
+                categorySlug: 'fresh-milk',
                 categoryName: 'Fresh Milk',
                 imageUrl: null,
                 sellingPrice: m.ratePerLiter !== null ? roundHalfUp(Number(m.ratePerLiter), 2) : null,
@@ -102,8 +124,8 @@ export class BuyerCatalogService {
         const catRes = await tenantDb.query(`SELECT * FROM dairy_store_categories
        WHERE organization_id = $1 AND is_active = TRUE
        ORDER BY sort_order ASC, name ASC;`, [organizationId]);
-        const categories = catRes.rows.map(mapCategoryRow);
-        const categoryMap = new Map(categories.map((c) => [c.id, c.name]));
+        const categories = catRes.rows.map(mapTenantCategoryRow);
+        const categoryMap = new Map(categories.map((c) => [c.id, c]));
         const prodRes = await tenantDb.query(`SELECT * FROM dairy_store_products
        WHERE organization_id = $1
          AND is_active = TRUE
@@ -113,6 +135,7 @@ export class BuyerCatalogService {
             const stock = roundHalfUp(Number(r.stock_quantity || 0), 3);
             const low = roundHalfUp(Number(r.low_stock_threshold || 0), 3);
             const isOutOfStock = stock <= 0 || r.availability_status === 'OUT_OF_STOCK';
+            const cat = r.category_id ? categoryMap.get(r.category_id) : undefined;
             return {
                 id: r.id,
                 ownershipType: 'DAIRY_STORE',
@@ -123,7 +146,8 @@ export class BuyerCatalogService {
                 name: r.name,
                 description: r.description ?? null,
                 categoryId: r.category_id ?? null,
-                categoryName: r.category_id ? categoryMap.get(r.category_id) ?? null : null,
+                categorySlug: cat?.slug ?? null,
+                categoryName: cat?.name ?? null,
                 imageUrl: ProductImageStorage.buildSignedImagePath({
                     scope: 'DAIRY_STORE',
                     productId: r.id,
@@ -148,8 +172,8 @@ export class BuyerCatalogService {
         const catRes = await db.query(`SELECT * FROM central_store_categories
        WHERE is_active = TRUE
        ORDER BY sort_order ASC, name ASC;`);
-        const categories = catRes.rows.map(mapCategoryRow);
-        const categoryMap = new Map(categories.map((c) => [c.id, c.name]));
+        const categories = catRes.rows.map(mapCentralCategoryRow);
+        const categoryMap = new Map(categories.map((c) => [c.id, c]));
         const prodRes = await db.query(`SELECT * FROM central_store_products
        WHERE is_active = TRUE
          AND visibility_status = 'VISIBLE'
@@ -159,6 +183,7 @@ export class BuyerCatalogService {
             const stock = roundHalfUp(Number(r.stock_quantity || 0), 3);
             const low = roundHalfUp(Number(r.low_stock_threshold || 0), 3);
             const isOutOfStock = stock <= 0 || r.availability_status === 'OUT_OF_STOCK';
+            const cat = r.category_id ? categoryMap.get(r.category_id) : undefined;
             return {
                 id: r.id,
                 ownershipType: 'DFARM_STORE',
@@ -169,7 +194,8 @@ export class BuyerCatalogService {
                 name: r.name,
                 description: r.description ?? null,
                 categoryId: r.category_id ?? null,
-                categoryName: r.category_id ? categoryMap.get(r.category_id) ?? null : null,
+                categorySlug: cat?.slug ?? null,
+                categoryName: cat?.name ?? null,
                 imageUrl: ProductImageStorage.buildSignedImagePath({
                     scope: 'DFARM_STORE',
                     productId: r.id,
@@ -201,16 +227,12 @@ export class BuyerCatalogService {
             this.listDairyStoreSection(organizationId, { requireEnabled: false, dairyMeta: dairy }),
             this.listCentralStoreSection(),
         ]);
-        // Merge unique category shortcuts by slug for browsing navigation (never alters product ownership)
-        const catBySlug = new Map();
-        for (const c of [...dairyStore.categories, ...centralStore.categories]) {
-            if (!catBySlug.has(c.slug))
-                catBySlug.set(c.slug, c);
-        }
+        // Categories shown in Customer Mobile "Shop by Category" come exclusively from Super Admin.
+        const categories = [...centralStore.categories].sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name));
         return {
             dairy,
             banners: [], // No backend banner management table exists; never invent fake banners/discounts
-            categories: Array.from(catBySlug.values()).sort((a, b) => a.sortOrder - b.sortOrder),
+            categories,
             dairyMilk,
             dairyStore,
             centralStore,
@@ -254,8 +276,14 @@ export class BuyerCatalogService {
             }
             if (cat && cat !== 'all') {
                 const itemCatName = (item.categoryName || '').toLowerCase();
-                const itemCatSlug = itemCatName.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
-                if (itemCatName !== cat && itemCatSlug !== cat && (item.categoryId || '').toLowerCase() !== cat) {
+                const itemCatSlug = (item.categorySlug || '').toLowerCase();
+                const itemCatDerivedSlug = itemCatName.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+                const isMilkCategoryQuery = (cat === 'milk' || cat === 'fresh-milk') && item.ownershipType === 'DAIRY_MILK';
+                if (!isMilkCategoryQuery &&
+                    itemCatSlug !== cat &&
+                    itemCatName !== cat &&
+                    itemCatDerivedSlug !== cat &&
+                    (item.categoryId || '').toLowerCase() !== cat) {
                     return false;
                 }
             }

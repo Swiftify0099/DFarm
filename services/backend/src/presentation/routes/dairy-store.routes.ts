@@ -11,19 +11,6 @@ import { ForbiddenError } from '../../shared/errors/app-error.js';
 
 const router = Router();
 
-const CreateCategorySchema = z.object({
-  name: z.string().trim().min(2).max(120),
-  description: z.string().trim().max(300).optional().nullable(),
-  sortOrder: z.number().int().min(0).max(999).optional(),
-});
-
-const UpdateCategorySchema = z.object({
-  name: z.string().trim().min(2).max(120).optional(),
-  description: z.string().trim().max(300).optional().nullable(),
-  sortOrder: z.number().int().min(0).max(999).optional(),
-  isActive: z.boolean().optional(),
-});
-
 const CreateProductSchema = z.object({
   name: z.string().trim().min(2).max(160),
   sku: z.string().trim().min(2).max(64),
@@ -249,40 +236,26 @@ router.get(
 router.post(
   '/categories',
   authorizePermission('dairy_store:manage'),
-  async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const parsed = CreateCategorySchema.parse(req.body);
-      const data = await dairyStoreService.createCategory({
-        organizationId: String(req.user!.organizationId),
-        name: parsed.name,
-        description: parsed.description,
-        sortOrder: parsed.sortOrder,
-      });
-      res.status(201).json({ success: true, data });
-    } catch (err) {
-      next(err);
-    }
+  (_req: Request, _res: Response, next: NextFunction) => {
+    next(
+      new ForbiddenError(
+        'Product categories can only be created or managed by Super Admin.',
+        'SUPER_ADMIN_CATEGORY_ONLY'
+      )
+    );
   }
 );
 
 router.patch(
   '/categories/:categoryId',
   authorizePermission('dairy_store:manage'),
-  async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const parsed = UpdateCategorySchema.parse(req.body);
-      const data = await dairyStoreService.updateCategory({
-        organizationId: String(req.user!.organizationId),
-        categoryId: getParam(req, 'categoryId'),
-        name: parsed.name,
-        description: parsed.description,
-        sortOrder: parsed.sortOrder,
-        isActive: parsed.isActive,
-      });
-      res.status(200).json({ success: true, data });
-    } catch (err) {
-      next(err);
-    }
+  (_req: Request, _res: Response, next: NextFunction) => {
+    next(
+      new ForbiddenError(
+        'Product categories can only be created or managed by Super Admin.',
+        'SUPER_ADMIN_CATEGORY_ONLY'
+      )
+    );
   }
 );
 

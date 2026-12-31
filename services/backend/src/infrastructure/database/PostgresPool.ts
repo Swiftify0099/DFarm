@@ -431,6 +431,7 @@ export class PostgresDatabase {
       '084_central_store_products.sql',
       '085_buyer_delivery_addresses.sql',
       '086_buyer_orders_payments_subscriptions.sql',
+      '087_central_store_category_images.sql',
     ];
 
     const possibleDirs = [

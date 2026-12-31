@@ -71,11 +71,6 @@ export const DairyStoreMobileView: React.FC = () => {
   const [priceTarget, setPriceTarget] = useState<any | null>(null);
   const [newPrice, setNewPrice] = useState('');
 
-  const [createdCategories, setCreatedCategories] = useState<any[]>([]);
-  const [inlineCategoryOpen, setInlineCategoryOpen] = useState(false);
-  const [newCategoryName, setNewCategoryName] = useState('');
-  const [categoryError, setCategoryError] = useState<string | null>(null);
-
   const accessQuery = useQuery({
     queryKey: ['dairyStoreAccess', session?.dairyId],
     queryFn: async () => {
@@ -282,30 +277,6 @@ export const DairyStoreMobileView: React.FC = () => {
     onError: (err: any) => setFeedback({ type: 'error', text: err?.message || 'Failed to update status.' }),
   });
 
-  const createCategoryMutation = useMutation({
-    mutationFn: async (rawName: string) => {
-      const cleanName = rawName.trim();
-      if (cleanName.length < 2 || cleanName.length > 120) {
-        throw new Error('Category name must be 2–120 characters.');
-      }
-      const res = await apiClient.post('/dairy-store/categories', { name: cleanName });
-      return res.data?.data;
-    },
-    onSuccess: (created: any) => {
-      if (created?.id) {
-        setCreatedCategories((prev) => [...prev.filter((c) => c.id !== created.id), created]);
-        setCategoryId(created.id);
-      }
-      setNewCategoryName('');
-      setCategoryError(null);
-      setInlineCategoryOpen(false);
-      invalidate();
-    },
-    onError: (err: any) => {
-      setCategoryError(err?.message || 'Unable to add category.');
-    },
-  });
-
   const openAdd = () => {
     setEditing(null);
     setName('');
@@ -318,9 +289,6 @@ export const DairyStoreMobileView: React.FC = () => {
     setOpeningStock('0');
     setLowThreshold('5');
     setPickedImage(null);
-    setInlineCategoryOpen(false);
-    setNewCategoryName('');
-    setCategoryError(null);
     setFormVisible(true);
   };
 
@@ -336,25 +304,17 @@ export const DairyStoreMobileView: React.FC = () => {
     setOpeningStock(String(p.stockQuantity ?? 0));
     setLowThreshold(String(p.lowStockThreshold ?? 5));
     setPickedImage(null);
-    setInlineCategoryOpen(false);
-    setNewCategoryName('');
-    setCategoryError(null);
     setFormVisible(true);
   };
 
-  const serverCategories = productsQuery.data?.categories || [];
   const categories = useMemo(() => {
-    const byId = new Map<string, any>();
-    for (const c of serverCategories) {
-      if (c?.id) byId.set(c.id, c);
-    }
-    for (const c of createdCategories) {
-      if (c?.id && !byId.has(c.id)) byId.set(c.id, c);
-    }
-    return Array.from(byId.values()).sort(
-      (a, b) => Number(a.sortOrder ?? 0) - Number(b.sortOrder ?? 0) || String(a.name || '').localeCompare(String(b.name || ''))
+    const serverCategories = productsQuery.data?.categories || [];
+    return [...serverCategories].sort(
+      (a: any, b: any) =>
+        Number(a.sortOrder ?? 0) - Number(b.sortOrder ?? 0) ||
+        String(a.name || '').localeCompare(String(b.name || ''))
     );
-  }, [serverCategories, createdCategories]);
+  }, [productsQuery.data?.categories]);
   const formCategories = useMemo(
     () => categories.filter((c: any) => c.isActive !== false || c.id === categoryId),
     [categories, categoryId]
@@ -631,18 +591,7 @@ export const DairyStoreMobileView: React.FC = () => {
 
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
               <Text style={styles.label}>Category</Text>
-              {canManage ? (
-                <Pressable
-                  onPress={() => {
-                    setCategoryError(null);
-                    setInlineCategoryOpen((v) => !v);
-                  }}
-                >
-                  <Text style={[styles.label, { color: DFARM_COLORS.forest }]}>
-                    {inlineCategoryOpen ? 'Close' : '+ New Category'}
-                  </Text>
-                </Pressable>
-              ) : null}
+              <Text style={styles.smallMuted}>Managed by Super Admin</Text>
             </View>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
               <Pressable
@@ -651,41 +600,32 @@ export const DairyStoreMobileView: React.FC = () => {
               >
                 <Text style={[styles.chipText, categoryId === '' && styles.chipTextActive]}>None</Text>
               </Pressable>
-              {formCategories.map((c: any) => (
-                <Pressable
-                  key={c.id}
-                  onPress={() => setCategoryId(c.id)}
-                  style={[styles.chip, categoryId === c.id && styles.chipActive]}
-                >
-                  <Text style={[styles.chipText, categoryId === c.id && styles.chipTextActive]}>
-                    {c.isActive === false ? `${c.name} (Inactive)` : c.name}
-                  </Text>
-                </Pressable>
-              ))}
+              {formCategories.map((c: any) => {
+                const catImg = resolveImageUrl(c.imageUrl);
+                return (
+                  <Pressable
+                    key={c.id}
+                    onPress={() => setCategoryId(c.id)}
+                    style={[
+                      styles.chip,
+                      categoryId === c.id && styles.chipActive,
+                      { flexDirection: 'row', alignItems: 'center', gap: 6 },
+                    ]}
+                  >
+                    {catImg ? (
+                      <Image
+                        source={{ uri: catImg }}
+                        style={{ width: 18, height: 18, borderRadius: 9 }}
+                        resizeMode="cover"
+                      />
+                    ) : null}
+                    <Text style={[styles.chipText, categoryId === c.id && styles.chipTextActive]}>
+                      {c.isActive === false ? `${c.name} (Inactive)` : c.name}
+                    </Text>
+                  </Pressable>
+                );
+              })}
             </ScrollView>
-            {inlineCategoryOpen ? (
-              <View style={{ gap: 6, marginBottom: 4 }}>
-                <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
-                  <TextInput
-                    style={[styles.input, { flex: 1 }]}
-                    value={newCategoryName}
-                    onChangeText={(val) => {
-                      setNewCategoryName(val);
-                      if (categoryError) setCategoryError(null);
-                    }}
-                    placeholder="New category name (e.g., Sweets)"
-                  />
-                  <ClayButton
-                    title={createCategoryMutation.isPending ? 'Adding...' : 'Add'}
-                    size="sm"
-                    variant="primary"
-                    disabled={createCategoryMutation.isPending}
-                    onPress={() => createCategoryMutation.mutate(newCategoryName)}
-                  />
-                </View>
-                {categoryError ? <Text style={styles.errorText}>{categoryError}</Text> : null}
-              </View>
-            ) : null}
 
             <Text style={styles.label}>Unit</Text>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>

@@ -88,7 +88,9 @@ export class ProductImageStorage {
         });
         const prefix = params.scope === 'DAIRY_STORE'
             ? `dairy-store/${String(params.organizationId || 'unknown')}/${params.productId}`
-            : `central-store/${params.productId}`;
+            : params.scope === 'CENTRAL_CATEGORY'
+                ? `central-store/categories/${params.productId}`
+                : `central-store/${params.productId}`;
         const objectSubpath = `${prefix}/${crypto.randomUUID()}-${safeName}`;
         // Always try Supabase Storage first when configured; fall back safely to durable local disk
         const hasSupabaseUrl = Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY);
@@ -229,6 +231,9 @@ export class ProductImageStorage {
         });
         if (params.scope === 'DAIRY_STORE') {
             return `/api/v1/dairy-store/images/${encodeURIComponent(params.productId)}?token=${encodeURIComponent(token)}`;
+        }
+        if (params.scope === 'CENTRAL_CATEGORY') {
+            return `/api/v1/platform/central-store/category-images/${encodeURIComponent(params.productId)}?token=${encodeURIComponent(token)}`;
         }
         return `/api/v1/platform/central-store/images/${encodeURIComponent(params.productId)}?token=${encodeURIComponent(token)}`;
     }

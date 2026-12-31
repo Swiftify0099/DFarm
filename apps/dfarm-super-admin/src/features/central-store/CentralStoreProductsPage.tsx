@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { centralStoreApi } from '@/api/client'
 import { queryKeys } from '@/api/queryKeys'
@@ -87,6 +87,41 @@ const EMPTY_FORM: CentralFormState = {
   isActive: true,
 }
 
+const ALLOWED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp']
+const MAX_IMAGE_SIZE_BYTES = 5 * 1024 * 1024
+
+function validateImageFile(file: File): void {
+  if (!ALLOWED_IMAGE_TYPES.includes(file.type)) {
+    throw new Error('Only JPEG, PNG, and WEBP images are permitted.')
+  }
+  if (file.size > MAX_IMAGE_SIZE_BYTES) {
+    throw new Error('Image must be 5 MB or smaller.')
+  }
+}
+
+const FileImagePreview: React.FC<{ file: File | null; alt: string; className?: string }> = ({
+  file,
+  alt,
+  className = 'w-10 h-10 rounded-lg object-cover border border-[#F1E7E0] shrink-0',
+}) => {
+  const [url, setUrl] = useState<string | null>(null)
+  useEffect(() => {
+    if (!file || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+      setUrl(null)
+      return
+    }
+    const objectUrl = URL.createObjectURL(file)
+    setUrl(objectUrl)
+    return () => {
+      if (typeof URL.revokeObjectURL === 'function') {
+        URL.revokeObjectURL(objectUrl)
+      }
+    }
+  }, [file])
+  if (!url) return null
+  return <img src={url} alt={alt} className={className} />
+}
+
 function readFileAsBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
@@ -137,16 +172,21 @@ export const CentralStoreProductsPage: React.FC = () => {
   const [createdCategories, setCreatedCategories] = useState<any[]>([])
   const [inlineCategoryOpen, setInlineCategoryOpen] = useState(false)
   const [inlineCategoryName, setInlineCategoryName] = useState('')
+  const [inlineCategoryImageFile, setInlineCategoryImageFile] = useState<File | null>(null)
   const [inlineCategoryError, setInlineCategoryError] = useState<string | null>(null)
 
   const [newCategoryName, setNewCategoryName] = useState('')
   const [newCategoryDesc, setNewCategoryDesc] = useState('')
   const [newCategorySortOrder, setNewCategorySortOrder] = useState('50')
+  const [newCategoryImageFile, setNewCategoryImageFile] = useState<File | null>(null)
   const [categoryFeedback, setCategoryFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null)
   const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null)
   const [editCategoryName, setEditCategoryName] = useState('')
   const [editCategoryDesc, setEditCategoryDesc] = useState('')
   const [editCategorySortOrder, setEditCategorySortOrder] = useState('50')
+  const [editCategoryImageFile, setEditCategoryImageFile] = useState<File | null>(null)
+  const [categoryImageTarget, setCategoryImageTarget] = useState<any | null>(null)
+  const [categoryUploadFile, setCategoryUploadFile] = useState<File | null>(null)
 
   const filters = useMemo(
     () => ({
@@ -329,19 +369,46 @@ export const CentralStoreProductsPage: React.FC = () => {
   })
 
   const createCategoryMutation = useMutation({
-    mutationFn: async (payload: { name: string; description?: string | null; sortOrder?: number; selectInForm?: boolean }) => {
+    mutationFn: async (payload: {
+      name: string
+      description?: string | null
+      sortOrder?: number
+      imageFile?: File | null
+      selectInForm?: boolean
+    }) => {
       const cleanName = payload.name.trim()
       if (cleanName.length < 2 || cleanName.length > 120) {
         throw new Error('Category name must be between 2 and 120 characters.')
+      }
+      if (payload.imageFile) {
+        validateImageFile(payload.imageFile)
       }
       const created = await centralStoreApi.createCategory({
         name: cleanName,
         description: payload.description ? payload.description.trim() : null,
         sortOrder: payload.sortOrder,
       })
-      return { created, selectInForm: Boolean(payload.selectInForm) }
+      let finalCategory = created
+      let imageError: string | null = null
+      if (payload.imageFile && created?.id) {
+        try {
+          const contentBase64 = await readFileAsBase64(payload.imageFile)
+          finalCategory = await centralStoreApi.uploadCategoryImage(created.id, {
+            filename: payload.imageFile.name,
+            mimeType: payload.imageFile.type,
+            contentBase64,
+          })
+        } catch (imgErr: any) {
+          imageError = imgErr?.message || 'Category image upload failed.'
+        }
+      }
+      return {
+        created: finalCategory,
+        selectInForm: Boolean(payload.selectInForm),
+        imageError,
+      }
     },
-    onSuccess: ({ created, selectInForm }) => {
+    onSuccess: ({ created, selectInForm, imageError }) => {
       if (created?.id) {
         setCreatedCategories((prev) => {
           const next = prev.filter((c) => c.id !== created.id)
@@ -350,13 +417,26 @@ export const CentralStoreProductsPage: React.FC = () => {
         if (selectInForm) {
           setForm((f) => ({ ...f, categoryId: created.id }))
           setInlineCategoryName('')
-          setInlineCategoryError(null)
-          setInlineCategoryOpen(false)
+          setInlineCategoryImageFile(null)
+          if (imageError) {
+            setInlineCategoryError(`Category "${created.name}" created, but image upload failed: ${imageError}`)
+          } else {
+            setInlineCategoryError(null)
+            setInlineCategoryOpen(false)
+          }
         } else {
           setNewCategoryName('')
           setNewCategoryDesc('')
           setNewCategorySortOrder('50')
-          setCategoryFeedback({ type: 'success', message: `Category "${created.name}" added.` })
+          setNewCategoryImageFile(null)
+          setCategoryFeedback(
+            imageError
+              ? {
+                  type: 'error',
+                  message: `Category "${created.name}" added, but image upload failed: ${imageError}`,
+                }
+              : { type: 'success', message: `Category "${created.name}" added.` }
+          )
         }
       }
       invalidate()
@@ -378,6 +458,7 @@ export const CentralStoreProductsPage: React.FC = () => {
       description?: string | null
       sortOrder?: number
       isActive?: boolean
+      imageFile?: File | null
     }) => {
       if (payload.name !== undefined) {
         const cleanName = payload.name.trim()
@@ -385,20 +466,31 @@ export const CentralStoreProductsPage: React.FC = () => {
           throw new Error('Category name must be between 2 and 120 characters.')
         }
       }
-      return centralStoreApi.updateCategory(payload.id, {
+      if (payload.imageFile) {
+        validateImageFile(payload.imageFile)
+      }
+      let updated = await centralStoreApi.updateCategory(payload.id, {
         name: payload.name !== undefined ? payload.name.trim() : undefined,
         description: payload.description,
         sortOrder: payload.sortOrder,
         isActive: payload.isActive,
       })
+      if (payload.imageFile) {
+        const contentBase64 = await readFileAsBase64(payload.imageFile)
+        updated = await centralStoreApi.uploadCategoryImage(payload.id, {
+          filename: payload.imageFile.name,
+          mimeType: payload.imageFile.type,
+          contentBase64,
+        })
+      }
+      return updated
     },
     onSuccess: (updated: any, vars) => {
       if (updated?.id) {
-        setCreatedCategories((prev) =>
-          prev.some((c) => c.id === updated.id)
-            ? prev.map((c) => (c.id === updated.id ? updated : c))
-            : prev
-        )
+        setCreatedCategories((prev) => {
+          const next = prev.filter((c) => c.id !== updated.id)
+          return [...next, updated]
+        })
       }
       if (vars.isActive !== undefined && vars.name === undefined) {
         setCategoryFeedback({
@@ -407,12 +499,43 @@ export const CentralStoreProductsPage: React.FC = () => {
         })
       } else {
         setEditingCategoryId(null)
+        setEditCategoryImageFile(null)
         setCategoryFeedback({ type: 'success', message: 'Category updated.' })
       }
       invalidate()
     },
     onError: (err: any) => {
       setCategoryFeedback({ type: 'error', message: err?.message || 'Failed to update category.' })
+    },
+  })
+
+  const categoryImageMutation = useMutation({
+    mutationFn: async () => {
+      if (!categoryImageTarget || !categoryUploadFile) {
+        throw new Error('Choose a JPEG, PNG, or WEBP image.')
+      }
+      validateImageFile(categoryUploadFile)
+      const contentBase64 = await readFileAsBase64(categoryUploadFile)
+      return centralStoreApi.uploadCategoryImage(categoryImageTarget.id, {
+        filename: categoryUploadFile.name,
+        mimeType: categoryUploadFile.type,
+        contentBase64,
+      })
+    },
+    onSuccess: (updated: any) => {
+      if (updated?.id) {
+        setCreatedCategories((prev) => {
+          const next = prev.filter((c) => c.id !== updated.id)
+          return [...next, updated]
+        })
+      }
+      setCategoryImageTarget(null)
+      setCategoryUploadFile(null)
+      setCategoryFeedback({ type: 'success', message: 'Category image uploaded.' })
+      invalidate()
+    },
+    onError: (err: any) => {
+      setCategoryFeedback({ type: 'error', message: err?.message || 'Category image upload failed.' })
     },
   })
 
@@ -423,12 +546,32 @@ export const CentralStoreProductsPage: React.FC = () => {
       if (c?.id) byId.set(c.id, c)
     }
     for (const c of createdCategories) {
-      if (c?.id && !byId.has(c.id)) byId.set(c.id, c)
+      if (!c?.id) continue
+      const existing = byId.get(c.id)
+      if (!existing) {
+        byId.set(c.id, c)
+      } else {
+        const existingTs = existing.updatedAt ? Date.parse(String(existing.updatedAt)) : 0
+        const overrideTs = c.updatedAt ? Date.parse(String(c.updatedAt)) : 0
+        if (overrideTs > existingTs || (c.imageUrl && !existing.imageUrl)) {
+          byId.set(c.id, { ...existing, ...c })
+        }
+      }
     }
     return Array.from(byId.values()).sort(
       (a, b) => Number(a.sortOrder ?? 0) - Number(b.sortOrder ?? 0) || String(a.name || '').localeCompare(String(b.name || ''))
     )
   }, [serverCategories, createdCategories])
+
+  const categoryById = useMemo(() => {
+    const map = new Map<string, any>()
+    for (const c of categories) {
+      if (c?.id) map.set(c.id, c)
+    }
+    return map
+  }, [categories])
+
+  const selectedFormCategory = form.categoryId ? categoryById.get(form.categoryId) : null
 
   const categoryFormOptions = useMemo(() => {
     const active = categories.filter((c: any) => c.isActive !== false || c.id === form.categoryId)
@@ -501,6 +644,7 @@ export const CentralStoreProductsPage: React.FC = () => {
                   setPendingFile(null)
                   setInlineCategoryOpen(false)
                   setInlineCategoryName('')
+                  setInlineCategoryImageFile(null)
                   setInlineCategoryError(null)
                   setFormOpen(true)
                 }}
@@ -661,7 +805,22 @@ export const CentralStoreProductsPage: React.FC = () => {
                         </div>
                       </td>
                       <td className="py-3 px-4 text-xs text-[#817A75]">
-                        {product.categoryName || 'Uncategorized'}
+                        {(() => {
+                          const cat = product.categoryId ? categoryById.get(product.categoryId) : null
+                          const catImg = centralStoreApi.resolveMediaUrl(cat?.imageUrl)
+                          return (
+                            <div className="flex items-center gap-2">
+                              {catImg ? (
+                                <img
+                                  src={catImg}
+                                  alt={product.categoryName || 'Category'}
+                                  className="w-6 h-6 rounded-md object-cover border border-[#F1E7E0] shrink-0"
+                                />
+                              ) : null}
+                              <span>{product.categoryName || 'Uncategorized'}</span>
+                            </div>
+                          )
+                        })()}
                       </td>
                       <td className="py-3 px-4 font-bold text-[#211B18]">
                         ₹{Number(product.sellingPrice).toFixed(2)}
@@ -838,6 +997,7 @@ export const CentralStoreProductsPage: React.FC = () => {
           setFormOpen(false)
           setInlineCategoryOpen(false)
           setInlineCategoryName('')
+          setInlineCategoryImageFile(null)
           setInlineCategoryError(null)
         }}
         title={editing ? `Edit Central Product: ${editing.name}` : 'Add DFarm Central Store Product'}
@@ -897,6 +1057,23 @@ export const CentralStoreProductsPage: React.FC = () => {
                 onChange={(e) => setForm((f) => ({ ...f, categoryId: e.target.value }))}
                 options={categoryFormOptions}
               />
+              {selectedFormCategory && centralStoreApi.resolveMediaUrl(selectedFormCategory.imageUrl) && (
+                <div className="flex items-center gap-2 p-2 rounded-xl bg-[#FAF6F3] border border-[#F1E7E0]">
+                  <img
+                    src={centralStoreApi.resolveMediaUrl(selectedFormCategory.imageUrl)!}
+                    alt={selectedFormCategory.name}
+                    className="w-9 h-9 rounded-lg object-cover border border-[#F1E7E0] shrink-0"
+                  />
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-bold text-[#211B18] truncate">
+                      {selectedFormCategory.name}
+                    </div>
+                    <div className="text-[10px] text-[#817A75]">
+                      Category image shown in customer Shop by Category
+                    </div>
+                  </div>
+                </div>
+              )}
               {inlineCategoryOpen && (
                 <div className="p-2.5 rounded-xl bg-[#FFF5EE] border border-[#F1E7E0] space-y-2">
                   <div className="flex items-center gap-2">
@@ -912,6 +1089,7 @@ export const CentralStoreProductsPage: React.FC = () => {
                           e.preventDefault()
                           createCategoryMutation.mutate({
                             name: inlineCategoryName,
+                            imageFile: inlineCategoryImageFile,
                             selectInForm: true,
                           })
                         }
@@ -928,12 +1106,42 @@ export const CentralStoreProductsPage: React.FC = () => {
                       onClick={() =>
                         createCategoryMutation.mutate({
                           name: inlineCategoryName,
+                          imageFile: inlineCategoryImageFile,
                           selectInForm: true,
                         })
                       }
                     >
                       Add
                     </ClayButton>
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <FileImagePreview
+                      file={inlineCategoryImageFile}
+                      alt="New category preview"
+                      className="w-8 h-8 rounded-md object-cover border border-[#F1E7E0] shrink-0"
+                    />
+                    <label className="text-[11px] font-semibold text-[#211B18]">
+                      Category Image:
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        aria-label="New category image"
+                        onChange={(e) => {
+                          setInlineCategoryImageFile(e.target.files?.[0] || null)
+                          if (inlineCategoryError) setInlineCategoryError(null)
+                        }}
+                        className="block mt-0.5 text-[11px] text-[#817A75]"
+                      />
+                    </label>
+                    {inlineCategoryImageFile && (
+                      <button
+                        type="button"
+                        onClick={() => setInlineCategoryImageFile(null)}
+                        className="text-[11px] font-semibold text-rose-600 hover:underline cursor-pointer"
+                      >
+                        Remove
+                      </button>
+                    )}
                   </div>
                   {inlineCategoryError && (
                     <p className="text-[11px] font-medium text-rose-600">{inlineCategoryError}</p>
@@ -1041,6 +1249,7 @@ export const CentralStoreProductsPage: React.FC = () => {
                 setFormOpen(false)
                 setInlineCategoryOpen(false)
                 setInlineCategoryName('')
+                setInlineCategoryImageFile(null)
                 setInlineCategoryError(null)
               }}
             >
@@ -1059,10 +1268,12 @@ export const CentralStoreProductsPage: React.FC = () => {
         onClose={() => {
           setCategoryModalOpen(false)
           setEditingCategoryId(null)
+          setEditCategoryImageFile(null)
+          setNewCategoryImageFile(null)
           setCategoryFeedback(null)
         }}
         title="Manage Central Store Categories"
-        subtitle="Add custom categories, edit existing ones, or deactivate unused categories. Changes reflect immediately in product forms and the customer catalog."
+        subtitle="Only Super Admin can create, edit, and upload images for product categories. These categories and images appear in Dairy Admin product forms and Customer Mobile Shop by Category."
         maxWidth="lg"
       >
         <div className="space-y-5">
@@ -1093,6 +1304,7 @@ export const CentralStoreProductsPage: React.FC = () => {
                 name: newCategoryName,
                 description: newCategoryDesc.trim() || null,
                 sortOrder: Number.isFinite(parsedSort) && parsedSort >= 0 ? Math.min(999, Math.trunc(parsedSort)) : 50,
+                imageFile: newCategoryImageFile,
                 selectInForm: false,
               })
             }}
@@ -1126,6 +1338,30 @@ export const CentralStoreProductsPage: React.FC = () => {
               onChange={(e) => setNewCategoryDesc(e.target.value)}
               placeholder="Short description shown to admins"
             />
+            <div className="flex items-center gap-3 flex-wrap">
+              <FileImagePreview file={newCategoryImageFile} alt="Category image preview" />
+              <div>
+                <label className="block text-xs font-semibold text-[#211B18] mb-1">
+                  Category Image (JPEG, PNG, WEBP · Max 5 MB)
+                </label>
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  aria-label="Category image"
+                  onChange={(e) => setNewCategoryImageFile(e.target.files?.[0] || null)}
+                  className="text-xs text-[#817A75]"
+                />
+              </div>
+              {newCategoryImageFile && (
+                <button
+                  type="button"
+                  onClick={() => setNewCategoryImageFile(null)}
+                  className="text-xs font-semibold text-rose-600 hover:underline cursor-pointer"
+                >
+                  Remove
+                </button>
+              )}
+            </div>
             <div className="flex justify-end">
               <ClayButton
                 type="submit"
@@ -1152,6 +1388,7 @@ export const CentralStoreProductsPage: React.FC = () => {
                 {categories.map((cat: any) => {
                   const isEditingThis = editingCategoryId === cat.id
                   const isActive = cat.isActive !== false
+                  const catImgSrc = centralStoreApi.resolveMediaUrl(cat.imageUrl)
                   return (
                     <div key={cat.id} className="p-3 bg-white hover:bg-[#FFF5EE]/40">
                       {isEditingThis ? (
@@ -1178,12 +1415,38 @@ export const CentralStoreProductsPage: React.FC = () => {
                             value={editCategoryDesc}
                             onChange={(e) => setEditCategoryDesc(e.target.value)}
                           />
+                          <div className="flex items-center gap-3 flex-wrap">
+                            {editCategoryImageFile ? (
+                              <FileImagePreview file={editCategoryImageFile} alt={`${cat.name} new preview`} />
+                            ) : catImgSrc ? (
+                              <img
+                                src={catImgSrc}
+                                alt={cat.name}
+                                className="w-10 h-10 rounded-lg object-cover border border-[#F1E7E0] shrink-0"
+                              />
+                            ) : null}
+                            <div>
+                              <label className="block text-[11px] font-semibold text-[#211B18] mb-0.5">
+                                Replace Category Image (Optional)
+                              </label>
+                              <input
+                                type="file"
+                                accept="image/jpeg,image/png,image/webp"
+                                aria-label={`Replace image for ${cat.name}`}
+                                onChange={(e) => setEditCategoryImageFile(e.target.files?.[0] || null)}
+                                className="text-xs text-[#817A75]"
+                              />
+                            </div>
+                          </div>
                           <div className="flex justify-end gap-2">
                             <ClayButton
                               type="button"
                               size="sm"
                               variant="outline"
-                              onClick={() => setEditingCategoryId(null)}
+                              onClick={() => {
+                                setEditingCategoryId(null)
+                                setEditCategoryImageFile(null)
+                              }}
                             >
                               Cancel
                             </ClayButton>
@@ -1202,6 +1465,7 @@ export const CentralStoreProductsPage: React.FC = () => {
                                     Number.isFinite(parsedSort) && parsedSort >= 0
                                       ? Math.min(999, Math.trunc(parsedSort))
                                       : 50,
+                                  imageFile: editCategoryImageFile,
                                 })
                               }}
                             >
@@ -1211,23 +1475,45 @@ export const CentralStoreProductsPage: React.FC = () => {
                         </div>
                       ) : (
                         <div className="flex items-center justify-between gap-3">
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <span className="text-sm font-bold text-[#211B18]">{cat.name}</span>
-                              <ClayBadge
-                                variant={isActive ? 'active' : 'disabled'}
-                                label={isActive ? 'Active' : 'Inactive'}
-                                showIcon={false}
-                              />
-                              <span className="text-[11px] font-mono text-[#817A75]">
-                                Order: {cat.sortOrder ?? 0}
-                              </span>
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="w-10 h-10 rounded-lg bg-[#FAF6F3] border border-[#F1E7E0] flex items-center justify-center overflow-hidden shrink-0">
+                              {catImgSrc ? (
+                                <img src={catImgSrc} alt={cat.name} className="w-full h-full object-cover" />
+                              ) : (
+                                <Tags className="w-4 h-4 text-[#817A75]" />
+                              )}
                             </div>
-                            {cat.description && (
-                              <p className="text-xs text-[#817A75] mt-0.5 truncate">{cat.description}</p>
-                            )}
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="text-sm font-bold text-[#211B18]">{cat.name}</span>
+                                <ClayBadge
+                                  variant={isActive ? 'active' : 'disabled'}
+                                  label={isActive ? 'Active' : 'Inactive'}
+                                  showIcon={false}
+                                />
+                                <span className="text-[11px] font-mono text-[#817A75]">
+                                  Order: {cat.sortOrder ?? 0}
+                                </span>
+                              </div>
+                              {cat.description && (
+                                <p className="text-xs text-[#817A75] mt-0.5 truncate">{cat.description}</p>
+                              )}
+                            </div>
                           </div>
                           <div className="flex items-center gap-1.5 shrink-0">
+                            <ClayButton
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              title={`Upload Image for ${cat.name}`}
+                              onClick={() => {
+                                setCategoryImageTarget(cat)
+                                setCategoryUploadFile(null)
+                                setCategoryFeedback(null)
+                              }}
+                            >
+                              <ImagePlus className="w-3.5 h-3.5" />
+                            </ClayButton>
                             <ClayButton
                               type="button"
                               size="sm"
@@ -1238,6 +1524,7 @@ export const CentralStoreProductsPage: React.FC = () => {
                                 setEditCategoryName(cat.name || '')
                                 setEditCategoryDesc(cat.description || '')
                                 setEditCategorySortOrder(String(cat.sortOrder ?? 50))
+                                setEditCategoryImageFile(null)
                                 setCategoryFeedback(null)
                               }}
                             >
@@ -1265,6 +1552,61 @@ export const CentralStoreProductsPage: React.FC = () => {
                 })}
               </div>
             )}
+          </div>
+        </div>
+      </ClayModal>
+
+      {/* Category Image Modal */}
+      <ClayModal
+        isOpen={Boolean(categoryImageTarget)}
+        onClose={() => {
+          setCategoryImageTarget(null)
+          setCategoryUploadFile(null)
+        }}
+        title={`Upload Category Image: ${categoryImageTarget?.name || ''}`}
+        subtitle="Displayed in Customer Mobile Shop by Category and product forms (JPEG, PNG, WEBP · Max 5 MB)."
+      >
+        <div className="space-y-4">
+          <div className="flex items-center gap-3">
+            {categoryUploadFile ? (
+              <FileImagePreview file={categoryUploadFile} alt="Selected category image preview" className="w-16 h-16 rounded-xl object-cover border border-[#F1E7E0]" />
+            ) : centralStoreApi.resolveMediaUrl(categoryImageTarget?.imageUrl) ? (
+              <img
+                src={centralStoreApi.resolveMediaUrl(categoryImageTarget?.imageUrl)!}
+                alt={categoryImageTarget?.name || 'Category'}
+                className="w-16 h-16 rounded-xl object-cover border border-[#F1E7E0]"
+              />
+            ) : (
+              <div className="w-16 h-16 rounded-xl bg-[#FAF6F3] border border-[#F1E7E0] flex items-center justify-center">
+                <Tags className="w-6 h-6 text-[#817A75]" />
+              </div>
+            )}
+            <input
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              aria-label="Upload category image file"
+              onChange={(e) => setCategoryUploadFile(e.target.files?.[0] || null)}
+              className="text-xs text-[#817A75]"
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <ClayButton
+              variant="outline"
+              onClick={() => {
+                setCategoryImageTarget(null)
+                setCategoryUploadFile(null)
+              }}
+            >
+              Cancel
+            </ClayButton>
+            <ClayButton
+              variant="primary"
+              disabled={!categoryUploadFile}
+              isLoading={categoryImageMutation.isPending}
+              onClick={() => categoryImageMutation.mutate()}
+            >
+              Upload Category Image
+            </ClayButton>
           </div>
         </div>
       </ClayModal>

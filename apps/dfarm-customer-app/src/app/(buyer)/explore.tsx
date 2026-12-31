@@ -223,6 +223,22 @@ export default function BuyerExploreScreen() {
             );
           })}
         </ScrollView>
+        {categoryFilter !== 'ALL' ? (
+          <View style={styles.activeCategoryRow}>
+            <Pressable
+              onPress={() => setCategoryFilter('ALL')}
+              style={styles.activeCategoryChip}
+              accessibilityRole="button"
+              accessibilityLabel="Clear category filter"
+            >
+              <Text style={styles.activeCategoryText}>
+                Category:{' '}
+                {categories.find((c) => c.slug === categoryFilter)?.name || categoryFilter}
+              </Text>
+              <Text style={styles.activeCategoryClose}>×</Text>
+            </Pressable>
+          </View>
+        ) : null}
       </View>
 
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
@@ -550,6 +566,33 @@ const styles = StyleSheet.create({
   },
   tabsWrap: {
     paddingBottom: 10,
+  },
+  activeCategoryRow: {
+    flexDirection: 'row',
+    paddingHorizontal: BUYER_SPACING.screenX,
+    paddingTop: 8,
+  },
+  activeCategoryChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: BUYER_RADIUS.pill,
+    backgroundColor: BUYER_COLORS.sageSoftBg,
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.forest,
+  },
+  activeCategoryText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: BUYER_COLORS.forest,
+  },
+  activeCategoryClose: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: BUYER_COLORS.forest,
+    lineHeight: 16,
   },
   tabsRow: {
     paddingHorizontal: BUYER_SPACING.screenX,

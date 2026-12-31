@@ -117,8 +117,10 @@ describe('Prompt 3 — Dairy Store, DFarm Central Store & Dairy Milk Offerings',
   it('1. Registers migrations 083 (TENANT_OPERATIONAL) and 084 (CONTROL_PLANE) with least-privilege permissions', () => {
     const m083 = MIGRATION_MANIFEST.find((m) => m.version === '083');
     const m084 = MIGRATION_MANIFEST.find((m) => m.version === '084');
+    const m087 = MIGRATION_MANIFEST.find((m) => m.version === '087');
     assert.ok(m083 && m083.target === MigrationTarget.TENANT_OPERATIONAL);
     assert.ok(m084 && m084.target === MigrationTarget.CONTROL_PLANE);
+    assert.ok(m087 && m087.target === MigrationTarget.CONTROL_PLANE);
 
     const dir = resolveMigrationsDir(path.resolve(process.cwd()));
     const validated = validateMigrationsDirectory(dir);
@@ -458,5 +460,108 @@ describe('Prompt 3 — Dairy Store, DFarm Central Store & Dairy Milk Offerings',
     );
     const colNames = cols.rows.map((r) => String(r.column_name).toLowerCase());
     assert.ok(!colNames.includes('organization_id'), 'central_store_products must not have organization_id');
+  });
+
+  it('4. Restricts category management + images strictly to Super Admin and syncs categories into Dairy Store', async () => {
+    const dairy = await seedIsolatedDairyTenant('P3CAT');
+    await controlDb.query(`UPDATE organizations SET has_own_shop = TRUE, status = 'ACTIVE' WHERE id = $1;`, [dairy.orgId]);
+    const dairyAdmin = await seedDairyAdmin(dairy);
+    const buyer = await seedMilkBuyer(dairy);
+    const farmer = await seedApprovedFarmer(dairy);
+    const superAdmin = await seedPlatformUser('SUPER_ADMIN', 'Cat Super Admin');
+    const platformOp = await seedPlatformUser('PLATFORM_OPERATOR', 'Cat Platform Op');
+
+    // Dairy Admin CANNOT create or update categories (Super Admin only)
+    const dairyCatCreate = await api
+      .post('/api/v1/dairy-store/categories')
+      .set('Authorization', `Bearer ${dairyAdmin.token}`)
+      .send({ name: 'Unauthorized Dairy Cat' });
+    assert.equal(dairyCatCreate.status, 403);
+    assert.equal(dairyCatCreate.body?.code || dairyCatCreate.body?.error?.code, 'SUPER_ADMIN_CATEGORY_ONLY');
+
+    const dairyCatPatch = await api
+      .patch(`/api/v1/dairy-store/categories/${crypto.randomUUID()}`)
+      .set('Authorization', `Bearer ${dairyAdmin.token}`)
+      .send({ name: 'Renamed' });
+    assert.equal(dairyCatPatch.status, 403);
+    assert.equal(dairyCatPatch.body?.code || dairyCatPatch.body?.error?.code, 'SUPER_ADMIN_CATEGORY_ONLY');
+
+    // Super Admin creates a custom category
+    const catCreate = await api
+      .post('/api/v1/platform/central-store/categories')
+      .set('Authorization', `Bearer ${superAdmin.token}`)
+      .send({ name: 'Artisan Sweets', description: 'Traditional dairy sweets', sortOrder: 12 });
+    assert.equal(catCreate.status, 201, JSON.stringify(catCreate.body));
+    const cat = catCreate.body.data;
+    assert.equal(cat.hasImage, false);
+    assert.equal(cat.imageUrl, null);
+
+    // Reject unauthorized actors on central category write + image upload
+    for (const badToken of [dairyAdmin.token, platformOp.token, buyer.token, farmer.customerToken]) {
+      const r1 = await api
+        .post('/api/v1/platform/central-store/categories')
+        .set('Authorization', `Bearer ${badToken}`)
+        .send({ name: 'Blocked Cat' });
+      assert.equal(r1.status, 403);
+
+      const r2 = await api
+        .post(`/api/v1/platform/central-store/categories/${cat.id}/image`)
+        .set('Authorization', `Bearer ${badToken}`)
+        .send({ filename: 'cat.png', mimeType: 'image/png', contentBase64: VALID_PNG_BASE64 });
+      assert.equal(r2.status, 403);
+    }
+
+    // Reject invalid SVG / spoofed PNG magic bytes
+    const badSvg = await api
+      .post(`/api/v1/platform/central-store/categories/${cat.id}/image`)
+      .set('Authorization', `Bearer ${superAdmin.token}`)
+      .send({ filename: 'x.svg', mimeType: 'image/svg+xml', contentBase64: Buffer.from('<svg/>').toString('base64') });
+    assert.equal(badSvg.status, 400);
+
+    const badMagic = await api
+      .post(`/api/v1/platform/central-store/categories/${cat.id}/image`)
+      .set('Authorization', `Bearer ${superAdmin.token}`)
+      .send({ filename: 'fake.png', mimeType: 'image/png', contentBase64: Buffer.from('not-a-png').toString('base64') });
+    assert.equal(badMagic.status, 400);
+
+    // Super Admin uploads valid PNG category image and serves signed binary
+    const catImgRes = await api
+      .post(`/api/v1/platform/central-store/categories/${cat.id}/image`)
+      .set('Authorization', `Bearer ${superAdmin.token}`)
+      .send({ filename: 'sweets.png', mimeType: 'image/png', contentBase64: VALID_PNG_BASE64 });
+    assert.equal(catImgRes.status, 200, JSON.stringify(catImgRes.body));
+    assert.equal(catImgRes.body.data.hasImage, true);
+    assert.ok(String(catImgRes.body.data.imageUrl || '').includes('/category-images/'));
+
+    const signedCatGet = await api.get(catImgRes.body.data.imageUrl);
+    assert.equal(signedCatGet.status, 200);
+    assert.equal(signedCatGet.headers['content-type'], 'image/png');
+
+    const badTokenCatGet = await api.get(`${catImgRes.body.data.imageUrl}tampered`);
+    assert.equal(badTokenCatGet.status, 403);
+
+    // Dairy Admin reads synced Super Admin categories (with signed image URL) and assigns a product
+    const dairyCatsRes = await api
+      .get('/api/v1/dairy-store/categories')
+      .set('Authorization', `Bearer ${dairyAdmin.token}`);
+    assert.equal(dairyCatsRes.status, 200);
+    const syncedSweets = dairyCatsRes.body.data.find((c) => c.slug === cat.slug);
+    assert.ok(syncedSweets, 'Dairy Admin must see Super Admin category');
+    assert.equal(syncedSweets.hasImage, true);
+    assert.ok(String(syncedSweets.imageUrl || '').includes('/category-images/'));
+
+    const dsProd = await api
+      .post('/api/v1/dairy-store/products')
+      .set('Authorization', `Bearer ${dairyAdmin.token}`)
+      .send({
+        name: 'Fresh Pedha Box',
+        sku: 'PEDHA-500G',
+        categoryId: cat.id,
+        sellingPrice: 320,
+        unit: 'PACK',
+        openingStock: 10,
+      });
+    assert.equal(dsProd.status, 201, JSON.stringify(dsProd.body));
+    assert.equal(dsProd.body.data.categoryName, 'Artisan Sweets');
   });
 });

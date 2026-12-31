@@ -12,6 +12,7 @@ export interface BuyerCatalogItem {
   name: string;
   description: string | null;
   categoryId: string | null;
+  categorySlug?: string | null;
   categoryName: string | null;
   imageUrl: string | null;
   sellingPrice: number | null;
@@ -33,6 +34,10 @@ export interface BuyerCategory {
   slug: string;
   name: string;
   description: string | null;
+  imageUrl?: string | null;
+  hasImage?: boolean;
+  imageMimeType?: string | null;
+  imageOriginalName?: string | null;
   sortOrder: number;
 }
 

@@ -110,11 +110,20 @@ function mapLocationRow(row: any): CentralInventoryLocationDTO {
 }
 
 function mapCategoryRow(row: any): StoreCategoryDTO {
+  const storageKey = row.image_storage_key || null;
   return {
     id: row.id,
     slug: row.slug,
     name: row.name,
     description: row.description ?? null,
+    imageUrl: ProductImageStorage.buildSignedImagePath({
+      scope: 'CENTRAL_CATEGORY',
+      productId: row.id,
+      storageKey,
+    }),
+    hasImage: Boolean(storageKey),
+    imageMimeType: row.image_mime_type ?? null,
+    imageOriginalName: row.image_original_name ?? null,
     sortOrder: Number(row.sort_order ?? 0),
     isActive: Boolean(row.is_active),
     createdAt: toIso(row.created_at),
@@ -368,6 +377,105 @@ export class CentralStoreService {
       details: { categoryId: params.categoryId, slug: nextSlug, name: nextName, isActive: nextIsActive },
     });
     return mapCategoryRow(upd.rows[0]);
+  }
+
+  public async uploadCategoryImage(params: {
+    categoryId: string;
+    actorUserId: string;
+    actorRole: string;
+    filename: string;
+    mimeType: string;
+    contentBase64: string;
+  }): Promise<StoreCategoryDTO> {
+    assertUuid(params.categoryId, 'categoryId');
+    const cur = await db.query(
+      `SELECT id FROM central_store_categories WHERE id = $1 LIMIT 1;`,
+      [params.categoryId]
+    );
+    if (cur.rows.length === 0) {
+      throw new NotFoundError('Central Store category not found.', 'CATEGORY_NOT_FOUND');
+    }
+
+    const stored = await ProductImageStorage.storeProductImage({
+      scope: 'CENTRAL_CATEGORY',
+      productId: params.categoryId,
+      filename: params.filename,
+      mimeType: params.mimeType,
+      contentBase64: params.contentBase64,
+    });
+
+    const upd = await withControlPlaneTx(async (client) => {
+      const res = await client.query(
+        `UPDATE central_store_categories
+         SET image_storage_key = $1,
+             image_mime_type = $2,
+             image_original_name = $3,
+             image_sha256 = $4,
+             image_byte_size = $5,
+             updated_at = NOW()
+         WHERE id = $6
+         RETURNING *;`,
+        [
+          stored.storageKey,
+          stored.mimeType,
+          stored.originalFilename,
+          stored.checksumSha256,
+          stored.byteSize,
+          params.categoryId,
+        ]
+      );
+      await this.recordAudit(client, {
+        eventType: 'CENTRAL_CATEGORY_IMAGE_UPDATED',
+        actorUserId: params.actorUserId,
+        actorRole: params.actorRole,
+        details: {
+          categoryId: params.categoryId,
+          mimeType: stored.mimeType,
+          byteSize: stored.byteSize,
+          provider: stored.provider,
+        },
+      });
+      return res.rows[0];
+    });
+
+    logger.info(
+      { categoryId: params.categoryId, provider: stored.provider },
+      'Central Store category image uploaded'
+    );
+    return mapCategoryRow(upd);
+  }
+
+  public async getSignedCategoryImageBinary(params: {
+    categoryId: string;
+    token: string;
+  }): Promise<{ buffer: Buffer; mimeType: string; filename: string }> {
+    assertUuid(params.categoryId, 'categoryId');
+    const res = await db.query(
+      `SELECT image_storage_key, image_mime_type, image_original_name
+       FROM central_store_categories
+       WHERE id = $1
+       LIMIT 1;`,
+      [params.categoryId]
+    );
+    if (res.rows.length === 0 || !res.rows[0].image_storage_key) {
+      throw new NotFoundError('Central Store category image not found.', 'IMAGE_NOT_FOUND');
+    }
+    const row = res.rows[0];
+    const ok = ProductImageStorage.verifySignedImageToken(
+      params.token,
+      'CENTRAL_CATEGORY',
+      params.categoryId,
+      row.image_storage_key
+    );
+    if (!ok) {
+      throw new ForbiddenError('Category image link is invalid or expired.', 'INVALID_IMAGE_TOKEN');
+    }
+    const buffer = await ProductImageStorage.readProductImage(row.image_storage_key);
+    return {
+      buffer,
+      mimeType: row.image_mime_type || 'application/octet-stream',
+      filename: row.image_original_name || 'category-image',
+    };
   }
 
   public async listProducts(params: {

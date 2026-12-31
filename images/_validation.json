@@ -1,0 +1,222 @@
+[
+  {
+    "file": "DF-BUF-GHEE-500G.webp",
+    "valid": true,
+    "format": "WEBP",
+    "mimeType": "image/webp",
+    "mode": "RGBA",
+    "width": 1024,
+    "height": 1024,
+    "bytes": 38216,
+    "sizeKb": 37.3,
+    "cornerAlphas": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "transparentRatio": 0.592,
+    "opaqueRatio": 0.397,
+    "occupancyRatio": 0.769,
+    "quality": 84,
+    "source": "DF-BUF-GHEE-500G.jpg"
+  },
+  {
+    "file": "DF-BUF-MILK-500.webp",
+    "valid": true,
+    "format": "WEBP",
+    "mimeType": "image/webp",
+    "mode": "RGBA",
+    "width": 1024,
+    "height": 1024,
+    "bytes": 34136,
+    "sizeKb": 33.3,
+    "cornerAlphas": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "transparentRatio": 0.628,
+    "opaqueRatio": 0.362,
+    "occupancyRatio": 0.769,
+    "quality": 84,
+    "source": "DF-BUF-MILK-500.jpg"
+  },
+  {
+    "file": "DF-CHEESE-CUBES-200G.webp",
+    "valid": true,
+    "format": "WEBP",
+    "mimeType": "image/webp",
+    "mode": "RGBA",
+    "width": 1024,
+    "height": 1024,
+    "bytes": 30070,
+    "sizeKb": 29.4,
+    "cornerAlphas": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "transparentRatio": 0.614,
+    "opaqueRatio": 0.374,
+    "occupancyRatio": 0.769,
+    "quality": 84,
+    "source": "DF-CHEESE-CUBES-200G.jpg"
+  },
+  {
+    "file": "DF-COW-MILK-500.webp",
+    "valid": true,
+    "format": "WEBP",
+    "mimeType": "image/webp",
+    "mode": "RGBA",
+    "width": 1024,
+    "height": 1024,
+    "bytes": 31962,
+    "sizeKb": 31.2,
+    "cornerAlphas": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "transparentRatio": 0.622,
+    "opaqueRatio": 0.368,
+    "occupancyRatio": 0.769,
+    "quality": 84,
+    "source": "DF-COW-MILK-500.jpg"
+  },
+  {
+    "file": "DF-DAHI-500G.webp",
+    "valid": true,
+    "format": "WEBP",
+    "mimeType": "image/webp",
+    "mode": "RGBA",
+    "width": 1024,
+    "height": 1024,
+    "bytes": 39808,
+    "sizeKb": 38.9,
+    "cornerAlphas": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "transparentRatio": 0.56,
+    "opaqueRatio": 0.428,
+    "occupancyRatio": 0.769,
+    "quality": 84,
+    "source": "DF-DAHI-500G.jpg"
+  },
+  {
+    "file": "DF-MOZZ-CHEESE-200G.webp",
+    "valid": true,
+    "format": "WEBP",
+    "mimeType": "image/webp",
+    "mode": "RGBA",
+    "width": 1024,
+    "height": 1024,
+    "bytes": 35094,
+    "sizeKb": 34.3,
+    "cornerAlphas": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "transparentRatio": 0.636,
+    "opaqueRatio": 0.354,
+    "occupancyRatio": 0.769,
+    "quality": 84,
+    "source": "DF-MOZZ-CHEESE-200G.jpg"
+  },
+  {
+    "file": "DF-PANEER-200G.webp",
+    "valid": true,
+    "format": "WEBP",
+    "mimeType": "image/webp",
+    "mode": "RGBA",
+    "width": 1024,
+    "height": 1024,
+    "bytes": 52656,
+    "sizeKb": 51.4,
+    "cornerAlphas": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "transparentRatio": 0.621,
+    "opaqueRatio": 0.367,
+    "occupancyRatio": 0.769,
+    "quality": 84,
+    "source": "DF-PANEER-200G.jpg"
+  },
+  {
+    "file": "DF-PRO-YOGURT-200G.webp",
+    "valid": true,
+    "format": "WEBP",
+    "mimeType": "image/webp",
+    "mode": "RGBA",
+    "width": 1024,
+    "height": 1024,
+    "bytes": 49342,
+    "sizeKb": 48.2,
+    "cornerAlphas": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "transparentRatio": 0.605,
+    "opaqueRatio": 0.384,
+    "occupancyRatio": 0.768,
+    "quality": 84,
+    "source": "DF-PRO-YOGURT-200G.jpg"
+  },
+  {
+    "file": "DF-TONED-MILK-1L.webp",
+    "valid": true,
+    "format": "WEBP",
+    "mimeType": "image/webp",
+    "mode": "RGBA",
+    "width": 1024,
+    "height": 1024,
+    "bytes": 20276,
+    "sizeKb": 19.8,
+    "cornerAlphas": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "transparentRatio": 0.756,
+    "opaqueRatio": 0.236,
+    "occupancyRatio": 0.769,
+    "quality": 84,
+    "source": "DF-TONED-MILK-1L.jpg"
+  },
+  {
+    "file": "DF-WHITE-BUTTER-200G.webp",
+    "valid": true,
+    "format": "WEBP",
+    "mimeType": "image/webp",
+    "mode": "RGBA",
+    "width": 1024,
+    "height": 1024,
+    "bytes": 40716,
+    "sizeKb": 39.8,
+    "cornerAlphas": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "transparentRatio": 0.681,
+    "opaqueRatio": 0.31,
+    "occupancyRatio": 0.771,
+    "quality": 84,
+    "source": "DF-WHITE-BUTTER-200G.jpg"
+  }
+]

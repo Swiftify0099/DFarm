@@ -13,6 +13,7 @@ const mockState = vi.hoisted(() => ({
     listCategories: vi.fn(),
     createCategory: vi.fn(),
     updateCategory: vi.fn(),
+    uploadCategoryImage: vi.fn(),
     createProduct: vi.fn(),
     updateProduct: vi.fn(),
     updatePrice: vi.fn(),
@@ -217,6 +218,71 @@ describe('CentralStoreProductsPage', () => {
       expect(mockState.centralStoreApi.updateCategory).toHaveBeenCalledWith(
         expect.any(String),
         expect.objectContaining({ isActive: false })
+      )
+    })
+  })
+
+  it('uploads category images when creating inline, from Manage Categories, or updating an existing category', async () => {
+    mockState.centralStoreApi.createCategory.mockResolvedValue({
+      id: 'c-img-1',
+      name: 'Fresh Sweets',
+      sortOrder: 50,
+      isActive: true,
+      imageUrl: null,
+    })
+    mockState.centralStoreApi.uploadCategoryImage.mockResolvedValue({
+      id: 'c-img-1',
+      name: 'Fresh Sweets',
+      sortOrder: 50,
+      isActive: true,
+      hasImage: true,
+      imageUrl: '/api/v1/platform/central-store/category-images/c-img-1?token=abc',
+    })
+
+    renderPage()
+    await waitFor(() => {
+      expect(screen.getByText('DFarm Pure Ghee')).toBeTruthy()
+    })
+
+    const imgFile = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'sweets.png', {
+      type: 'image/png',
+    })
+
+    // 1. Upload category image inside Manage Categories -> Add New Category
+    fireEvent.click(screen.getByRole('button', { name: /manage categories/i }))
+    fireEvent.change(screen.getByPlaceholderText(/Traditional Sweets, Beverages/i), {
+      target: { value: 'Fresh Sweets' },
+    })
+    fireEvent.change(screen.getByLabelText(/^category image$/i), {
+      target: { files: [imgFile] },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /^add category$/i }))
+
+    await waitFor(() => {
+      expect(mockState.centralStoreApi.uploadCategoryImage).toHaveBeenCalledWith(
+        'c-img-1',
+        expect.objectContaining({
+          filename: 'sweets.png',
+          mimeType: 'image/png',
+          contentBase64: expect.any(String),
+        })
+      )
+    })
+
+    // 2. Upload category image for an existing category via dedicated button
+    fireEvent.click(screen.getByTitle('Upload Image for Ghee & Butter'))
+    fireEvent.change(screen.getByLabelText(/upload category image file/i), {
+      target: { files: [imgFile] },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /upload category image/i }))
+
+    await waitFor(() => {
+      expect(mockState.centralStoreApi.uploadCategoryImage).toHaveBeenCalledWith(
+        'c-1',
+        expect.objectContaining({
+          filename: 'sweets.png',
+          mimeType: 'image/png',
+        })
       )
     })
   })

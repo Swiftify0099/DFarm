@@ -1,6 +1,6 @@
 export declare const ALLOWED_PRODUCT_IMAGE_MIMES: Set<string>;
 export declare const MAX_PRODUCT_IMAGE_BYTES: number;
-export type ProductImageScope = 'DAIRY_STORE' | 'DFARM_STORE';
+export type ProductImageScope = 'DAIRY_STORE' | 'DFARM_STORE' | 'CENTRAL_CATEGORY';
 export interface StoredProductImageResult {
     storageKey: string;
     originalFilename: string;

@@ -21,15 +21,23 @@ export declare class DairyStoreService {
      * Rates strictly originate from `dairy_sales_rate_configs`; available stock derives from `milk_tanks`.
      */
     listMilkOfferings(organizationId: string): Promise<DairyMilkOfferingDTO[]>;
+    private ensureCentralCategorySeeds;
+    /**
+     * Synchronizes canonical Super Admin-managed categories (`central_store_categories`)
+     * into the tenant's `dairy_store_categories` table so foreign keys remain intact while
+     * exposing Super Admin's category images and active status as the single source of truth.
+     */
+    private syncCentralCategoriesToTenant;
+    private resolveTenantCategoryId;
     ensureDefaultCategories(organizationId: string): Promise<StoreCategoryDTO[]>;
     listCategories(organizationId: string): Promise<StoreCategoryDTO[]>;
-    createCategory(params: {
+    createCategory(_params: {
         organizationId: string;
         name: string;
         description?: string | null;
         sortOrder?: number;
     }): Promise<StoreCategoryDTO>;
-    updateCategory(params: {
+    updateCategory(_params: {
         organizationId: string;
         categoryId: string;
         name?: string;

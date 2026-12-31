@@ -335,11 +335,11 @@ export class BuyerOrderService {
                             throw new ConflictError(`Insufficient stock for ${item.name}.`, 'INSUFFICIENT_STOCK');
                         }
                         const upd = await db.query(`UPDATE central_store_products
-               SET stock_quantity = $1,
-                   availability_status = CASE WHEN $1 <= 0 THEN 'OUT_OF_STOCK' ELSE availability_status END,
+               SET stock_quantity = $1::numeric,
+                   availability_status = CASE WHEN $1::numeric <= 0 THEN 'OUT_OF_STOCK' ELSE availability_status END,
                    version = version + 1,
                    updated_at = NOW()
-               WHERE id = $2 AND version = $3 AND stock_quantity >= $4
+               WHERE id = $2 AND version = $3 AND stock_quantity >= $4::numeric
                RETURNING id, location_id, version;`, [after, item.productId, ver, item.quantity]);
                         if (upd.rows.length === 0) {
                             throw new ConflictError(`Concurrent stock conflict for ${item.name}. Please retry.`, 'INSUFFICIENT_STOCK');
@@ -370,11 +370,11 @@ export class BuyerOrderService {
                             throw new ConflictError(`Insufficient stock for ${item.name}.`, 'INSUFFICIENT_STOCK');
                         }
                         const upd = await tdb.query(`UPDATE dairy_store_products
-               SET stock_quantity = $1,
-                   availability_status = CASE WHEN $1 <= 0 THEN 'OUT_OF_STOCK' ELSE availability_status END,
+               SET stock_quantity = $1::numeric,
+                   availability_status = CASE WHEN $1::numeric <= 0 THEN 'OUT_OF_STOCK' ELSE availability_status END,
                    version = version + 1,
                    updated_at = NOW()
-               WHERE id = $2 AND organization_id = $3 AND version = $4 AND stock_quantity >= $5
+               WHERE id = $2 AND organization_id = $3 AND version = $4 AND stock_quantity >= $5::numeric
                RETURNING id, version;`, [after, item.productId, scope.organizationId, ver, item.quantity]);
                         if (upd.rows.length === 0) {
                             throw new ConflictError(`Concurrent stock conflict for ${item.name}. Please retry.`, 'INSUFFICIENT_STOCK');
@@ -812,13 +812,13 @@ export class BuyerOrderService {
             }
         }
         const upd = await db.query(`UPDATE buyer_seller_orders
-       SET order_status = $1,
-           rejection_reason = CASE WHEN $1 = 'REJECTED' THEN $2 ELSE rejection_reason END,
-           cancellation_reason = CASE WHEN $1 = 'CANCELLED' THEN $2 ELSE cancellation_reason END,
-           cancelled_by_actor_type = CASE WHEN $1 IN ('CANCELLED','REJECTED') THEN $3 ELSE cancelled_by_actor_type END,
-           cancelled_by_user_id = CASE WHEN $1 IN ('CANCELLED','REJECTED') THEN $4 ELSE cancelled_by_user_id END,
+       SET order_status = $1::varchar,
+           rejection_reason = CASE WHEN $1::varchar = 'REJECTED' THEN $2 ELSE rejection_reason END,
+           cancellation_reason = CASE WHEN $1::varchar = 'CANCELLED' THEN $2 ELSE cancellation_reason END,
+           cancelled_by_actor_type = CASE WHEN $1::varchar IN ('CANCELLED','REJECTED') THEN $3 ELSE cancelled_by_actor_type END,
+           cancelled_by_user_id = CASE WHEN $1::varchar IN ('CANCELLED','REJECTED') THEN $4::uuid ELSE cancelled_by_user_id END,
            delivery_assignee_name = COALESCE($5, delivery_assignee_name),
-           delivered_at = CASE WHEN $1 = 'DELIVERED' THEN NOW() ELSE delivered_at END,
+           delivered_at = CASE WHEN $1::varchar = 'DELIVERED' THEN NOW() ELSE delivered_at END,
            updated_at = NOW()
        WHERE id = $6
        RETURNING *;`, [

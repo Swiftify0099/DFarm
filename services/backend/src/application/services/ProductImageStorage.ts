@@ -16,7 +16,7 @@ export const MAX_PRODUCT_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB
 const DISALLOWED_IMAGE_EXT_RE =
   /\.(svg|svgz|html|htm|js|mjs|cjs|ts|php|py|rb|exe|msi|bat|cmd|sh|ps1|pdf|jar|dll|so|xml)$/i;
 
-export type ProductImageScope = 'DAIRY_STORE' | 'DFARM_STORE';
+export type ProductImageScope = 'DAIRY_STORE' | 'DFARM_STORE' | 'CENTRAL_CATEGORY';
 
 export interface StoredProductImageResult {
   storageKey: string;
@@ -143,7 +143,9 @@ export class ProductImageStorage {
     const prefix =
       params.scope === 'DAIRY_STORE'
         ? `dairy-store/${String(params.organizationId || 'unknown')}/${params.productId}`
-        : `central-store/${params.productId}`;
+        : params.scope === 'CENTRAL_CATEGORY'
+          ? `central-store/categories/${params.productId}`
+          : `central-store/${params.productId}`;
     const objectSubpath = `${prefix}/${crypto.randomUUID()}-${safeName}`;
 
     // Always try Supabase Storage first when configured; fall back safely to durable local disk
@@ -305,6 +307,9 @@ export class ProductImageStorage {
     });
     if (params.scope === 'DAIRY_STORE') {
       return `/api/v1/dairy-store/images/${encodeURIComponent(params.productId)}?token=${encodeURIComponent(token)}`;
+    }
+    if (params.scope === 'CENTRAL_CATEGORY') {
+      return `/api/v1/platform/central-store/category-images/${encodeURIComponent(params.productId)}?token=${encodeURIComponent(token)}`;
     }
     return `/api/v1/platform/central-store/images/${encodeURIComponent(params.productId)}?token=${encodeURIComponent(token)}`;
   }

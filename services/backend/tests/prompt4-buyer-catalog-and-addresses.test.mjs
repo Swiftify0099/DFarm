@@ -235,6 +235,80 @@ describe('Prompt 4 — Buyer Catalogue Browsing, Cart Refresh & Delivery Address
     assert.ok(buyerB.token);
   });
 
+  it('4. Exposes Super Admin categories with signed images in Buyer Shop by Category and filters across stores', async () => {
+    const validPng = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+      0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+      0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+      0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41,
+      0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+      0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00,
+      0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+      0x42, 0x60, 0x82,
+    ]).toString('base64');
+
+    const dairy = await seedIsolatedDairyTenant('P4CAT');
+    await controlDb.query(`UPDATE organizations SET has_own_shop = TRUE, status = 'ACTIVE' WHERE id = $1;`, [dairy.orgId]);
+    await seedMilk(dairy);
+    const saToken = await seedPlatformAdmin();
+    const dairyAdmin = await seedDairyAdmin(dairy);
+    const buyer = await seedBuyer(dairy, 'Cat Buyer');
+
+    // Create active category with image + inactive category (must NOT show in Shop by Category)
+    const activeCat = (
+      await api.post('/api/v1/platform/central-store/categories').set('Authorization', `Bearer ${saToken}`).send({
+        name: 'Festival Mithai', sortOrder: 10,
+      })
+    ).body.data;
+    const imgCat = (
+      await api.post(`/api/v1/platform/central-store/categories/${activeCat.id}/image`)
+        .set('Authorization', `Bearer ${saToken}`)
+        .send({ filename: 'mithai.png', mimeType: 'image/png', contentBase64: validPng })
+    ).body.data;
+    assert.equal(imgCat.hasImage, true);
+
+    const hiddenCat = (
+      await api.post('/api/v1/platform/central-store/categories').set('Authorization', `Bearer ${saToken}`).send({
+        name: 'Hidden Seasonal', sortOrder: 99,
+      })
+    ).body.data;
+    await api.patch(`/api/v1/platform/central-store/categories/${hiddenCat.id}`)
+      .set('Authorization', `Bearer ${saToken}`)
+      .send({ isActive: false });
+
+    // Assign one Dairy Store product and one Central Store product to Festival Mithai
+    await api.post('/api/v1/dairy-store/products').set('Authorization', `Bearer ${dairyAdmin}`).send({
+      name: 'Local Kaju Katli', sku: 'DS-KAJU-1', categoryId: activeCat.id, sellingPrice: 450, unit: 'PACK', openingStock: 5,
+    });
+    await api.post('/api/v1/platform/central-store/products').set('Authorization', `Bearer ${saToken}`).send({
+      name: 'DFarm Besan Ladoo', sku: 'CS-LADOO-1', categoryId: activeCat.id, sellingPrice: 380, unit: 'PACK', openingStock: 8, visibilityStatus: 'VISIBLE',
+    });
+
+    const homeRes = await api.get('/api/v1/buyer/catalog/home').set('Authorization', `Bearer ${buyer.token}`);
+    assert.equal(homeRes.status, 200);
+    const homeCats = homeRes.body.data.categories;
+    const foundCat = homeCats.find((c) => c.slug === activeCat.slug);
+    assert.ok(foundCat, 'Super Admin category must appear in Buyer home categories');
+    assert.equal(foundCat.hasImage, true);
+    assert.ok(String(foundCat.imageUrl || '').includes('/category-images/'));
+    assert.equal(homeCats.some((c) => c.slug === hiddenCat.slug), false, 'Inactive category must be hidden');
+
+    // Category search returns BOTH Dairy Store and Central Store products in Festival Mithai
+    const catSearch = await api
+      .get(`/api/v1/buyer/catalog/search?category=${encodeURIComponent(activeCat.slug)}`)
+      .set('Authorization', `Bearer ${buyer.token}`);
+    assert.equal(catSearch.status, 200);
+    assert.equal(catSearch.body.data.items.length, 2);
+    assert.ok(catSearch.body.data.items.some((i) => i.ownershipType === 'DAIRY_STORE' && i.sku === 'DS-KAJU-1'));
+    assert.ok(catSearch.body.data.items.some((i) => i.ownershipType === 'DFARM_STORE' && i.sku === 'CS-LADOO-1'));
+
+    // Signed category image URL works directly for mobile <Image>
+    const imgGet = await api.get(foundCat.imageUrl);
+    assert.equal(imgGet.status, 200);
+    assert.equal(imgGet.headers['content-type'], 'image/png');
+  });
+
   it('3. Enforces Buyer address CRUD, PIN/coord validation, ownership & neutral delivery message', async () => {
     const dairy = await seedIsolatedDairyTenant('P4ADDR');
     await controlDb.query(`UPDATE organizations SET has_own_shop = TRUE, status = 'ACTIVE' WHERE id = $1;`, [dairy.orgId]);

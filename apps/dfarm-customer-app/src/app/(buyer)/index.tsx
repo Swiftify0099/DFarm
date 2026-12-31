@@ -34,7 +34,11 @@ import { useAuth } from '../../features/auth/useAuth';
 import { buyerApi, type BuyerCatalogItem } from '../../features/buyer/buyerApi';
 import { useBuyerCartStore } from '../../features/buyer/buyerCartStore';
 import { formatRupees } from '../../features/buyer/buyerFormat';
-import { BUYER_MEDIA, getBuyerProductImageSource } from '../../features/buyer/buyerMedia';
+import {
+  BUYER_MEDIA,
+  getBuyerCategoryImageSource,
+  getBuyerProductImageSource,
+} from '../../features/buyer/buyerMedia';
 
 interface HeroSlide {
   key: string;
@@ -135,37 +139,12 @@ export default function BuyerHomeScreen() {
     router.push(`/(buyer)/product/${product.ownershipType}/${product.id}` as any);
   };
 
-  const hasOwnShop = catalog?.dairy.hasOwnShop === true && catalog?.dairyStore.enabled === true;
-
-  const categoryTiles = [
-    {
-      key: 'milk',
-      label: 'Milk',
-      bg: '#F3F1E8',
-      image: BUYER_MEDIA.cowMilk,
-      params: { store: 'DAIRY_MILK' },
-    },
-    {
-      key: 'dairy-products',
-      label: 'Dairy\nProducts',
-      bg: BUYER_COLORS.catDairyBg,
-      image: BUYER_MEDIA.catDairy,
-      params: hasOwnShop ? { store: 'DAIRY_STORE' } : { store: 'ALL' },
-    },
-    {
-      key: 'groceries',
-      label: 'Groceries',
-      bg: BUYER_COLORS.catGroceriesBg,
-      image: BUYER_MEDIA.catGroceries,
-      params: { store: 'DFARM_STORE' },
-    },
-    {
-      key: 'others',
-      label: 'Others',
-      bg: BUYER_COLORS.catOthersBg,
-      image: BUYER_MEDIA.catOthers,
-      params: { store: 'ALL' },
-    },
+  const shopCategories = catalog?.categories || [];
+  const categoryBgPalette = [
+    '#F3F1E8',
+    BUYER_COLORS.catDairyBg,
+    BUYER_COLORS.catGroceriesBg,
+    BUYER_COLORS.catOthersBg,
   ];
 
   return (
@@ -286,12 +265,17 @@ export default function BuyerHomeScreen() {
           </View>
         ) : null}
 
-        {/* Shop by Category */}
+        {/* Shop by Category — driven exclusively by Super Admin categories */}
         <View style={styles.section}>
           <View style={styles.sectionHeader}>
             <Text style={styles.sectionTitle}>Shop by Category</Text>
             <Pressable
-              onPress={() => router.push('/(buyer)/explore' as any)}
+              onPress={() =>
+                router.push({
+                  pathname: '/(buyer)/explore',
+                  params: { store: 'ALL', category: 'ALL' },
+                } as any)
+              }
               style={styles.seeAllBtn}
               hitSlop={8}
             >
@@ -300,26 +284,92 @@ export default function BuyerHomeScreen() {
             </Pressable>
           </View>
 
-          <View style={styles.catGrid}>
-            {categoryTiles.map((tile) => (
-              <Pressable
-                key={tile.key}
-                onPress={() =>
-                  router.push({ pathname: '/(buyer)/explore', params: tile.params } as any)
-                }
-                style={styles.catItem}
-                accessibilityRole="button"
-                accessibilityLabel={`Browse ${tile.label.replace('\n', ' ')}`}
-              >
-                <View style={[styles.catBox, { backgroundColor: tile.bg }]}>
-                  <Image source={tile.image} style={styles.catImg} resizeMode="cover" />
+          {homeQuery.isLoading ? (
+            <View style={styles.catGrid}>
+              {[0, 1, 2, 3].map((idx) => (
+                <View key={idx} style={styles.catItem}>
+                  <View style={[styles.catBox, styles.catSkeleton]} />
+                  <View style={styles.catLabelSkeleton} />
                 </View>
-                <Text style={styles.catLabel} numberOfLines={2}>
-                  {tile.label}
-                </Text>
-              </Pressable>
-            ))}
-          </View>
+              ))}
+            </View>
+          ) : shopCategories.length === 0 ? (
+            <View style={styles.emptyCard}>
+              <Text style={styles.mutedText}>
+                Categories added by DFarm Super Admin will appear here.
+              </Text>
+            </View>
+          ) : shopCategories.length <= 4 ? (
+            <View style={styles.catGrid}>
+              {shopCategories.map((cat, idx) => (
+                <Pressable
+                  key={cat.id || cat.slug}
+                  onPress={() =>
+                    router.push({
+                      pathname: '/(buyer)/explore',
+                      params: { store: 'ALL', category: cat.slug },
+                    } as any)
+                  }
+                  style={styles.catItem}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Browse ${cat.name}`}
+                >
+                  <View
+                    style={[
+                      styles.catBox,
+                      { backgroundColor: categoryBgPalette[idx % categoryBgPalette.length] },
+                    ]}
+                  >
+                    <Image
+                      source={getBuyerCategoryImageSource(cat)}
+                      style={styles.catImg}
+                      resizeMode="cover"
+                    />
+                  </View>
+                  <Text style={styles.catLabel} numberOfLines={2}>
+                    {cat.name}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          ) : (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.catScrollRow}
+            >
+              {shopCategories.map((cat, idx) => (
+                <Pressable
+                  key={cat.id || cat.slug}
+                  onPress={() =>
+                    router.push({
+                      pathname: '/(buyer)/explore',
+                      params: { store: 'ALL', category: cat.slug },
+                    } as any)
+                  }
+                  style={styles.catScrollItem}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Browse ${cat.name}`}
+                >
+                  <View
+                    style={[
+                      styles.catScrollBox,
+                      { backgroundColor: categoryBgPalette[idx % categoryBgPalette.length] },
+                    ]}
+                  >
+                    <Image
+                      source={getBuyerCategoryImageSource(cat)}
+                      style={styles.catImg}
+                      resizeMode="cover"
+                    />
+                  </View>
+                  <Text style={styles.catLabel} numberOfLines={2}>
+                    {cat.name}
+                  </Text>
+                </Pressable>
+              ))}
+            </ScrollView>
+          )}
         </View>
 
         {homeQuery.isLoading ? (
@@ -350,7 +400,7 @@ export default function BuyerHomeScreen() {
                   onPress={() =>
                     router.push({
                       pathname: '/(buyer)/explore',
-                      params: { store: 'DAIRY_MILK' },
+                      params: { store: 'DAIRY_MILK', category: 'ALL' },
                     } as any)
                   }
                   style={styles.seeAllBtn}
@@ -402,7 +452,7 @@ export default function BuyerHomeScreen() {
                     onPress={() =>
                       router.push({
                         pathname: '/(buyer)/explore',
-                        params: { store: 'DAIRY_STORE' },
+                        params: { store: 'DAIRY_STORE', category: 'ALL' },
                       } as any)
                     }
                     style={styles.seeAllBtn}
@@ -465,7 +515,7 @@ export default function BuyerHomeScreen() {
                   onPress={() =>
                     router.push({
                       pathname: '/(buyer)/explore',
-                      params: { store: 'DFARM_STORE' },
+                      params: { store: 'DFARM_STORE', category: 'ALL' },
                     } as any)
                   }
                   style={styles.seeAllBtn}
@@ -743,8 +793,17 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 10,
   },
+  catScrollRow: {
+    gap: 12,
+    paddingRight: 6,
+  },
   catItem: {
     flex: 1,
+    alignItems: 'center',
+    gap: 6,
+  },
+  catScrollItem: {
+    width: 78,
     alignItems: 'center',
     gap: 6,
   },
@@ -755,6 +814,23 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     borderWidth: 1,
     borderColor: 'rgba(23, 63, 51, 0.05)',
+  },
+  catScrollBox: {
+    width: 78,
+    height: 78,
+    borderRadius: BUYER_RADIUS.md,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: 'rgba(23, 63, 51, 0.05)',
+  },
+  catSkeleton: {
+    backgroundColor: '#EAE8DE',
+  },
+  catLabelSkeleton: {
+    width: '72%',
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: '#EAE8DE',
   },
   catImg: {
     width: '100%',

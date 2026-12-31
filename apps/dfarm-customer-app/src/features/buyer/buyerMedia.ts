@@ -44,3 +44,31 @@ export function getBuyerProductImageSource(item: ProductMediaLookup): ImageSourc
   if (item.ownershipType === 'DFARM_STORE') return BUYER_MEDIA.catGroceries;
   return BUYER_MEDIA.catDairy;
 }
+
+export interface CategoryMediaLookup {
+  imageUrl?: string | null;
+  slug?: string | null;
+  name?: string | null;
+}
+
+export function getBuyerCategoryImageSource(category: CategoryMediaLookup): ImageSourcePropType {
+  const remoteUri = resolveBuyerImageUrl(category.imageUrl);
+  if (remoteUri) {
+    return { uri: remoteUri };
+  }
+
+  const haystack = `${category.slug || ''} ${category.name || ''}`.toLowerCase();
+  if (haystack.includes('buffalo')) return BUYER_MEDIA.buffaloMilk;
+  if (haystack.includes('curd') || haystack.includes('yogurt') || haystack.includes('dahi') || haystack.includes('lassi')) {
+    return BUYER_MEDIA.curd;
+  }
+  if (haystack.includes('paneer')) return BUYER_MEDIA.paneer;
+  if (haystack.includes('cheese')) return BUYER_MEDIA.cheese;
+  if (haystack.includes('ghee') || haystack.includes('butter') || haystack.includes('makkhan')) {
+    return BUYER_MEDIA.ghee;
+  }
+  if (haystack.includes('grocer')) return BUYER_MEDIA.catGroceries;
+  if (haystack.includes('fresh-milk') || /\bmilk\b/.test(haystack)) return BUYER_MEDIA.cowMilk;
+  if (haystack.includes('fresh-dairy') || haystack.includes('dairy')) return BUYER_MEDIA.catDairy;
+  return BUYER_MEDIA.catOthers;
+}

@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import {
   DEFAULT_STORE_CATEGORIES,
   PRODUCT_AVAILABILITY_STATUSES,
@@ -48,47 +47,10 @@ function normalizeSku(raw: string): string {
   return clean;
 }
 
-function slugifyCategory(name: string): string {
-  const trimmed = String(name || '').trim();
-  if (trimmed.length < 2) {
-    throw new BadRequestError('Category name must be at least 2 characters.', 'INVALID_CATEGORY');
-  }
-  const hasNonAscii = /[^\x00-\x7F]/.test(trimmed);
-  const ascii = trimmed
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-  if (!hasNonAscii && ascii.length >= 2) {
-    return ascii.slice(0, 96);
-  }
-  const hash = crypto
-    .createHash('sha256')
-    .update(trimmed.toLowerCase())
-    .digest('hex')
-    .slice(0, 12);
-  if (ascii.length >= 2) {
-    return `${ascii.slice(0, 80)}-${hash.slice(0, 8)}`;
-  }
-  return `cat-${hash}`;
-}
-
 function assertUuid(val: string, field: string): void {
   if (!UUID_RE.test(String(val || '').trim())) {
     throw new BadRequestError(`Invalid ${field} identifier.`, 'INVALID_UUID');
   }
-}
-
-function mapCategoryRow(row: any): StoreCategoryDTO {
-  return {
-    id: row.id,
-    slug: row.slug,
-    name: row.name,
-    description: row.description ?? null,
-    sortOrder: Number(row.sort_order ?? 0),
-    isActive: Boolean(row.is_active),
-    createdAt: toIso(row.created_at),
-    updatedAt: toIso(row.updated_at),
-  };
 }
 
 function mapProductRow(row: any, categoryMap?: Map<string, string>): DairyStoreProductDTO {
@@ -286,68 +248,196 @@ export class DairyStoreService {
     });
   }
 
-  public async ensureDefaultCategories(organizationId: string): Promise<StoreCategoryDTO[]> {
-    const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
-    for (const cat of DEFAULT_STORE_CATEGORIES) {
-      await tenantDb.query(
-        `INSERT INTO dairy_store_categories (organization_id, slug, name, description, sort_order, is_active)
-         VALUES ($1, $2, $3, $4, $5, TRUE)
-         ON CONFLICT (organization_id, slug) DO NOTHING;`,
-        [organizationId, cat.slug, cat.name, cat.description, cat.sortOrder]
+  private async ensureCentralCategorySeeds(): Promise<any[]> {
+    let centralRes = await db.query(
+      `SELECT * FROM central_store_categories ORDER BY sort_order ASC, name ASC;`
+    );
+    if (centralRes.rows.length === 0) {
+      for (const cat of DEFAULT_STORE_CATEGORIES) {
+        await db.query(
+          `INSERT INTO central_store_categories (slug, name, description, sort_order, is_active)
+           VALUES ($1, $2, $3, $4, TRUE)
+           ON CONFLICT (slug) DO NOTHING;`,
+          [cat.slug, cat.name, cat.description, cat.sortOrder]
+        );
+      }
+      centralRes = await db.query(
+        `SELECT * FROM central_store_categories ORDER BY sort_order ASC, name ASC;`
       );
     }
-    const res = await tenantDb.query(
+    return centralRes.rows;
+  }
+
+  /**
+   * Synchronizes canonical Super Admin-managed categories (`central_store_categories`)
+   * into the tenant's `dairy_store_categories` table so foreign keys remain intact while
+   * exposing Super Admin's category images and active status as the single source of truth.
+   */
+  private async syncCentralCategoriesToTenant(organizationId: string): Promise<{
+    categories: StoreCategoryDTO[];
+    allTenantCategoryNames: Map<string, string>;
+    centralIdToTenantId: Map<string, string>;
+  }> {
+    const centralRows = await this.ensureCentralCategorySeeds();
+    const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
+    const tenantRes = await tenantDb.query(
       `SELECT * FROM dairy_store_categories
        WHERE organization_id = $1
        ORDER BY sort_order ASC, name ASC;`,
       [organizationId]
     );
-    return res.rows.map(mapCategoryRow);
+
+    const tenantById = new Map<string, any>();
+    const tenantBySlug = new Map<string, any>();
+    const allTenantCategoryNames = new Map<string, string>();
+    for (const row of tenantRes.rows) {
+      tenantById.set(row.id, row);
+      tenantBySlug.set(String(row.slug), row);
+      allTenantCategoryNames.set(row.id, String(row.name));
+    }
+
+    const categories: StoreCategoryDTO[] = [];
+    const centralIdToTenantId = new Map<string, string>();
+
+    for (const c of centralRows) {
+      const slug = String(c.slug);
+      const name = String(c.name);
+      const description = c.description ?? null;
+      const sortOrder = Number(c.sort_order ?? 0);
+      const isActive = Boolean(c.is_active);
+      const storageKey = c.image_storage_key || null;
+
+      let matched = tenantById.get(c.id) || tenantBySlug.get(slug);
+      let tenantRowId: string;
+
+      if (matched) {
+        tenantRowId = String(matched.id);
+        const slugOwner = tenantBySlug.get(slug);
+        const canUpdateSlug = !slugOwner || String(slugOwner.id) === tenantRowId;
+        const nextSlug = canUpdateSlug ? slug : String(matched.slug);
+        const changed =
+          String(matched.slug) !== nextSlug ||
+          String(matched.name) !== name ||
+          (matched.description ?? null) !== description ||
+          Number(matched.sort_order ?? 0) !== sortOrder ||
+          Boolean(matched.is_active) !== isActive;
+        if (changed) {
+          const oldSlug = String(matched.slug);
+          await tenantDb.query(
+            `UPDATE dairy_store_categories
+             SET slug = $1,
+                 name = $2,
+                 description = $3,
+                 sort_order = $4,
+                 is_active = $5,
+                 updated_at = NOW()
+             WHERE id = $6 AND organization_id = $7;`,
+            [nextSlug, name, description, sortOrder, isActive, tenantRowId, organizationId]
+          );
+          if (oldSlug !== nextSlug) {
+            tenantBySlug.delete(oldSlug);
+          }
+          matched = {
+            ...matched,
+            slug: nextSlug,
+            name,
+            description,
+            sort_order: sortOrder,
+            is_active: isActive,
+          };
+          tenantById.set(tenantRowId, matched);
+          tenantBySlug.set(nextSlug, matched);
+        }
+        allTenantCategoryNames.set(tenantRowId, name);
+      } else {
+        const ins = await tenantDb.query(
+          `INSERT INTO dairy_store_categories (id, organization_id, slug, name, description, sort_order, is_active)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
+           RETURNING *;`,
+          [c.id, organizationId, slug, name, description, sortOrder, isActive]
+        );
+        const inserted = ins.rows[0] || {
+          id: c.id,
+          slug,
+          name,
+          description,
+          sort_order: sortOrder,
+          is_active: isActive,
+          created_at: c.created_at,
+          updated_at: c.updated_at,
+        };
+        tenantRowId = String(inserted.id);
+        tenantById.set(tenantRowId, inserted);
+        tenantBySlug.set(slug, inserted);
+        allTenantCategoryNames.set(tenantRowId, name);
+      }
+
+      centralIdToTenantId.set(String(c.id), tenantRowId);
+      categories.push({
+        id: tenantRowId,
+        slug,
+        name,
+        description,
+        imageUrl: ProductImageStorage.buildSignedImagePath({
+          scope: 'CENTRAL_CATEGORY',
+          productId: c.id,
+          storageKey,
+        }),
+        hasImage: Boolean(storageKey),
+        imageMimeType: c.image_mime_type ?? null,
+        imageOriginalName: c.image_original_name ?? null,
+        sortOrder,
+        isActive,
+        createdAt: toIso(c.created_at),
+        updatedAt: toIso(c.updated_at),
+      });
+    }
+
+    categories.sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name));
+    return { categories, allTenantCategoryNames, centralIdToTenantId };
+  }
+
+  private async resolveTenantCategoryId(
+    organizationId: string,
+    rawCategoryId: string
+  ): Promise<string> {
+    assertUuid(rawCategoryId, 'categoryId');
+    const synced = await this.syncCentralCategoriesToTenant(organizationId);
+    const fromCentral = synced.centralIdToTenantId.get(rawCategoryId);
+    if (fromCentral) return fromCentral;
+    if (synced.allTenantCategoryNames.has(rawCategoryId)) {
+      return rawCategoryId;
+    }
+    throw new BadRequestError(
+      'Selected category does not exist. Categories are managed by Super Admin.',
+      'INVALID_CATEGORY'
+    );
+  }
+
+  public async ensureDefaultCategories(organizationId: string): Promise<StoreCategoryDTO[]> {
+    const synced = await this.syncCentralCategoriesToTenant(organizationId);
+    return synced.categories;
   }
 
   public async listCategories(organizationId: string): Promise<StoreCategoryDTO[]> {
     await this.requireShopEnabled(organizationId);
-    return this.ensureDefaultCategories(organizationId);
+    const synced = await this.syncCentralCategoriesToTenant(organizationId);
+    return synced.categories;
   }
 
-  public async createCategory(params: {
+  public async createCategory(_params: {
     organizationId: string;
     name: string;
     description?: string | null;
     sortOrder?: number;
   }): Promise<StoreCategoryDTO> {
-    await this.requireShopEnabled(params.organizationId);
-    const cleanName = String(params.name || '').trim();
-    if (cleanName.length < 2 || cleanName.length > 120) {
-      throw new BadRequestError('Category name must be between 2 and 120 characters.', 'INVALID_CATEGORY');
-    }
-    const slug = slugifyCategory(cleanName);
-    const tenantDb = await tenantDbManager.getStrictTenantDb(params.organizationId);
-    const existing = await tenantDb.query(
-      `SELECT id FROM dairy_store_categories
-       WHERE organization_id = $1 AND (slug = $2 OR LOWER(name) = LOWER($3))
-       LIMIT 1;`,
-      [params.organizationId, slug, cleanName]
+    throw new ForbiddenError(
+      'Product categories can only be created or managed by Super Admin.',
+      'SUPER_ADMIN_CATEGORY_ONLY'
     );
-    if (existing.rows.length > 0) {
-      throw new ConflictError(`Category '${cleanName}' already exists in this Dairy Store.`, 'DUPLICATE_CATEGORY');
-    }
-    const res = await tenantDb.query(
-      `INSERT INTO dairy_store_categories (organization_id, slug, name, description, sort_order, is_active)
-       VALUES ($1, $2, $3, $4, $5, TRUE)
-       RETURNING *;`,
-      [
-        params.organizationId,
-        slug,
-        cleanName,
-        params.description ? String(params.description).trim() : null,
-        Number.isFinite(params.sortOrder) ? Number(params.sortOrder) : 50,
-      ]
-    );
-    return mapCategoryRow(res.rows[0]);
   }
 
-  public async updateCategory(params: {
+  public async updateCategory(_params: {
     organizationId: string;
     categoryId: string;
     name?: string;
@@ -355,70 +445,10 @@ export class DairyStoreService {
     sortOrder?: number;
     isActive?: boolean;
   }): Promise<StoreCategoryDTO> {
-    await this.requireShopEnabled(params.organizationId);
-    assertUuid(params.categoryId, 'categoryId');
-    const tenantDb = await tenantDbManager.getStrictTenantDb(params.organizationId);
-    const curRes = await tenantDb.query(
-      `SELECT * FROM dairy_store_categories
-       WHERE id = $1 AND organization_id = $2
-       LIMIT 1;`,
-      [params.categoryId, params.organizationId]
+    throw new ForbiddenError(
+      'Product categories can only be created or managed by Super Admin.',
+      'SUPER_ADMIN_CATEGORY_ONLY'
     );
-    if (curRes.rows.length === 0) {
-      throw new NotFoundError('Dairy Store category not found.', 'CATEGORY_NOT_FOUND');
-    }
-    const cur = curRes.rows[0];
-    const nextName = params.name !== undefined ? String(params.name).trim() : String(cur.name);
-    if (nextName.length < 2 || nextName.length > 120) {
-      throw new BadRequestError('Category name must be between 2 and 120 characters.', 'INVALID_CATEGORY');
-    }
-    const nameChanged = nextName.toLowerCase() !== String(cur.name).toLowerCase();
-    const nextSlug = nameChanged ? slugifyCategory(nextName) : String(cur.slug);
-    if (nameChanged) {
-      const dup = await tenantDb.query(
-        `SELECT id FROM dairy_store_categories
-         WHERE organization_id = $1 AND id <> $2 AND (slug = $3 OR LOWER(name) = LOWER($4))
-         LIMIT 1;`,
-        [params.organizationId, params.categoryId, nextSlug, nextName]
-      );
-      if (dup.rows.length > 0) {
-        throw new ConflictError(`Category '${nextName}' already exists in this Dairy Store.`, 'DUPLICATE_CATEGORY');
-      }
-    }
-    const nextDescription =
-      params.description !== undefined
-        ? params.description
-          ? String(params.description).trim()
-          : null
-        : cur.description;
-    const nextSortOrder =
-      params.sortOrder !== undefined && Number.isFinite(params.sortOrder)
-        ? Number(params.sortOrder)
-        : Number(cur.sort_order ?? 0);
-    const nextIsActive =
-      params.isActive !== undefined ? Boolean(params.isActive) : Boolean(cur.is_active);
-
-    const res = await tenantDb.query(
-      `UPDATE dairy_store_categories
-       SET slug = $1,
-           name = $2,
-           description = $3,
-           sort_order = $4,
-           is_active = $5,
-           updated_at = NOW()
-       WHERE id = $6 AND organization_id = $7
-       RETURNING *;`,
-      [
-        nextSlug,
-        nextName,
-        nextDescription,
-        nextSortOrder,
-        nextIsActive,
-        params.categoryId,
-        params.organizationId,
-      ]
-    );
-    return mapCategoryRow(res.rows[0]);
   }
 
   public async listProducts(params: {
@@ -433,8 +463,9 @@ export class DairyStoreService {
     categories: StoreCategoryDTO[];
   }> {
     await this.requireShopEnabled(params.organizationId);
-    const categories = await this.ensureDefaultCategories(params.organizationId);
-    const categoryMap = new Map(categories.map((c) => [c.id, c.name]));
+    const { categories, allTenantCategoryNames, centralIdToTenantId } =
+      await this.syncCentralCategoriesToTenant(params.organizationId);
+    const categoryMap = allTenantCategoryNames;
 
     const tenantDb = await tenantDbManager.getStrictTenantDb(params.organizationId);
     const where = ['organization_id = $1'];
@@ -445,7 +476,8 @@ export class DairyStoreService {
     }
     if (params.categoryId) {
       assertUuid(params.categoryId, 'categoryId');
-      args.push(params.categoryId);
+      const filterCatId = centralIdToTenantId.get(params.categoryId) || params.categoryId;
+      args.push(filterCatId);
       where.push(`category_id = $${args.length}`);
     }
     if (params.availabilityStatus && params.availabilityStatus !== 'ALL') {
@@ -502,9 +534,8 @@ export class DairyStoreService {
     if (res.rows.length === 0) {
       throw new NotFoundError('Dairy Store product not found.', 'PRODUCT_NOT_FOUND');
     }
-    const categories = await this.ensureDefaultCategories(organizationId);
-    const categoryMap = new Map(categories.map((c) => [c.id, c.name]));
-    return mapProductRow(res.rows[0], categoryMap);
+    const { allTenantCategoryNames } = await this.syncCentralCategoriesToTenant(organizationId);
+    return mapProductRow(res.rows[0], allTenantCategoryNames);
   }
 
   public async createProduct(params: {
@@ -561,19 +592,10 @@ export class DairyStoreService {
     const effectiveAvail = openingStock <= 0 && requestedAvail === 'AVAILABLE' ? 'OUT_OF_STOCK' : requestedAvail;
     const isActive = params.isActive !== undefined ? Boolean(params.isActive) : true;
 
-    await this.ensureDefaultCategories(params.organizationId);
     const tenantDb = await tenantDbManager.getStrictTenantDb(params.organizationId);
-
-    if (params.categoryId) {
-      assertUuid(params.categoryId, 'categoryId');
-      const catCheck = await tenantDb.query(
-        `SELECT id FROM dairy_store_categories WHERE id = $1 AND organization_id = $2 LIMIT 1;`,
-        [params.categoryId, params.organizationId]
-      );
-      if (catCheck.rows.length === 0) {
-        throw new BadRequestError('Selected category does not belong to this Dairy Store.', 'INVALID_CATEGORY');
-      }
-    }
+    const resolvedCategoryId = params.categoryId
+      ? await this.resolveTenantCategoryId(params.organizationId, params.categoryId)
+      : null;
 
     const created = await tenantDb.withTransaction(async (client: any) => {
       const dupCheck = await client.query(
@@ -597,7 +619,7 @@ export class DairyStoreService {
           sku,
           name,
           params.description ? String(params.description).trim() : null,
-          params.categoryId || null,
+          resolvedCategoryId,
           roundHalfUp(price, 2),
           unit,
           params.packSize ? String(params.packSize).trim().slice(0, 60) : null,
@@ -629,9 +651,8 @@ export class DairyStoreService {
       return row;
     });
 
-    const categories = await this.ensureDefaultCategories(params.organizationId);
-    const categoryMap = new Map(categories.map((c) => [c.id, c.name]));
-    return mapProductRow(created, categoryMap);
+    const { allTenantCategoryNames } = await this.syncCentralCategoriesToTenant(params.organizationId);
+    return mapProductRow(created, allTenantCategoryNames);
   }
 
   public async updateProduct(params: {
@@ -650,16 +671,12 @@ export class DairyStoreService {
     assertUuid(params.productId, 'productId');
 
     const tenantDb = await tenantDbManager.getStrictTenantDb(params.organizationId);
-    if (params.categoryId) {
-      assertUuid(params.categoryId, 'categoryId');
-      const catCheck = await tenantDb.query(
-        `SELECT id FROM dairy_store_categories WHERE id = $1 AND organization_id = $2 LIMIT 1;`,
-        [params.categoryId, params.organizationId]
-      );
-      if (catCheck.rows.length === 0) {
-        throw new BadRequestError('Selected category does not belong to this Dairy Store.', 'INVALID_CATEGORY');
-      }
-    }
+    const resolvedCategoryId =
+      params.categoryId !== undefined
+        ? params.categoryId
+          ? await this.resolveTenantCategoryId(params.organizationId, params.categoryId)
+          : null
+        : undefined;
 
     const updated = await tenantDb.withTransaction(async (client: any) => {
       const curRes = await client.query(
@@ -710,7 +727,7 @@ export class DairyStoreService {
         [
           nextName,
           params.description !== undefined ? (params.description ? String(params.description).trim() : null) : cur.description,
-          params.categoryId !== undefined ? (params.categoryId || null) : cur.category_id,
+          resolvedCategoryId !== undefined ? resolvedCategoryId : cur.category_id,
           nextUnit,
           params.packSize !== undefined ? (params.packSize ? String(params.packSize).trim().slice(0, 60) : null) : cur.pack_size,
           roundHalfUp(nextLow, 3),
@@ -729,8 +746,8 @@ export class DairyStoreService {
       return res.rows[0];
     });
 
-    const categories = await this.ensureDefaultCategories(params.organizationId);
-    return mapProductRow(updated, new Map(categories.map((c) => [c.id, c.name])));
+    const { allTenantCategoryNames } = await this.syncCentralCategoriesToTenant(params.organizationId);
+    return mapProductRow(updated, allTenantCategoryNames);
   }
 
   public async updatePrice(params: {
@@ -782,8 +799,8 @@ export class DairyStoreService {
       return res.rows[0];
     });
 
-    const categories = await this.ensureDefaultCategories(params.organizationId);
-    return mapProductRow(updated, new Map(categories.map((c) => [c.id, c.name])));
+    const { allTenantCategoryNames } = await this.syncCentralCategoriesToTenant(params.organizationId);
+    return mapProductRow(updated, allTenantCategoryNames);
   }
 
   public async adjustStock(params: {
@@ -897,8 +914,8 @@ export class DairyStoreService {
       return nextRow;
     });
 
-    const categories = await this.ensureDefaultCategories(params.organizationId);
-    return mapProductRow(updated, new Map(categories.map((c) => [c.id, c.name])));
+    const { allTenantCategoryNames } = await this.syncCentralCategoriesToTenant(params.organizationId);
+    return mapProductRow(updated, allTenantCategoryNames);
   }
 
   public async updateAvailability(params: {
@@ -929,8 +946,8 @@ export class DairyStoreService {
     if (res.rows.length === 0) {
       throw new NotFoundError('Dairy Store product not found.', 'PRODUCT_NOT_FOUND');
     }
-    const categories = await this.ensureDefaultCategories(params.organizationId);
-    return mapProductRow(res.rows[0], new Map(categories.map((c) => [c.id, c.name])));
+    const { allTenantCategoryNames } = await this.syncCentralCategoriesToTenant(params.organizationId);
+    return mapProductRow(res.rows[0], allTenantCategoryNames);
   }
 
   public async updateActiveStatus(params: {
@@ -956,8 +973,8 @@ export class DairyStoreService {
     if (res.rows.length === 0) {
       throw new NotFoundError('Dairy Store product not found.', 'PRODUCT_NOT_FOUND');
     }
-    const categories = await this.ensureDefaultCategories(params.organizationId);
-    return mapProductRow(res.rows[0], new Map(categories.map((c) => [c.id, c.name])));
+    const { allTenantCategoryNames } = await this.syncCentralCategoriesToTenant(params.organizationId);
+    return mapProductRow(res.rows[0], allTenantCategoryNames);
   }
 
   public async uploadProductImage(params: {
@@ -1016,8 +1033,8 @@ export class DairyStoreService {
       { productId: params.productId, orgId: params.organizationId, provider: stored.provider },
       'Dairy Store product image uploaded'
     );
-    const categories = await this.ensureDefaultCategories(params.organizationId);
-    return mapProductRow(upd.rows[0], new Map(categories.map((c) => [c.id, c.name])));
+    const { allTenantCategoryNames } = await this.syncCentralCategoriesToTenant(params.organizationId);
+    return mapProductRow(upd.rows[0], allTenantCategoryNames);
   }
 
   public async getSignedImageBinary(params: {

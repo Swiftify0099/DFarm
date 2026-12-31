@@ -1791,6 +1791,23 @@ export const centralStoreApi = {
     return body.data
   },
 
+  async uploadCategoryImage(
+    categoryId: string,
+    payload: { filename: string; mimeType: string; contentBase64: string }
+  ) {
+    const res = await authorizedSafeFetch(
+      `${getApiRoot()}/platform/central-store/categories/${encodeURIComponent(categoryId)}/image`,
+      {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify(payload),
+      }
+    )
+    const body = await res.json()
+    if (!res.ok) throw new Error(body?.error?.message || body?.error || 'Failed to upload category image')
+    return body.data
+  },
+
   async createProduct(payload: {
     name: string
     sku: string

@@ -1,3 +1,16 @@
+jest.mock('react-native', () => ({
+  Platform: { OS: 'android', Version: '35', select: (obj: any) => obj?.android ?? obj?.default },
+}));
+jest.mock('expo-constants', () => ({
+  __esModule: true,
+  default: { expoConfig: { extra: {} } },
+}));
+jest.mock('expo-secure-store', () => ({
+  getItemAsync: jest.fn(async () => null),
+  setItemAsync: jest.fn(async () => undefined),
+  deleteItemAsync: jest.fn(async () => undefined),
+}));
+
 import { BUYER_PERMISSION_KEYS } from '../features/auth/unified/permissions';
 import { canAccessRouteGroup, evaluateRouteAccess } from '../features/auth/unified/routeGuard';
 import {
@@ -7,6 +20,7 @@ import {
   useBuyerCartStore,
 } from '../features/buyer/buyerCartStore';
 import type { BuyerCatalogItem } from '../features/buyer/buyerApi';
+import { BUYER_MEDIA, getBuyerCategoryImageSource } from '../features/buyer/buyerMedia';
 import { getTranslationDictionaries } from '../features/i18n/useCustomerLanguage';
 
 const COW_MILK: BuyerCatalogItem = {
@@ -185,5 +199,32 @@ describe('Prompt 4: Buyer App Routing, Mixed-Seller Cart & Localization', () => 
       expect(dicts[k].mr.trim().length).toBeGreaterThan(0);
       expect(dicts[k].kn.trim().length).toBeGreaterThan(0);
     }
+  });
+
+  it('resolves Super Admin category image URLs for Shop by Category and falls back gracefully', () => {
+    const remote = getBuyerCategoryImageSource({
+      slug: 'festival-mithai',
+      name: 'Festival Mithai',
+      imageUrl: '/api/v1/platform/central-store/category-images/cat-1?token=sig123',
+    });
+    expect(remote).toEqual({
+      uri: expect.stringContaining('/api/v1/platform/central-store/category-images/cat-1?token=sig123'),
+    });
+
+    expect(getBuyerCategoryImageSource({ slug: 'curd-yogurt', name: 'Curd & Yogurt', imageUrl: null })).toBe(
+      BUYER_MEDIA.curd
+    );
+    expect(getBuyerCategoryImageSource({ slug: 'paneer-cheese', name: 'Paneer & Cheese', imageUrl: null })).toBe(
+      BUYER_MEDIA.paneer
+    );
+    expect(getBuyerCategoryImageSource({ slug: 'ghee-butter', name: 'Ghee & Butter', imageUrl: null })).toBe(
+      BUYER_MEDIA.ghee
+    );
+    expect(getBuyerCategoryImageSource({ slug: 'fresh-dairy-products', name: 'Fresh Dairy Products', imageUrl: null })).toBe(
+      BUYER_MEDIA.catDairy
+    );
+    expect(getBuyerCategoryImageSource({ slug: 'other-dairy-products', name: 'Other Dairy Products', imageUrl: null })).toBe(
+      BUYER_MEDIA.catOthers
+    );
   });
 });

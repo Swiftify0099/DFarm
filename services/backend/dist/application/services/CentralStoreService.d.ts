@@ -20,6 +20,22 @@ export declare class CentralStoreService {
         actorUserId: string;
         actorRole: string;
     }): Promise<StoreCategoryDTO>;
+    uploadCategoryImage(params: {
+        categoryId: string;
+        actorUserId: string;
+        actorRole: string;
+        filename: string;
+        mimeType: string;
+        contentBase64: string;
+    }): Promise<StoreCategoryDTO>;
+    getSignedCategoryImageBinary(params: {
+        categoryId: string;
+        token: string;
+    }): Promise<{
+        buffer: Buffer;
+        mimeType: string;
+        filename: string;
+    }>;
     listProducts(params: {
         search?: string;
         categoryId?: string;

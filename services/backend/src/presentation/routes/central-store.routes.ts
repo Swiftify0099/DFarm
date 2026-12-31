@@ -105,6 +105,24 @@ router.get('/images/:productId', async (req: Request, res: Response, next: NextF
 });
 
 /**
+ * Signed image serving endpoint for Super Admin-managed product categories.
+ */
+router.get('/category-images/:categoryId', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const img = await centralStoreService.getSignedCategoryImageBinary({
+      categoryId: getParam(req, 'categoryId'),
+      token: String(req.query.token || ''),
+    });
+    res.setHeader('Content-Type', img.mimeType);
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.status(200).send(img.buffer);
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
  * Strictly restricts DFarm Central Store administration to authorized platform roles
  * and rejects any client-forged organization/dairy ownership fields.
  */
@@ -217,6 +235,27 @@ router.patch(
         isActive: parsed.isActive,
         actorUserId: String(req.user!.userId),
         actorRole: String(req.user!.role || 'SUPER_ADMIN'),
+      });
+      res.status(200).json({ success: true, data });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.post(
+  '/categories/:categoryId/image',
+  authorizePermission('central_store:manage'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = UploadImageSchema.parse(req.body);
+      const data = await centralStoreService.uploadCategoryImage({
+        categoryId: getParam(req, 'categoryId'),
+        actorUserId: String(req.user!.userId),
+        actorRole: String(req.user!.role || 'SUPER_ADMIN'),
+        filename: parsed.filename,
+        mimeType: parsed.mimeType,
+        contentBase64: parsed.contentBase64,
       });
       res.status(200).json({ success: true, data });
     } catch (err) {

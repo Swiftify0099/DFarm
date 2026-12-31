@@ -20,6 +20,10 @@ export interface StoreCategoryDTO {
     slug: string;
     name: string;
     description: string | null;
+    imageUrl?: string | null;
+    hasImage?: boolean;
+    imageMimeType?: string | null;
+    imageOriginalName?: string | null;
     sortOrder: number;
     isActive: boolean;
     createdAt: string;

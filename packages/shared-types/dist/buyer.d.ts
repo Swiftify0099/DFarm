@@ -14,6 +14,7 @@ export interface BuyerCatalogItemDTO {
     name: string;
     description: string | null;
     categoryId: string | null;
+    categorySlug?: string | null;
     categoryName: string | null;
     imageUrl: string | null;
     sellingPrice: number | null;
