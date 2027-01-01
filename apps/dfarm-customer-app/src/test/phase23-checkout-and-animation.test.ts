@@ -31,12 +31,14 @@ import {
   buildCheckoutFingerprint,
   buildCheckoutScopeKey,
   classifyCheckoutError,
+  evaluatePendingAttemptForCart,
   isConfirmedOrderForCelebration,
   isFailedPaymentCheckout,
   isPendingPaymentCheckout,
   isReconciliationRouteUnavailableError,
   isValidPersistedCheckout,
   reconcilePendingCheckout,
+  shouldKeepReconciliationLockAfterError,
   usePendingCheckoutStore,
 } from '../features/buyer/checkoutFlow';
 import { useBuyerCartStore } from '../features/buyer/buyerCartStore';
@@ -393,5 +395,60 @@ describe('Phase 23: Customer App Checkout Flow, Idempotency Recovery & Confetti 
 
     const apiClientSrc = readRel('src/services/api-client.ts');
     expect(apiClientSrc).not.toContain('Please check your registration status before retrying.');
+  });
+
+  it('Phase 23.4: prevents stale idempotency key reuse across different carts, avoids 401/schema reconciliation traps, and classifies SCHEMA_MIGRATION_REQUIRED cleanly', () => {
+    const schemaErr = classifyCheckoutError({
+      statusCode: 503,
+      backendCode: 'SCHEMA_MIGRATION_REQUIRED',
+      message: 'Service is temporarily unavailable while a database update is pending.',
+    });
+    expect(schemaErr.code).toBe('SCHEMA_MIGRATION_REQUIRED');
+    expect(schemaErr.needsReconciliation).toBe(false);
+    expect(schemaErr.canRetrySafely).toBe(false);
+    expect(schemaErr.message).toContain('cart is saved');
+
+    // Reconciliation error lock logic
+    expect(shouldKeepReconciliationLockAfterError(schemaErr)).toBe(false);
+    expect(shouldKeepReconciliationLockAfterError(classifyCheckoutError({ statusCode: 401, backendCode: 'UNAUTHORIZED' }))).toBe(false);
+    expect(shouldKeepReconciliationLockAfterError(classifyCheckoutError({ statusCode: 403, backendCode: 'CROSS_DAIRY_FORBIDDEN' }))).toBe(false);
+    expect(shouldKeepReconciliationLockAfterError(classifyCheckoutError({ statusCode: 500, backendCode: 'INTERNAL_SERVER_ERROR' }))).toBe(true);
+    expect(shouldKeepReconciliationLockAfterError(classifyCheckoutError({ code: 'REQUEST_TIMEOUT' }))).toBe(true);
+
+    // Fingerprint evaluation for pending attempts
+    const fpCartA = buildCheckoutFingerprint({
+      addressId: 'addr-1',
+      items: [{ ownershipType: 'DAIRY_STORE', productId: 'prod-a', quantity: 1 }],
+      selectedSlots: { DAIRY: 'MORNING' },
+    });
+    const fpCartB = buildCheckoutFingerprint({
+      addressId: 'addr-1',
+      items: [{ ownershipType: 'DFARM_STORE', productId: 'prod-b', quantity: 2 }],
+      selectedSlots: { DFARM_STORE: 'STANDARD' },
+    });
+
+    const uncertainCartA = {
+      scopeKey: 'dairy-1:buyer-1',
+      idempotencyKey: 'CHK-OLD-KEY-A',
+      fingerprint: fpCartA,
+      submittedAt: '2027-01-01T08:00:00.000Z',
+      state: 'UNCERTAIN' as const,
+    };
+
+    expect(evaluatePendingAttemptForCart(null, fpCartB)).toEqual({ kind: 'NONE' });
+    expect(evaluatePendingAttemptForCart(uncertainCartA, fpCartA).kind).toBe('MATCHES_CURRENT');
+    expect(evaluatePendingAttemptForCart(uncertainCartA, fpCartB).kind).toBe('STALE_OTHER_CART');
+
+    const checkoutSrc = readRel('src/app/(buyer)/checkout.tsx');
+    expect(checkoutSrc).toContain('evaluatePendingAttemptForCart');
+    expect(checkoutSrc).toContain('shouldKeepReconciliationLockAfterError');
+    expect(checkoutSrc).toContain('stalePendingAttempt');
+    expect(checkoutSrc).toContain('Check Previous Order');
+    expect(checkoutSrc).toContain('Sign In Again');
+
+    // Checking a stale attempt from a DIFFERENT cart must NOT call clearCart()
+    const staleFnIdx = checkoutSrc.indexOf('const handleCheckStaleAttempt');
+    const staleFnBody = checkoutSrc.slice(staleFnIdx, checkoutSrc.indexOf('useEffect(() => {', staleFnIdx));
+    expect(staleFnBody).not.toContain('clearCart()');
   });
 });

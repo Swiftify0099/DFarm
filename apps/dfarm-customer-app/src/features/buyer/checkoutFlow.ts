@@ -80,6 +80,48 @@ export function buildCheckoutFingerprint(params: {
   });
 }
 
+export type PendingAttemptEvaluation =
+  | { kind: 'NONE' }
+  | { kind: 'MATCHES_CURRENT'; attempt: PendingCheckoutAttempt }
+  | { kind: 'STALE_OTHER_CART'; attempt: PendingCheckoutAttempt };
+
+/**
+ * Evaluates a persisted pending checkout attempt against the currently displayed cart fingerprint.
+ * - Matches current cart: reuse idempotencyKey and reconcile if UNCERTAIN before retrying.
+ * - Different cart: NEVER reuse the old idempotencyKey and NEVER auto-clear the new cart;
+ *   surface the stale attempt separately so the buyer can inspect it safely.
+ */
+export function evaluatePendingAttemptForCart(
+  pending: PendingCheckoutAttempt | null | undefined,
+  currentFingerprint: string
+): PendingAttemptEvaluation {
+  if (!pending || (pending.state !== 'UNCERTAIN' && pending.state !== 'IN_FLIGHT')) {
+    return { kind: 'NONE' };
+  }
+  if (pending.fingerprint === currentFingerprint) {
+    return { kind: 'MATCHES_CURRENT', attempt: pending };
+  }
+  return { kind: 'STALE_OTHER_CART', attempt: pending };
+}
+
+/**
+ * Determines whether a reconciliation fetch failure should keep forcing retry-reconciliation
+ * vs surface an actionable terminal recovery action (re-auth, schema update, forbidden scope).
+ */
+export function shouldKeepReconciliationLockAfterError(classified: ClassifiedCheckoutError): boolean {
+  if (classified.requiresReauth) return false;
+  if (
+    classified.code === 'SCHEMA_MIGRATION_REQUIRED' ||
+    classified.code === 'CROSS_DAIRY_FORBIDDEN' ||
+    classified.code === 'FORGED_OWNER_REJECTED' ||
+    classified.code === 'BUYER_INACTIVE' ||
+    classified.code === 'BUYER_CONTEXT_REQUIRED'
+  ) {
+    return false;
+  }
+  return true;
+}
+
 /**
  * Verifies the API response represents a real persisted backend checkout
  * (never trusts empty, undefined, or synthetic responses before clearing the cart).
@@ -260,6 +302,19 @@ export function classifyCheckoutError(err: any): ClassifiedCheckoutError {
       canRetrySafely: true,
       needsReconciliation: false,
       shouldRefetchQuote: true,
+      requiresReauth: false,
+    };
+  }
+
+  if (code === 'SCHEMA_MIGRATION_REQUIRED') {
+    return {
+      code,
+      title: 'Store update in progress',
+      message:
+        'Store checkout is temporarily unavailable while a system update completes. No order was placed and your cart is saved.',
+      canRetrySafely: false,
+      needsReconciliation: false,
+      shouldRefetchQuote: false,
       requiresReauth: false,
     };
   }

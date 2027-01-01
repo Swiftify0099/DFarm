@@ -1,13 +1,7 @@
-'use dom';
-
 import React, { useEffect, useRef, useState } from 'react';
+import type { BuyerAddressMapProps } from './buyerMapBridge';
 
-export interface BuyerAddressMapProps {
-  latitude: number;
-  longitude: number;
-  googleMapsApiKey: string;
-  onPinChange: (coords: { latitude: number; longitude: number }) => void;
-}
+export type { BuyerAddressMapProps } from './buyerMapBridge';
 
 declare global {
   interface Window {

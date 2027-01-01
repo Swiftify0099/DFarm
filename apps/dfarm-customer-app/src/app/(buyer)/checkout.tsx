@@ -39,10 +39,13 @@ import {
   buildCheckoutFingerprint,
   buildCheckoutScopeKey,
   classifyCheckoutError,
+  evaluatePendingAttemptForCart,
   isValidPersistedCheckout,
   reconcilePendingCheckout,
+  shouldKeepReconciliationLockAfterError,
   usePendingCheckoutStore,
   type ClassifiedCheckoutError,
+  type PendingCheckoutAttempt,
 } from '../../features/buyer/checkoutFlow';
 
 function buildIdempotencyKey(): string {
@@ -71,11 +74,9 @@ export default function BuyerCheckoutScreen() {
   const [paymentMethod, setPaymentMethod] = useState<BuyerPaymentMethod | null>(null);
   const [priceConfirmed, setPriceConfirmed] = useState(false);
   const [actionError, setActionError] = useState<ClassifiedCheckoutError | null>(null);
+  const [stalePendingAttempt, setStalePendingAttempt] = useState<PendingCheckoutAttempt | null>(null);
   const [isReconciling, setIsReconciling] = useState(false);
-  const [idempotencyKey, setIdempotencyKey] = useState<string>(() => {
-    const existing = usePendingCheckoutStore.getState().loadScope(scopeKey);
-    return existing?.idempotencyKey || buildIdempotencyKey();
-  });
+  const [idempotencyKey, setIdempotencyKey] = useState<string>(() => buildIdempotencyKey());
 
   // Synchronous double-tap lock preventing duplicate requests within the same render frame
   const isSubmittingRef = useRef(false);
@@ -216,9 +217,10 @@ export default function BuyerCheckoutScreen() {
         return false;
       } catch (err: any) {
         const classified = classifyCheckoutError(err);
+        const keepLock = shouldKeepReconciliationLockAfterError(classified);
         setActionError({
           ...classified,
-          needsReconciliation: true,
+          needsReconciliation: keepLock,
           canRetrySafely: false,
         });
         return false;
@@ -237,13 +239,94 @@ export default function BuyerCheckoutScreen() {
     ]
   );
 
+  const handleCheckStaleAttempt = useCallback(async () => {
+    if (!stalePendingAttempt || isReconciling) return;
+    setIsReconciling(true);
+    try {
+      const result = await reconcilePendingCheckout({
+        idempotencyKey: stalePendingAttempt.idempotencyKey,
+        getByIdempotencyKey: (k) => buyerApi.getCheckoutByIdempotencyKey(k),
+      });
+      if (result.found) {
+        clearPendingAttempt(scopeKey);
+        setStalePendingAttempt(null);
+        // Preserve the customer's current (different) cart; open the earlier order separately
+        qc.setQueryData(
+          [
+            'buyerOrderSuccess',
+            session?.dairyId,
+            session?.customerId,
+            result.record.checkout.id,
+            result.record.checkout.checkoutRef,
+          ],
+          result.record
+        );
+        qc.invalidateQueries({ queryKey: ['buyerCheckouts'] });
+        router.push({
+          pathname: '/(buyer)/order-success' as any,
+          params: {
+            checkoutId: result.record.checkout.id,
+            checkoutRef: result.record.checkout.checkoutRef,
+          },
+        });
+        return;
+      }
+      if (result.routeUnavailable) {
+        setActionError({
+          code: 'RECONCILIATION_ROUTE_UNAVAILABLE',
+          title: 'Order status check unavailable',
+          message:
+            'Automatic verification of your earlier order is unavailable right now. Please check My Orders before placing this cart.',
+          canRetrySafely: true,
+          needsReconciliation: false,
+          reconciliationUnavailable: true,
+          shouldRefetchQuote: false,
+          requiresReauth: false,
+        });
+        return;
+      }
+      clearPendingAttempt(scopeKey);
+      setStalePendingAttempt(null);
+      setActionError({
+        code: 'NO_ORDER_FOUND',
+        title: 'No earlier order found',
+        message: 'No order was created for your previous cart attempt. Your current cart is ready to place.',
+        canRetrySafely: true,
+        needsReconciliation: false,
+        shouldRefetchQuote: false,
+        requiresReauth: false,
+      });
+    } catch (err: any) {
+      const classified = classifyCheckoutError(err);
+      setActionError({
+        ...classified,
+        needsReconciliation: false,
+        canRetrySafely: false,
+      });
+    } finally {
+      setIsReconciling(false);
+    }
+  }, [
+    clearPendingAttempt,
+    isReconciling,
+    qc,
+    router,
+    scopeKey,
+    session?.customerId,
+    session?.dairyId,
+    stalePendingAttempt,
+  ]);
+
   useEffect(() => {
     const pending = loadPendingScope(scopeKey);
-    // Preserve the existing idempotencyKey across remount/background if the cart fingerprint matches
-    // or an attempt outcome is uncertain (never silently mint a second key while uncertain).
-    if (pending && (pending.state === 'UNCERTAIN' || pending.state === 'IN_FLIGHT')) {
-      setIdempotencyKey(pending.idempotencyKey);
-      if (pending.state === 'UNCERTAIN') {
+    const evaluation = evaluatePendingAttemptForCart(pending, inputFingerprint);
+
+    // Only reuse an existing idempotencyKey when it belongs to this exact cart fingerprint.
+    // Never reuse an earlier cart's key or clear a new cart if an earlier attempt resolves.
+    if (evaluation.kind === 'MATCHES_CURRENT') {
+      setStalePendingAttempt(null);
+      setIdempotencyKey(evaluation.attempt.idempotencyKey);
+      if (evaluation.attempt.state === 'UNCERTAIN') {
         setActionError({
           code: 'PENDING_RECONCILIATION',
           title: 'Previous order attempt needs verification',
@@ -259,6 +342,20 @@ export default function BuyerCheckoutScreen() {
       return;
     }
 
+    if (evaluation.kind === 'STALE_OTHER_CART') {
+      setStalePendingAttempt(evaluation.attempt);
+      if (lastFingerprintRef.current !== inputFingerprint) {
+        setIdempotencyKey(buildIdempotencyKey());
+        setPriceConfirmed(false);
+        setActionError((prev) =>
+          prev?.code === 'PENDING_RECONCILIATION' ? null : prev
+        );
+      }
+      lastFingerprintRef.current = inputFingerprint;
+      return;
+    }
+
+    setStalePendingAttempt(null);
     if (lastFingerprintRef.current !== null && lastFingerprintRef.current !== inputFingerprint) {
       setIdempotencyKey(buildIdempotencyKey());
       setPriceConfirmed(false);
@@ -470,17 +567,62 @@ export default function BuyerCheckoutScreen() {
             </Text>
           </View>
         ) : quoteQuery.isError ? (
-          <View style={styles.errorCard}>
-            <Text style={styles.errorTitle}>Unable to calculate quote</Text>
-            <Text style={styles.errorText}>
-              {getApiErrorMessage(quoteQuery.error, 'Could not fetch checkout quote from server.')}
-            </Text>
-            <Pressable onPress={() => quoteQuery.refetch()} style={styles.retryBtn}>
-              <Text style={styles.retryBtnText}>Retry Quote</Text>
-            </Pressable>
-          </View>
+          (() => {
+            const quoteErr = classifyCheckoutError(quoteQuery.error);
+            return (
+              <View style={styles.errorCard}>
+                <Text style={styles.errorTitle}>{quoteErr.requiresReauth ? quoteErr.title : 'Unable to calculate quote'}</Text>
+                <Text style={styles.errorText}>
+                  {quoteErr.message || getApiErrorMessage(quoteQuery.error, 'Could not fetch checkout quote from server.')}
+                </Text>
+                {quoteErr.requiresReauth ? (
+                  <Pressable
+                    onPress={() => router.replace('/(auth)/unified-login' as any)}
+                    style={styles.retryBtn}
+                    accessibilityRole="button"
+                  >
+                    <Text style={styles.retryBtnText}>Sign In Again</Text>
+                  </Pressable>
+                ) : (
+                  <Pressable onPress={() => quoteQuery.refetch()} style={styles.retryBtn}>
+                    <Text style={styles.retryBtnText}>Retry Quote</Text>
+                  </Pressable>
+                )}
+              </View>
+            );
+          })()
         ) : quote ? (
           <>
+            {stalePendingAttempt ? (
+              <View style={styles.warnCard}>
+                <Text style={styles.warnTitle}>Earlier order attempt found (different cart)</Text>
+                <Text style={styles.warnDesc}>
+                  A previous checkout attempt for a different cart did not confirm cleanly. Check it before placing this order — checking will keep your current cart intact.
+                </Text>
+                <View style={styles.recoveryActionsRow}>
+                  <Pressable
+                    disabled={isReconciling}
+                    onPress={() => void handleCheckStaleAttempt()}
+                    style={styles.retryBtn}
+                    accessibilityRole="button"
+                  >
+                    <Text style={styles.retryBtnText}>
+                      {isReconciling ? 'Checking…' : 'Check Previous Order'}
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => {
+                      clearPendingAttempt(scopeKey);
+                      setStalePendingAttempt(null);
+                    }}
+                    style={styles.recoveryOutlineBtn}
+                    accessibilityRole="button"
+                  >
+                    <Text style={styles.recoveryOutlineBtnText}>Dismiss</Text>
+                  </Pressable>
+                </View>
+              </View>
+            ) : null}
             {!quote.canProceed && quote.blockingReasons.length > 0 ? (
               <View style={styles.errorCard}>
                 <Text style={styles.errorTitle}>Action required</Text>

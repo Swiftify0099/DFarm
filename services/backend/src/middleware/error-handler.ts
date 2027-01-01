@@ -108,6 +108,21 @@ export function errorHandler(
       return ApiResponse.error(res, 'FORBIDDEN', pgErr.message || 'Permission denied', 403);
     }
 
+    // Schema / migration mismatch (e.g., unapplied additive migration column or table)
+    // Return 503 with non-leaking code so clients do not mistake a deterministic rollback for a lost-response 500 timeout loop.
+    if (pgErr.code === '42703' || pgErr.code === '42P01') {
+      logger.error(
+        { reqId: req.id, url: req.originalUrl, code: pgErr.code, message: pgErr.message },
+        'Database schema mismatch detected (pending migration likely required)'
+      );
+      return ApiResponse.error(
+        res,
+        'SCHEMA_MIGRATION_REQUIRED',
+        'Service is temporarily unavailable while a database update is pending. Please try again shortly.',
+        503
+      );
+    }
+
     // Check constraint, business rule, or data exception
     if (
       pgErr.code === '23514' ||

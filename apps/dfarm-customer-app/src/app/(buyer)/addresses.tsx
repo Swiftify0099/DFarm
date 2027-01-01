@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -30,7 +30,7 @@ import {
   BUYER_SHADOWS,
   BUYER_SPACING,
 } from '../../components/buyer/buyerTheme';
-import BuyerAddressMap from '../../components/buyer/BuyerAddressMap.dom';
+import BuyerAddressMap from '../../components/buyer/BuyerAddressMap';
 import { useAuth } from '../../features/auth/useAuth';
 import { locationService } from '../../services/location-service';
 import { buyerApi, type BuyerAddress } from '../../features/buyer/buyerApi';
@@ -115,6 +115,15 @@ export default function BuyerAddressesScreen() {
   ).current;
 
   const invalidate = () => qc.invalidateQueries({ queryKey: ['buyerAddresses'] });
+
+  const handlePinChange = useCallback(
+    (coords: { latitude: number; longitude: number }) => {
+      setLatitude(coords.latitude);
+      setLongitude(coords.longitude);
+      setCoordSource('PIN_ADJUST');
+    },
+    []
+  );
 
   const openAdd = () => {
     setEditing(null);
@@ -303,11 +312,7 @@ export default function BuyerAddressesScreen() {
               latitude={latitude ?? DEFAULT_BUYER_MAP_COORDS.latitude}
               longitude={longitude ?? DEFAULT_BUYER_MAP_COORDS.longitude}
               googleMapsApiKey={mapsApiKey}
-              onPinChange={(coords) => {
-                setLatitude(coords.latitude);
-                setLongitude(coords.longitude);
-                setCoordSource('PIN_ADJUST');
-              }}
+              onPinChange={handlePinChange}
             />
             <View style={styles.mapTooltipPill} pointerEvents="none">
               <Text style={styles.mapTooltipText}>Drag to update location</Text>
