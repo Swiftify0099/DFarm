@@ -1,7 +1,11 @@
 import { describe, it, before } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import { formatDateInTimeZone, DEFAULT_DAIRY_TIMEZONE } from '@dfarm/shared-types';
 import { api, seedIsolatedDairyTenant, seedApprovedFarmer, tokenService } from './test-harness.mjs';
+
+const TODAY_IST = formatDateInTimeZone(new Date(), DEFAULT_DAIRY_TIMEZONE);
+const REPORT_TO_DATE = TODAY_IST > '2026-12-31' ? TODAY_IST : '2026-12-31';
 
 async function seedStaffUser(tenant, role, fullName, { assignCenter = true } = {}) {
   const userId = crypto.randomUUID();
@@ -519,7 +523,7 @@ describe('Unified Dairy Operations Platform End-to-End Integration', () => {
       .send({
         customerId: farmer1.customerId,
         periodStart: '2026-12-01',
-        periodEnd: '2026-12-31',
+        periodEnd: REPORT_TO_DATE,
         cycleType: 'CALENDAR_MONTH',
         cycleName: 'Dec 2026 Monthly Bill',
         applyAdvanceRecovery: true,
@@ -555,7 +559,7 @@ describe('Unified Dairy Operations Platform End-to-End Integration', () => {
 
     // Reports Hub & Cash Book endpoints
     const pnlRes = await api
-      .get('/api/v1/reports/profit-loss?fromDate=2026-12-01&toDate=2026-12-31')
+      .get(`/api/v1/reports/profit-loss?fromDate=2026-12-01&toDate=${REPORT_TO_DATE}`)
       .set('Authorization', `Bearer ${accountant.token}`);
     assert.equal(pnlRes.status, 200, JSON.stringify(pnlRes.body));
     // Retail: 480 (net cash) + 300 (credit) = 780; Bulk: 4840; Total milk/dispatch revenue = 5620!
@@ -564,7 +568,7 @@ describe('Unified Dairy Operations Platform End-to-End Integration', () => {
     assert.equal(pnlRes.body.data.directCosts.annualBonusExpense, 550);
 
     const cashRes = await api
-      .get('/api/v1/reports/cash-bank-book?fromDate=2026-12-01&toDate=2026-12-31')
+      .get(`/api/v1/reports/cash-bank-book?fromDate=2026-12-01&toDate=${REPORT_TO_DATE}`)
       .set('Authorization', `Bearer ${accountant.token}`);
     assert.equal(cashRes.status, 200, JSON.stringify(cashRes.body));
     // Bank In = 4840 (bulk settlement); Cash In = 600 (retail cash) + 800 (adv recovery) = 1400; Cash Out = 2000 (adv disb) + 120 (retail return) = 2120
@@ -573,7 +577,7 @@ describe('Unified Dairy Operations Platform End-to-End Integration', () => {
     assert.equal(cashRes.body.data.summary.totalCashOut, 2120);
 
     const salesRep = await api
-      .get('/api/v1/reports/milk-sales?fromDate=2026-12-01&toDate=2026-12-31')
+      .get(`/api/v1/reports/milk-sales?fromDate=2026-12-01&toDate=${REPORT_TO_DATE}`)
       .set('Authorization', `Bearer ${tenant.adminToken}`);
     assert.equal(salesRep.status, 200);
     assert.equal(salesRep.body.data.summary.retailNetRevenue, 780);

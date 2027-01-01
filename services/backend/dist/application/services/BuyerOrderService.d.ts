@@ -183,6 +183,81 @@ export declare class BuyerOrderService {
             }[];
         }[];
     }>;
+    getBuyerCheckoutByIdempotencyKey(scope: BuyerAddressScope, idempotencyKey: string): Promise<{
+        isDuplicate: boolean;
+        checkout: {
+            id: any;
+            checkoutRef: any;
+            paymentMethod: any;
+            paymentStatus: any;
+            checkoutStatus: any;
+            address: Record<string, unknown>;
+            grandSubtotal: number;
+            grandDeliveryCharge: number;
+            grandTaxAmount: number;
+            grandTotal: number;
+            createdAt: string | null;
+        };
+        sellerOrders: {
+            id: any;
+            orderNumber: any;
+            checkoutId: any;
+            buyerMembershipId: any;
+            sellerType: BuyerOrderSellerType;
+            organizationId: any;
+            sellerName: any;
+            orderStatus: BuyerOrderStatus;
+            paymentMethod: any;
+            paymentStatus: any;
+            deliverySlotCode: any;
+            deliverySlotLabel: any;
+            deliveryAddress: Record<string, unknown>;
+            buyerName: any;
+            buyerPhone: any;
+            subtotalAmount: number;
+            deliveryCharge: number;
+            taxAmount: number;
+            totalAmount: number;
+            codAmountDue: number;
+            codCollectedAt: string | null;
+            deliveryAssigneeName: any;
+            rejectionReason: any;
+            cancellationReason: any;
+            deliveredAt: string | null;
+            subscriptionId: any;
+            createdAt: string | null;
+            updatedAt: string | null;
+            items: {
+                id: any;
+                sourceType: any;
+                productId: any;
+                sku: any;
+                productName: any;
+                unit: any;
+                packSize: any;
+                quantity: number;
+                unitPrice: number;
+                lineTotal: number;
+            }[];
+            timeline: {
+                id: any;
+                previousStatus: any;
+                newStatus: any;
+                actorType: any;
+                actorRole: any;
+                reason: any;
+                createdAt: string | null;
+            }[];
+            refunds: {
+                id: any;
+                refundRef: any;
+                amount: number;
+                reason: any;
+                status: any;
+                createdAt: string | null;
+            }[];
+        }[];
+    } | null>;
     listBuyerCheckouts(scope: BuyerAddressScope): Promise<{
         checkout: {
             id: any;

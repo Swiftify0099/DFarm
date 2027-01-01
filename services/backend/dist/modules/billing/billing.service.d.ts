@@ -108,6 +108,7 @@ export declare class BillingService {
     static getCustomerStatementSummary(customerId: string, periodId: string, organizationId?: string): Promise<CustomerStatementSummary>;
     /**
      * Helper to calculate a customer statement preview without saving to database.
+     * Backed strictly by CanonicalFarmerAccountingService for 100% parity.
      */
     private static calculateCustomerStatementPreview;
     /**

@@ -162,13 +162,19 @@ export const BillingManagement: React.FC = () => {
     },
     {
       key: 'feedDeduction',
-      header: 'Feed Deductions',
+      header: 'Feed Net / Adv. Inst.',
       render: (r) => {
-        const feedDeduction = toFiniteNumber(r.totalFeedDeduction, 0)
+        const feedNet = toFiniteNumber(r.feedNetDebit ?? r.totalFeedDeduction, 0)
+        const advInst = toFiniteNumber(r.advanceInstallmentDebit, 0)
         return (
-          <span className="text-xs font-bold text-red-700">
-            {feedDeduction > 0 ? `- ₹${formatFixed(feedDeduction, 2)}` : '₹0.00'}
-          </span>
+          <div className="text-xs">
+            <span className={`font-bold ${feedNet >= 0 ? 'text-red-700' : 'text-emerald-700'}`}>
+              {feedNet > 0 ? `- ₹${formatFixed(feedNet, 2)}` : feedNet < 0 ? `+ ₹${formatFixed(Math.abs(feedNet), 2)}` : '₹0.00'}
+            </span>
+            {advInst > 0 && (
+              <p className="text-[10px] text-amber-800 font-semibold">Adv. Inst.: -₹{formatFixed(advInst, 2)}</p>
+            )}
+          </div>
         )
       },
     },
@@ -183,6 +189,11 @@ export const BillingManagement: React.FC = () => {
           <p className="text-[10px] text-[#817A75]">
             Paid: ₹{formatFixed(r.amountPaid, 2)} • Due: ₹{formatFixed(r.remainingPayable, 2)}
           </p>
+          {(r.isNegativeBalance || toFiniteNumber(r.amountDueToDairy, 0) > 0) && (
+            <p className="text-[10px] font-bold text-red-700">
+              Due to Dairy: ₹{formatFixed(r.amountDueToDairy ?? Math.abs(toFiniteNumber(r.closingBalance, 0)), 2)}
+            </p>
+          )}
         </div>
       ),
     },
@@ -308,6 +319,12 @@ export const BillingManagement: React.FC = () => {
                 </span>
               </div>
               <div className="flex items-center justify-between py-1.5 border-b border-[#F1E7E0]/60">
+                <span className="text-[#817A75]">Opening Balance:</span>
+                <span className={`font-bold ${toFiniteNumber(selectedBill.openingBalance, 0) < 0 ? 'text-red-700' : 'text-[#211B18]'}`}>
+                  ₹{formatFixed(selectedBill.openingBalance, 2)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between py-1.5 border-b border-[#F1E7E0]/60">
                 <span className="text-[#817A75]">Gross Milk Volume:</span>
                 <span className="font-bold text-[#211B18]">{formatFixed(selectedBill.totalMilkVolumeLiters, 1)} Liters</span>
               </div>
@@ -316,8 +333,50 @@ export const BillingManagement: React.FC = () => {
                 <span className="font-bold text-emerald-700">₹{formatFixed(selectedBill.totalMilkAmount, 2)}</span>
               </div>
               <div className="flex items-center justify-between py-1.5 border-b border-[#F1E7E0]/60">
-                <span className="text-[#817A75]">Less: Feed Purchases Deducted:</span>
-                <span className="font-bold text-red-700">- ₹{formatFixed(selectedBill.totalFeedDeduction, 2)}</span>
+                <span className="text-[#817A75]">Feed Credit Purchases (Gross):</span>
+                <span className="font-bold text-red-700">- ₹{formatFixed(selectedBill.feedPurchasesDebit ?? selectedBill.totalFeedDeduction, 2)}</span>
+              </div>
+              {toFiniteNumber(selectedBill.feedRepaymentCredits, 0) > 0 && (
+                <div className="flex items-center justify-between py-1.5 border-b border-[#F1E7E0]/60">
+                  <span className="text-[#817A75]">Add: Feed Repayment Credits:</span>
+                  <span className="font-bold text-emerald-700">+ ₹{formatFixed(selectedBill.feedRepaymentCredits, 2)}</span>
+                </div>
+              )}
+              {toFiniteNumber(selectedBill.feedReturnCredits, 0) > 0 && (
+                <div className="flex items-center justify-between py-1.5 border-b border-[#F1E7E0]/60">
+                  <span className="text-[#817A75]">Add: Feed Return Credits:</span>
+                  <span className="font-bold text-emerald-700">+ ₹{formatFixed(selectedBill.feedReturnCredits, 2)}</span>
+                </div>
+              )}
+              <div className="flex items-center justify-between py-1.5 border-b border-[#F1E7E0]/60">
+                <span className="text-[#817A75]">Net Feed Deduction:</span>
+                <span className="font-bold text-red-700">
+                  ₹{formatFixed(selectedBill.feedNetDebit ?? selectedBill.totalFeedDeduction, 2)}
+                </span>
+              </div>
+              {toFiniteNumber(selectedBill.advanceInstallmentDebit, 0) > 0 && (
+                <div className="flex items-center justify-between py-1.5 border-b border-[#F1E7E0]/60">
+                  <span className="text-[#817A75]">Less: Scheduled Advance Installment:</span>
+                  <span className="font-bold text-red-700">- ₹{formatFixed(selectedBill.advanceInstallmentDebit, 2)}</span>
+                </div>
+              )}
+              {toFiniteNumber(selectedBill.settledPayoutsAmount, 0) > 0 && (
+                <div className="flex items-center justify-between py-1.5 border-b border-[#F1E7E0]/60">
+                  <span className="text-[#817A75]">Less: Previous Settled Payouts:</span>
+                  <span className="font-bold text-amber-800">- ₹{formatFixed(selectedBill.settledPayoutsAmount, 2)}</span>
+                </div>
+              )}
+              {toFiniteNumber(selectedBill.pendingPayoutReservations, 0) > 0 && (
+                <div className="flex items-center justify-between py-1.5 border-b border-[#F1E7E0]/60">
+                  <span className="text-[#817A75]">Pending Batch Reservations (Not Settled):</span>
+                  <span className="font-bold text-amber-700">₹{formatFixed(selectedBill.pendingPayoutReservations, 2)}</span>
+                </div>
+              )}
+              <div className="flex items-center justify-between py-1.5 border-b border-[#F1E7E0]/60">
+                <span className="text-[#817A75]">Closing Ledger Balance:</span>
+                <span className={`font-bold ${toFiniteNumber(selectedBill.closingBalance, 0) < 0 ? 'text-red-700' : 'text-[#211B18]'}`}>
+                  ₹{formatFixed(selectedBill.closingBalance ?? selectedBill.netPayableAmount, 2)}
+                </span>
               </div>
               <div className="flex items-center justify-between py-1.5 border-b border-[#F1E7E0]/60">
                 <span className="text-[#817A75]">Net Payable to Farmer:</span>
@@ -325,6 +384,14 @@ export const BillingManagement: React.FC = () => {
                   ₹{formatFixed(selectedBill.netPayableAmount, 2)}
                 </span>
               </div>
+              {(selectedBill.isNegativeBalance || toFiniteNumber(selectedBill.amountDueToDairy, 0) > 0) && (
+                <div className="flex items-center justify-between py-1.5 border-b border-[#F1E7E0]/60">
+                  <span className="text-red-700 font-bold">Amount Due to Dairy (Carry-Forward):</span>
+                  <span className="font-black text-red-700">
+                    ₹{formatFixed(selectedBill.amountDueToDairy ?? Math.abs(toFiniteNumber(selectedBill.closingBalance, 0)), 2)}
+                  </span>
+                </div>
+              )}
               <div className="flex items-center justify-between py-1.5 border-b border-[#F1E7E0]/60">
                 <span className="text-[#817A75]">Amount Paid ({selectedBill.paymentStatus}):</span>
                 <span className="font-bold text-emerald-700">₹{formatFixed(selectedBill.amountPaid, 2)}</span>

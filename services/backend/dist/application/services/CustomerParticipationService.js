@@ -49,6 +49,9 @@ export class CustomerParticipationService {
         const shift = normalizeShiftFilter(options.shift);
         const milkCategory = normalizeMilkCategoryFilter(options.milkCategory);
         const centerId = options.centerId && options.centerId !== 'ALL' ? options.centerId.trim() : null;
+        const allowedCenterIds = Array.isArray(options.allowedCenterIds)
+            ? Array.from(new Set(options.allowedCenterIds.filter(Boolean)))
+            : null;
         const includeCustomers = options.includeCustomers !== false;
         // 1. Authoritative active/approved customer denominator (excluding deleted/rejected/suspended/pending)
         const custParams = [organizationId];
@@ -56,6 +59,13 @@ export class CustomerParticipationService {
         if (centerId) {
             custParams.push(centerId);
             custCenterClause = `AND c.primary_center_id = $${custParams.length}`;
+        }
+        else if (allowedCenterIds && allowedCenterIds.length > 0) {
+            const ph = allowedCenterIds.map((id) => {
+                custParams.push(id);
+                return `$${custParams.length}`;
+            });
+            custCenterClause = `AND c.primary_center_id IN (${ph.join(', ')})`;
         }
         const custRes = await tenantDb.query(`SELECT
          c.id AS customer_id,
@@ -104,6 +114,13 @@ export class CustomerParticipationService {
         if (centerId) {
             colParams.push(centerId);
             colFilters.push(`mc.center_id = $${colParams.length}`);
+        }
+        else if (allowedCenterIds && allowedCenterIds.length > 0) {
+            const ph = allowedCenterIds.map((id) => {
+                colParams.push(id);
+                return `$${colParams.length}`;
+            });
+            colFilters.push(`mc.center_id IN (${ph.join(', ')})`);
         }
         if (shift !== 'ALL') {
             colParams.push(shift);

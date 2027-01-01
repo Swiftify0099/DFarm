@@ -7,12 +7,13 @@ import {
   Pressable,
   RefreshControl,
 } from 'react-native';
-import { useRouter, useFocusEffect } from 'expo-router';
+import { useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { DFARM_COLORS, DFARM_RADIUS, ClayBadge } from '../../design-system';
 import { useAuth } from '../../features/auth/useAuth';
 import { useCollection } from '../../features/collection/useCollection';
 import { useLedger } from '../../features/ledger/useLedger';
+import { useBills } from '../../features/bills/useBills';
 import { useProfile } from '../../features/profile/useProfile';
 import { useMobileDevices } from '../../features/devices/useMobileDevices';
 import { useRealtimeStatusStore } from '../../features/realtime/useCustomerRealtimeSync';
@@ -58,8 +59,9 @@ export default function DashboardScreen() {
   const [switchModalVisible, setSwitchModalVisible] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
-  const { collections, monthlySummary, refetchAll: refetchCollections } = useCollection();
-  const { summary: khata, refetch: refetchLedger } = useLedger();
+  const { collections, monthlySummary, isErrorCollections, refetchAll: refetchCollections } = useCollection();
+  const { summary: khata, isErrorSummary: isErrorLedger, refetch: refetchLedger } = useLedger();
+  const { bills, refetch: refetchBills } = useBills();
   const { profile } = useProfile();
   const { unreadAlertsCount } = useMobileDevices(Boolean(session?.token));
   const realtimeState = useRealtimeStatusStore((s) => s.connectionState);
@@ -67,18 +69,13 @@ export default function DashboardScreen() {
   const handleRefresh = useCallback(async () => {
     setRefreshing(true);
     try {
-      await Promise.all([refetchCollections(), refetchLedger()]);
+      await Promise.all([refetchCollections(), refetchLedger(), refetchBills()]);
     } finally {
       setRefreshing(false);
     }
-  }, [refetchCollections, refetchLedger]);
+  }, [refetchCollections, refetchLedger, refetchBills]);
 
-  useFocusEffect(
-    useCallback(() => {
-      refetchCollections();
-      refetchLedger();
-    }, [refetchCollections, refetchLedger])
-  );
+  const latestBill = bills && bills.length > 0 ? bills[0] : null;
 
   // Authoritative India/dairy business date (Asia/Kolkata) and full-day aggregation
   const todayIso = useMemo(() => getIndiaBusinessDateIso(), []);
@@ -186,38 +183,22 @@ export default function DashboardScreen() {
                 </Text>
                 <MemberChevronDownIcon size={15} color={MEMBER_COLORS.inkDeep} />
               </Pressable>
-
-              <Pressable
-                onPress={() => router.push('/(main)/profile/diagnostics' as any)}
-                accessibilityRole="button"
-                style={({ pressed }) => [styles.testFaceChip, pressed && styles.pressed]}
-              >
-                <ClayBadge label={t('farmerHomeTestFaceBtn')} variant="brass" />
-              </Pressable>
             </View>
           </View>
 
           <OfflineSensitiveNoticeBanner />
 
-          {/* Biometric Enrollment Reminder Banner (only when approved but not enrolled) */}
-          {profile && !profile?.biometricStatus?.isEnrolled ? (
-            <View style={styles.enrollmentBanner}>
-              <View style={styles.enrollmentBannerHeader}>
-                <View style={styles.enrollmentIconWrap}>
-                  <MemberCameraFaceIcon size={20} color={MEMBER_COLORS.totalBarGreen} />
-                </View>
-                <View style={styles.enrollmentTextCol}>
-                  <Text style={styles.enrollmentTitle}>{t('farmerHomeBioAlertTitle')}</Text>
-                  <Text style={styles.enrollmentSub}>{t('farmerHomeBioAlertSub')}</Text>
-                </View>
-              </View>
-              <Pressable
-                onPress={() => router.push('/(main)/profile/update-face' as any)}
-                style={({ pressed }) => [styles.enrollmentCta, pressed && styles.pressed]}
-              >
-                <Text style={styles.enrollmentCtaText}>{t('farmerHomeEnrollFaceCta')}</Text>
-              </Pressable>
-            </View>
+          {(isErrorCollections || isErrorLedger) ? (
+            <Pressable
+              onPress={handleRefresh}
+              accessibilityRole="button"
+              style={({ pressed }) => [styles.enrollmentBanner, pressed && styles.pressed]}
+            >
+              <Text style={styles.enrollmentTitle}>{t('commonLoadErrorMsg')}</Text>
+              <Text style={[styles.enrollmentSub, { fontWeight: '700', color: MEMBER_COLORS.totalBarGreen }]}>
+                {t('dashboardRetryBtn')}
+              </Text>
+            </Pressable>
           ) : null}
 
           {/* Signature Today's Milk Collection Split Card */}
@@ -335,7 +316,7 @@ export default function DashboardScreen() {
                   {t('farmerHomeKhataCardTitle')}
                 </Text>
                 <Text style={styles.walletAmount} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.78}>
-                  {formatLocalizedCurrency(balanceNum, locale, { decimals: 2 })}
+                  {isErrorLedger ? '—' : formatLocalizedCurrency(balanceNum, locale, { decimals: 2 })}
                 </Text>
               </View>
               <View style={styles.walletBtn}>
@@ -514,7 +495,38 @@ export default function DashboardScreen() {
             </View>
           </View>
 
-          {/* Quick Actions (Preserves existing Home navigation shortcuts) */}
+          {/* Latest Bill / Payment Status Summary */}
+          <Pressable
+            onPress={() => router.push('/(main)/bills' as any)}
+            accessibilityRole="button"
+            style={({ pressed }) => [styles.monthlyCard, pressed && styles.pressed]}
+          >
+            <View style={styles.monthlyHeaderRow}>
+              <Text style={styles.monthlyTitle} numberOfLines={1}>
+                {t('farmerHomeLatestBillTitle')}
+              </Text>
+              {latestBill ? (
+                <ClayBadge
+                  label={latestBill.paymentStatus || latestBill.billStatus || 'UNPAID'}
+                  variant={latestBill.paymentStatus === 'PAID' ? 'success' : 'warning'}
+                />
+              ) : null}
+            </View>
+            {latestBill ? (
+              <Text style={styles.recentMetaLine} numberOfLines={2}>
+                {latestBill.cycleLabel} ·{' '}
+                {formatLocalizedCurrency(
+                  latestBill.remainingPayable ?? latestBill.netPayableAmount ?? 0,
+                  locale,
+                  { decimals: 2 }
+                )}
+              </Text>
+            ) : (
+              <Text style={styles.recentEmptyText}>{t('farmerHomeNoBillsShort')}</Text>
+            )}
+          </Pressable>
+
+          {/* Quick Actions */}
           <View style={styles.quickActionsRow}>
             <Pressable
               onPress={() => router.push('/(main)/collection' as any)}
@@ -533,16 +545,6 @@ export default function DashboardScreen() {
               <NavBillsIcon size={24} color={MEMBER_COLORS.totalBarGreen} />
               <Text style={styles.quickActionText} numberOfLines={1}>
                 {t('farmerHomeQuickStatements')}
-              </Text>
-            </Pressable>
-
-            <Pressable
-              onPress={() => router.push('/(main)/profile/diagnostics' as any)}
-              style={({ pressed }) => [styles.quickActionCard, pressed && styles.pressed]}
-            >
-              <BiometricSuccessBadge size={24} />
-              <Text style={styles.quickActionText} numberOfLines={1}>
-                {t('farmerHomeQuickSensor')}
               </Text>
             </Pressable>
           </View>

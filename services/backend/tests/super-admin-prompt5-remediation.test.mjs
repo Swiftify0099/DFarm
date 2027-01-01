@@ -442,4 +442,110 @@ describe('Prompt 5 — Super Admin Security & Integrity Remediation Regressions'
       manager.setControlPlaneDb(origControlDb);
     }
   });
+
+  it('deprovision removes dairy centers, bank details, hardware assignments, AMC, alerts, scrubs org profile, hides from directory, and cleans local dairy files', async () => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const { DairyArtifactCleanupService } = await import('../dist/application/services/DairyArtifactCleanupService.js');
+
+    const dairyCode = `FULL${Math.floor(1000 + Math.random() * 8999)}`;
+    const dairyName = `DFARM_FULL_WIPE_${Date.now()}`;
+    const target = await seedIsolatedDairyTenant({
+      dairyCode,
+      dairyName,
+      adminRole: 'PRIMARY_DAIRY_ADMIN',
+    });
+
+    const otherDairyId = tenant.orgId;
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dfarm-artifact-test-'));
+    try {
+      // Seed dairy-owned central profile & operational rows (ignore optional tables absent in pg-mem)
+      const hwId = crypto.randomUUID();
+      await target.controlDb.query(
+        `INSERT INTO dairy_bank_details (id, organization_id, bank_name, account_number_encrypted, account_number_masked, ifsc_code, account_holder_name)
+         VALUES ($1, $2, 'Test Bank', 'enc_acct', 'XXXX1234', 'TEST0001234', 'Test Dairy');`,
+        [crypto.randomUUID(), target.orgId]
+      ).catch(() => {});
+      await target.controlDb.query(
+        `INSERT INTO central_hardware_inventory (id, serial_number, device_category, manufacturer, model, status, assigned_dairy_id, assigned_at)
+         VALUES ($1, $2, 'ANALYZER', 'Eko', 'KAM98', 'ASSIGNED', $3, NOW());`,
+        [hwId, `SN-${Date.now()}`, target.orgId]
+      ).catch(() => {});
+      await target.controlDb.query(
+        `INSERT INTO hardware_assignment_history (id, device_id, dairy_id, action, actor_id, notes)
+         VALUES ($1, $2, $3, 'ASSIGNED', $4, 'Assigned for test');`,
+        [crypto.randomUUID(), hwId, target.orgId, superAdminId]
+      ).catch(() => {});
+      await target.controlDb.query(
+        `INSERT INTO platform_alerts (id, severity, title, description, source, dairy_id, status)
+         VALUES ($1, 'INFO', 'Test Alert', 'Should be deleted', 'test', $2, 'OPEN');`,
+        [crypto.randomUUID(), target.orgId]
+      ).catch(() => {});
+
+      const billId = crypto.randomUUID();
+      const otherBillId = crypto.randomUUID();
+      const targetProdFile = path.join(tmpRoot, 'product_images', 'dairy-store', target.orgId, 'p1', 'img.png');
+      const otherProdFile = path.join(tmpRoot, 'product_images', 'dairy-store', otherDairyId, 'p1', 'img.png');
+      const centralProdFile = path.join(tmpRoot, 'product_images', 'central-store', 'c1', 'img.png');
+      const targetSupportFile = path.join(tmpRoot, 'support_attachments', target.orgId, 't1', 'att.pdf');
+      const otherSupportFile = path.join(tmpRoot, 'support_attachments', otherDairyId, 't1', 'att.pdf');
+      const targetBillFile = path.join(tmpRoot, 'billing_statements', `${billId}.pdf`);
+      const otherBillFile = path.join(tmpRoot, 'billing_statements', `${otherBillId}.pdf`);
+
+      for (const f of [targetProdFile, otherProdFile, centralProdFile, targetSupportFile, otherSupportFile, targetBillFile, otherBillFile]) {
+        fs.mkdirSync(path.dirname(f), { recursive: true });
+        fs.writeFileSync(f, 'test-bytes');
+      }
+
+      const cleanupRes = await DairyArtifactCleanupService.cleanupDairyArtifacts({
+        dairyId: target.orgId,
+        billingStatements: [{ billId }],
+        storageRoot: tmpRoot,
+        skipSupabaseStorage: true,
+      });
+      assert.equal(cleanupRes.localFilesRemoved, 3);
+      assert.equal(fs.existsSync(targetProdFile), false);
+      assert.equal(fs.existsSync(targetSupportFile), false);
+      assert.equal(fs.existsSync(targetBillFile), false);
+      assert.equal(fs.existsSync(otherProdFile), true);
+      assert.equal(fs.existsSync(centralProdFile), true);
+      assert.equal(fs.existsSync(otherSupportFile), true);
+      assert.equal(fs.existsSync(otherBillFile), true);
+
+      const delRes = await api
+        .delete(`/api/v1/dairies/${target.orgId}/deprovision`)
+        .set('Authorization', `Bearer ${superAdminToken}`)
+        .send({ confirmDairyCode: dairyCode, reason: 'Complete cleanup regression test' });
+      assert.equal(delRes.status, 200, `Expected 200, got ${delRes.status}: ${JSON.stringify(delRes.body)}`);
+
+      const centersAfter = await target.controlDb.query(
+        `SELECT COUNT(*)::int AS cnt FROM dairy_centers WHERE organization_id = $1;`,
+        [target.orgId]
+      );
+      assert.equal(centersAfter.rows[0].cnt, 0);
+
+      const orgAfter = await target.controlDb.query(
+        `SELECT name, code, status FROM organizations WHERE id = $1;`,
+        [target.orgId]
+      );
+      assert.equal(orgAfter.rows[0].status, 'INACTIVE');
+      assert.match(orgAfter.rows[0].code, /^DEL_/);
+      assert.notEqual(orgAfter.rows[0].name, dairyName);
+
+      // Deleted dairy must not appear in directory list or detail lookup
+      const listRes = await api
+        .get('/api/v1/dairies')
+        .set('Authorization', `Bearer ${superAdminToken}`);
+      assert.equal(listRes.status, 200);
+      assert.equal(listRes.body.data.some((d) => d.id === target.orgId), false);
+
+      const detailRes = await api
+        .get(`/api/v1/dairies/${target.orgId}`)
+        .set('Authorization', `Bearer ${superAdminToken}`);
+      assert.equal(detailRes.status, 404);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

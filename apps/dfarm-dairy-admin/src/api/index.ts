@@ -850,9 +850,26 @@ export const api = {
 
   // Dashboard
   dashboard: {
-    getSummary: async () => {
+    getSummary: async (params?: {
+      centerId?: string
+      businessDate?: string
+      fromDate?: string
+      toDate?: string
+      shift?: string
+      milkCategory?: string
+      transactionStatus?: string
+    }) => {
       const { user } = getStoredAuth()
-      const json = await apiRequest<{ success: boolean; data: any }>('/dashboard/summary')
+      const q = new URLSearchParams()
+      if (params?.centerId && params.centerId !== 'ALL') q.set('centerId', params.centerId)
+      if (params?.businessDate) q.set('businessDate', params.businessDate)
+      if (params?.fromDate) q.set('fromDate', params.fromDate)
+      if (params?.toDate) q.set('toDate', params.toDate)
+      if (params?.shift && params.shift !== 'ALL') q.set('shift', params.shift)
+      if (params?.milkCategory && params.milkCategory !== 'ALL') q.set('milkCategory', params.milkCategory)
+      if (params?.transactionStatus) q.set('transactionStatus', params.transactionStatus)
+      const qStr = q.toString() ? `?${q.toString()}` : ''
+      const json = await apiRequest<{ success: boolean; data: any }>(`/dashboard/summary${qStr}`)
       const m = json.data || json
       return {
         dairyProfile: {
@@ -883,6 +900,11 @@ export const api = {
           totalProducts: Number(m.inventory?.totalProducts) || 0,
           lowStockItemCount: Number(m.inventory?.lowStockItemCount ?? m.feedStockAlerts) || 0,
         },
+        milkInventory: m.milkInventory ?? null,
+        bulkDispatch: m.bulkDispatch ?? null,
+        retailSales: m.retailSales ?? null,
+        billingAndPayments: m.billingAndPayments ?? null,
+        unavailableSections: Array.isArray(m.unavailableSections) ? m.unavailableSections : [],
       }
     },
   },
@@ -3756,11 +3778,32 @@ export const api = {
       notes?: string
       sourceTankId?: string | null
       sourceBatchId?: string | null
+      stockBypassReason?: string | null
     }) => {
       const res = await apiRequest<{ success: boolean; data: any }>('/sales/retail', {
         method: 'POST',
         body: JSON.stringify(payload),
       })
+      return res.data
+    },
+    cancelRetail: async (
+      saleId: string,
+      payload: { reason: string; refundMode?: 'CASH' | 'ONLINE' | 'BANK_TRANSFER' | 'LEDGER_CREDIT'; idempotencyKey: string }
+    ) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/sales/retail/${encodeURIComponent(saleId)}/cancel`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      )
+      return res.data
+    },
+    recordRetailPayment: async (
+      saleId: string,
+      payload: { amount: number; paymentMode: 'CASH' | 'ONLINE' | 'UPI' | 'BANK_TRANSFER' | 'CHEQUE'; paymentReference?: string; idempotencyKey: string }
+    ) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/sales/retail/${encodeURIComponent(saleId)}/payments`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      )
       return res.data
     },
     returnRetail: async (
@@ -3792,11 +3835,39 @@ export const api = {
       gstNumber?: string
       defaultCowRate?: number
       defaultBuffaloRate?: number
+      defaultMixedRate?: number
     }) => {
       const res = await apiRequest<{ success: boolean; data: any }>('/sales/bulk-buyers', {
         method: 'POST',
         body: JSON.stringify(payload),
       })
+      return res.data
+    },
+    updateBulkBuyer: async (buyerId: string, payload: Record<string, any>) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/sales/bulk-buyers/${encodeURIComponent(buyerId)}`,
+        { method: 'PATCH', body: JSON.stringify(payload) }
+      )
+      return res.data
+    },
+    deactivateBulkBuyer: async (buyerId: string, payload: { isActive: boolean; reason: string }) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/sales/bulk-buyers/${encodeURIComponent(buyerId)}/deactivate`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      )
+      return res.data
+    },
+    addBulkBuyerRate: async (buyerId: string, payload: { milkCategory: 'COW' | 'BUFFALO' | 'MIXED'; agreedRatePerLiter: number; effectiveFrom: string; effectiveTo?: string | null; agreementReference?: string | null }) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/sales/bulk-buyers/${encodeURIComponent(buyerId)}/rates`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      )
+      return res.data
+    },
+    getBulkBuyerLedger: async (buyerId: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/sales/bulk-buyers/${encodeURIComponent(buyerId)}/ledger`
+      )
       return res.data
     },
     listBulkDispatches: async (params?: { status?: string; buyerId?: string }) => {
@@ -3831,6 +3902,7 @@ export const api = {
       notes?: string
       sourceTankId?: string | null
       sourceBatchId?: string | null
+      stockBypassReason?: string | null
     }) => {
       const res = await apiRequest<{ success: boolean; data: any }>('/sales/bulk-dispatch', {
         method: 'POST',
@@ -3838,14 +3910,23 @@ export const api = {
       })
       return res.data
     },
+    cancelBulkDispatch: async (dispatchId: string, payload: { reason: string; idempotencyKey?: string }) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/sales/bulk-dispatch/${encodeURIComponent(dispatchId)}/cancel`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      )
+      return res.data
+    },
     receiveBulkDispatch: async (
       dispatchId: string,
       payload: {
         acceptedQuantityLiters: number
         rejectedQuantityLiters: number
+        shortageLiters?: number
         deductionAdjustmentAmount: number
         acceptedFatPercentage?: number
         acceptedSnfPercentage?: number
+        acceptedClrDensity?: number
         rejectionNotes?: string
       }
     ) => {

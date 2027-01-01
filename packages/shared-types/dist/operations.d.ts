@@ -15,7 +15,10 @@ export interface CustomerAdvanceDetailDTO {
     totalRecoveredAmount: number;
     outstandingAmount: number;
     recoveryType: AdvanceRecoveryType;
+    accountingMode?: 'LEGACY_FULL_PRINCIPAL_DEBIT' | 'INSTALLMENT_SCHEDULE';
     installmentCount?: number | null;
+    firstDueDate?: string | null;
+    installmentFrequency?: 'MONTHLY' | 'FORTNIGHTLY' | 'TEN_DAY' | 'DAILY' | 'ONE_TIME';
     reason: string;
     status: AdvanceStatus;
     requestedBy?: string | null;
@@ -38,6 +41,7 @@ export interface CustomerAdvanceDetailDTO {
     writtenOffBy?: string | null;
     writtenOffAt?: string | null;
     writeOffReason?: string | null;
+    installments?: AdvanceInstallmentDTO[];
     createdAt: string;
     updatedAt: string;
 }
@@ -62,6 +66,25 @@ export interface AdvanceRecoveryRecordDTO {
     reversalIdempotencyKey?: string | null;
     reversalLedgerTransactionId?: string | null;
     reversalCashLedgerEntryId?: string | null;
+}
+export interface AdvanceInstallmentDTO {
+    id: string;
+    advanceId: string;
+    organizationId: string;
+    customerId: string;
+    centerId: string;
+    installmentNumber: number;
+    dueDate: string;
+    principalAmount: number;
+    recoveredAmount: number;
+    status: 'DUE' | 'RECOVERED' | 'REVERSED' | 'WAIVED';
+    billId?: string | null;
+    recoveryId?: string | null;
+    ledgerTransactionId?: string | null;
+    reversalLedgerTransactionId?: string | null;
+    recoveredAt?: string | null;
+    createdAt: string;
+    updatedAt: string;
 }
 export interface RetailMilkSaleItemDTO {
     id: string;

@@ -25,6 +25,7 @@ import { useRegistration } from '../../features/registration/useRegistration';
 import {
   clearFaceEnrollmentSessionSamples,
   createFaceEnrollmentSessionState,
+  createIdempotencyKey,
   executeFaceEnrollmentRegistration,
   REQUIRED_FACE_SAMPLES,
   waitForBackendFaceReadiness,
@@ -57,7 +58,9 @@ export default function FaceEnrollScreen() {
   const [readinessError, setReadinessError] = useState<string | null>(null);
   const [verifiedSampleCount, setVerifiedSampleCount] = useState(0);
   const [isCapturing, setIsCapturing] = useState(false);
+  const [isSkipping, setIsSkipping] = useState(false);
   const [progress, setProgress] = useState(0);
+  const skipIdempotencyKeyRef = useRef<string>(createIdempotencyKey('REG-SKIP'));
   const [statusMessage, setStatusMessage] = useState(() => t('onbFaceDefaultPrompt'));
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [faceDetected, setFaceDetected] = useState(true);
@@ -193,6 +196,53 @@ export default function FaceEnrollScreen() {
       ]);
     } finally {
       setIsCapturing(false);
+    }
+  };
+
+  const handleSkipFaceEnrollment = async () => {
+    if (isSkipping || isCapturing || isRegistering) return;
+    setErrorMessage(null);
+    setIsSkipping(true);
+    try {
+      const bankDetails =
+        params.accountNumber && params.ifscCode
+          ? {
+              bankName: params.bankName || 'Cooperative Bank',
+              accountNumber: params.accountNumber,
+              confirmAccountNumber: params.confirmAccountNumber || params.accountNumber,
+              ifscCode: params.ifscCode,
+              accountHolderName: params.accountHolderName || params.fullName || 'Registered Farmer',
+            }
+          : undefined;
+
+      const registrationResult = await register({
+        selectedDairyId: params.dairyId || '',
+        fullName: params.fullName || '',
+        village: params.village || '',
+        mobileNumber: params.mobileNumber,
+        milkSupplyType: params.milkSupplyType || 'COW',
+        biometricConsent: false,
+        bankDetails,
+        skipFaceEnrollment: true,
+        idempotencyKey: skipIdempotencyKeyRef.current,
+      });
+
+      router.replace({
+        pathname: '/(onboarding)/pending-approval',
+        params: {
+          dairyId: params.dairyId || '',
+          dairyName: params.dairyName || 'DFarm Cooperative Society',
+          farmerName: params.fullName || 'Registered Farmer',
+          customerId: registrationResult.customerUuid,
+          faceSkipped: 'true',
+        },
+      });
+    } catch (err: any) {
+      const msg = extractApiErrorMessage(err, t('commonLoadErrorMsg'));
+      setErrorMessage(msg);
+      Alert.alert(t('onbFaceRegErrorAlertTitle'), msg);
+    } finally {
+      setIsSkipping(false);
     }
   };
 
@@ -375,10 +425,20 @@ export default function FaceEnrollScreen() {
                 ? requestPermission
                 : handleCaptureAndEnroll
             }
-            loading={isCapturing || isRegistering}
-            disabled={isCapturing || isRegistering}
+            loading={isCapturing || (isRegistering && !isSkipping)}
+            disabled={isCapturing || isSkipping || isRegistering}
             variant="primary"
             style={styles.captureBtn}
+          />
+
+          <Text style={styles.skipHintText}>{t('onbFaceSkipHint')}</Text>
+          <ClayButton
+            title={isSkipping ? t('onbFaceSkipSubmittingBtn') : t('onbFaceSkipBtn')}
+            onPress={handleSkipFaceEnrollment}
+            loading={isSkipping}
+            disabled={isCapturing || isSkipping || isRegistering}
+            variant="outline"
+            style={styles.skipBtn}
           />
         </ClayCard>
       </ScrollView>
@@ -576,5 +636,15 @@ const styles = StyleSheet.create({
   },
   captureBtn: {
     marginTop: 4,
+  },
+  skipHintText: {
+    ...DFARM_TYPOGRAPHY.bodySm,
+    color: DFARM_COLORS.secondaryText,
+    textAlign: 'center',
+    marginTop: 12,
+    lineHeight: 17,
+  },
+  skipBtn: {
+    marginTop: 8,
   },
 });

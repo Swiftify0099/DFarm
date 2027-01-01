@@ -317,3 +317,38 @@ Every bug ticket must include:
 | **Server Acknowledgement (ACK)** | The server's explicit confirmation (`APPLIED`, `DUPLICATE`, `CONFLICT`, or `REJECTED`) for a synced item. |
 | **Regression** | Re-testing existing features after a bug fix to make sure nothing else broke. |
 | **Test Evidence** | Proof a test ran (screenshots, logs, test output JSON, sanitized HTTP status codes). |
+
+
+---
+
+## Chapter 21 — Phase 22 Operational QA Addendum (Optional Face Enrollment, Clean Dashboard, Bills/Ledger Parity & Offline Recovery)
+
+> **Safety Boundary:** Read-only viewing tests do not modify records. Steps marked **[MUTATING]** submit real registration requests or support tickets — execute ONLY against an isolated QA/staging dairy.
+
+### 21.1 New Customer Registration with Optional Face Enrollment
+1. **Skip for Now Path [MUTATING]:**
+   - Register Details -> OTP -> Select Dairy -> Fill Name, Village, Milk Type, Bank Details, Consent -> Tap Next.
+   - On the Biometric screen, tap **`Skip for Now`**.
+   - **Expected:** No camera permission prompt blocks submission; no waiting for biometric model readiness; registration completes as `PENDING_APPROVAL`; Pending Approval screen explicitly states **`Skipped (Optional — enroll from Profile)`** (never falsely claiming 128-D vector enrolled).
+2. **Enroll Face Path & Retry [MUTATING]:**
+   - Deny camera permission -> verify clear guidance + **`Skip for Now`** remains available.
+   - Grant camera permission -> if model fails/times out, verify error message + Retry preserves all form inputs without losing dairy selection.
+3. **Later Enrollment from Profile [MUTATING]:**
+   - After approval, open **Profile -> Account & Biometrics -> Update Face** and enroll 5 quality-checked samples.
+
+### 21.2 Simplified Farmer Dashboard Verification (Read-Only)
+1. Confirm **NO** `Test Face` debug chip appears near the dairy selector.
+2. Confirm **NO** redundant `Face Sensor` quick action card appears at the bottom of Home.
+3. Confirm **NO** duplicate brass `Face Biometrics Not Enrolled` banner crowds the Home screen (enrollment lives cleanly in Profile).
+4. Verify Home shows: Today's Milk Qty (Cow/Buffalo split), Quality (FAT/SNF/CLR when present) & Rate, Khata/Payable Balance, Recent Entries (max 3), and **Latest Bill Status** (status badge + remaining due).
+5. Simulate server failure / offline -> verify explicit error message + Retry appears instead of silently displaying `₹0.00`.
+
+### 21.3 Collection, Bills, Ledger & Payment History Parity (Read-Only)
+1. Pull to refresh on Home, Collection, Bills, and Ledger; verify totals match Backend API / Dairy Admin down to `₹0.00` (including opening balance, feed repayments/returns, advance installment, prior settled payouts, closing balance, and negative balance due-to-dairy).
+2. Switch tabs rapidly -> verify no infinite loading spinner or duplicate API burst on every focus.
+3. Open **Bills** while offline or simulating `500` -> confirm Loading spinner clears and Retry button appears (never showing empty "No bills yet" on error).
+4. Switch accounts / dairies (if multi-membership) -> confirm previous dairy's collection/bill/ledger/support cache is cleared completely.
+
+### 21.4 Localization Check (EN / MR / KN)
+1. Toggle language in **Profile** across **English**, **मराठी**, and **ಕನ್ನಡ**.
+2. Verify all Phase 22 labels (`Skip for Now`, `Latest Bill Status`, `Opening Balance`, `Closing Balance`, `Feed Repayments`, `Feed Returns`, `Advance Installment Due`, `Previous Settled Payouts`, loading/error messages) translate cleanly without clipping or overlap.

@@ -2,12 +2,12 @@ import React, { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowRightLeft, CheckCircle2, ClipboardCheck, Droplet, Plus, RefreshCw, RotateCcw, ShieldAlert } from 'lucide-react'
 import { api } from '@/api'
-import { useAuth } from '@/context/AuthContext'
+import { useAuth, formatDateInTz } from '@/context/AuthContext'
 import { ClayAlert, ClayBadge, ClayButton, ClayCard, ClayInput, ClayModal, ClaySelect, ClayTable, Column } from '@/components/ui'
 import type { MilkBatchInventoryItem, MilkMovementInventoryItem, MilkTankInventoryItem } from '@/types'
 
 export const MilkTankInventoryTab: React.FC = () => {
-  const { user } = useAuth()
+  const { user, timezone } = useAuth()
   const queryClient = useQueryClient()
   const [notice, setNotice] = useState<{ type: 'success' | 'danger'; message: string } | null>(null)
   const [selectedTankId, setSelectedTankId] = useState<string>('')
@@ -24,13 +24,14 @@ export const MilkTankInventoryTab: React.FC = () => {
   })
 
   const [showReceiveModal, setShowReceiveModal] = useState(false)
-  const [receiveDate, setReceiveDate] = useState(new Date().toISOString().slice(0, 10))
+  const [receiveDate, setReceiveDate] = useState(() => formatDateInTz(new Date(), timezone))
   const [receiveShift, setReceiveShift] = useState<'MORNING' | 'EVENING' | 'GENERAL'>('MORNING')
   const [receiveTemp, setReceiveTemp] = useState('4.0')
 
   const [showTransferModal, setShowTransferModal] = useState(false)
   const [transferForm, setTransferForm] = useState({
     sourceTankId: '',
+    sourceBatchId: '',
     destinationTankId: '',
     quantity: '',
     reason: 'Center/Vat balance transfer',
@@ -134,6 +135,7 @@ export const MilkTankInventoryTab: React.FC = () => {
         idempotencyKey: `TRF-UI-${Date.now()}`,
         sourceTankId: transferForm.sourceTankId,
         destinationTankId: transferForm.destinationTankId,
+        sourceBatchId: transferForm.sourceBatchId || null,
         quantity: Number(transferForm.quantity),
         reason: transferForm.reason,
       }),
@@ -338,7 +340,19 @@ export const MilkTankInventoryTab: React.FC = () => {
 
       <ClayModal isOpen={showTransferModal} onClose={() => setShowTransferModal(false)} title="Transfer Milk Between Tanks">
         <div className="space-y-3 text-left">
-          <ClaySelect label="Source Tank" value={transferForm.sourceTankId} onChange={(e) => setTransferForm((p) => ({ ...p, sourceTankId: e.target.value }))} options={tanks.map((t) => ({ label: `${t.tankCode} (${t.availableQuantity} ${t.measurementUnit})`, value: t.id }))} />
+          <ClaySelect label="Source Tank" value={transferForm.sourceTankId} onChange={(e) => setTransferForm((p) => ({ ...p, sourceTankId: e.target.value, sourceBatchId: '' }))} options={tanks.map((t) => ({ label: `${t.tankCode} (${t.availableQuantity} ${t.measurementUnit})`, value: t.id }))} />
+          <ClaySelect
+            label="Source Batch (Recommended — keeps batch balanced)"
+            value={transferForm.sourceBatchId}
+            onChange={(e) => setTransferForm((p) => ({ ...p, sourceBatchId: e.target.value }))}
+            options={[
+              { label: '-- Tank-level transfer (no batch selected) --', value: '' },
+              ...batches.filter((b) => b.tankId === transferForm.sourceTankId && b.usableQuantity > 0).map((b) => ({
+                label: `${b.batchCode} (${b.usableQuantity.toFixed(2)} ${b.measurementUnit})`,
+                value: b.id,
+              })),
+            ]}
+          />
           <ClaySelect label="Destination Tank" value={transferForm.destinationTankId} onChange={(e) => setTransferForm((p) => ({ ...p, destinationTankId: e.target.value }))} options={tanks.map((t) => ({ label: `${t.tankCode} (${t.measurementUnit})`, value: t.id }))} />
           <ClayInput label="Quantity" type="number" step="0.1" value={transferForm.quantity} onChange={(e) => setTransferForm((p) => ({ ...p, quantity: e.target.value }))} />
           <ClayInput label="Reason" value={transferForm.reason} onChange={(e) => setTransferForm((p) => ({ ...p, reason: e.target.value }))} />
@@ -351,7 +365,19 @@ export const MilkTankInventoryTab: React.FC = () => {
 
       <ClayModal isOpen={showActionModal} onClose={() => setShowActionModal(false)} title="Record Wastage or Quality Hold">
         <div className="space-y-3 text-left">
-          <ClaySelect label="Tank" value={actionForm.tankId} onChange={(e) => setActionForm((p) => ({ ...p, tankId: e.target.value }))} options={tanks.map((t) => ({ label: `${t.tankCode} (${t.currentQuantity} ${t.measurementUnit})`, value: t.id }))} />
+          <ClaySelect label="Tank" value={actionForm.tankId} onChange={(e) => setActionForm((p) => ({ ...p, tankId: e.target.value, batchId: '' }))} options={tanks.map((t) => ({ label: `${t.tankCode} (${t.currentQuantity} ${t.measurementUnit})`, value: t.id }))} />
+          <ClaySelect
+            label="Batch (Recommended — keeps batch balanced)"
+            value={actionForm.batchId}
+            onChange={(e) => setActionForm((p) => ({ ...p, batchId: e.target.value }))}
+            options={[
+              { label: '-- Tank-level action (no batch selected) --', value: '' },
+              ...batches.filter((b) => b.tankId === actionForm.tankId && b.availableQuantity > 0).map((b) => ({
+                label: `${b.batchCode} (${b.availableQuantity.toFixed(2)} ${b.measurementUnit})`,
+                value: b.id,
+              })),
+            ]}
+          />
           <ClaySelect label="Action Type" value={actionForm.actionType} onChange={(e) => setActionForm((p) => ({ ...p, actionType: e.target.value as any }))} options={[{ label: 'Wastage / Spillage Loss', value: 'WASTAGE_LOSS' }, { label: 'Quality Hold', value: 'QUALITY_HOLD' }, { label: 'Release Quality Hold', value: 'QUALITY_RELEASE' }, { label: 'Quality Rejection', value: 'QUALITY_REJECT' }]} />
           <ClayInput label="Quantity" type="number" step="0.1" value={actionForm.quantity} onChange={(e) => setActionForm((p) => ({ ...p, quantity: e.target.value }))} />
           <ClayInput label="Audit Reason *" value={actionForm.reason} onChange={(e) => setActionForm((p) => ({ ...p, reason: e.target.value }))} />

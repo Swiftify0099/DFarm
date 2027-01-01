@@ -12,17 +12,17 @@ export const CustomerRegistrationSchema = z.object({
     .max(100),
   mobileNumber: z.string().optional(),
   milkSupplyType: z.enum(['COW', 'BUFFALO', 'BOTH']),
-  biometricConsent: z
-    .boolean()
-    .refine((val) => val === true, 'Explicit biometric consent is mandatory'),
-  faceTemplate: z.object({
-    modelVersion: z.literal('sface_int8_2021dec'),
-    embedding: z
-      .array(z.number())
-      .length(128, 'Face embedding must be exactly 128 dimensions'),
-    confidence: z.number().min(0).max(1),
-    sampleCount: z.number().int().min(1).max(10).optional(),
-  }),
+  biometricConsent: z.boolean().optional(),
+  faceTemplate: z
+    .object({
+      modelVersion: z.literal('sface_int8_2021dec'),
+      embedding: z
+        .array(z.number())
+        .length(128, 'Face embedding must be exactly 128 dimensions'),
+      confidence: z.number().min(0).max(1),
+      sampleCount: z.number().int().min(1).max(10).optional(),
+    })
+    .optional(),
   bankDetails: z
     .object({
       bankName: z.string().optional(),

@@ -410,6 +410,7 @@ export class PostgresDatabase {
             '085_buyer_delivery_addresses.sql',
             '086_buyer_orders_payments_subscriptions.sql',
             '087_central_store_category_images.sql',
+            '088_canonical_billing_and_advance_installments.sql',
         ];
         const possibleDirs = [
             path.resolve(process.cwd(), 'supabase/migrations'),

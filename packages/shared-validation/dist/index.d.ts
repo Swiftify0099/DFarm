@@ -3016,7 +3016,10 @@ export declare const AdvanceRequestSchema: z.ZodObject<{
     requestedAmount: z.ZodNumber;
     reason: z.ZodString;
     recoveryType: z.ZodDefault<z.ZodEnum<["MONTHLY_BILL_DEDUCTION", "INSTALLMENTS", "MANUAL"]>>;
+    accountingMode: z.ZodOptional<z.ZodEnum<["LEGACY_FULL_PRINCIPAL_DEBIT", "INSTALLMENT_SCHEDULE"]>>;
     installmentCount: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+    firstDueDate: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    installmentFrequency: z.ZodOptional<z.ZodEnum<["MONTHLY", "FORTNIGHTLY", "TEN_DAY", "DAILY", "ONE_TIME"]>>;
     advanceDate: z.ZodOptional<z.ZodString>;
     idempotencyKey: z.ZodOptional<z.ZodString>;
 }, "strip", z.ZodTypeAny, {
@@ -3026,7 +3029,10 @@ export declare const AdvanceRequestSchema: z.ZodObject<{
     recoveryType: "MANUAL" | "MONTHLY_BILL_DEDUCTION" | "INSTALLMENTS";
     centerId?: string | undefined;
     idempotencyKey?: string | undefined;
+    accountingMode?: "LEGACY_FULL_PRINCIPAL_DEBIT" | "INSTALLMENT_SCHEDULE" | undefined;
     installmentCount?: number | null | undefined;
+    firstDueDate?: string | null | undefined;
+    installmentFrequency?: "DAILY" | "TEN_DAY" | "MONTHLY" | "FORTNIGHTLY" | "ONE_TIME" | undefined;
     advanceDate?: string | undefined;
 }, {
     reason: string;
@@ -3035,7 +3041,10 @@ export declare const AdvanceRequestSchema: z.ZodObject<{
     centerId?: string | undefined;
     idempotencyKey?: string | undefined;
     recoveryType?: "MANUAL" | "MONTHLY_BILL_DEDUCTION" | "INSTALLMENTS" | undefined;
+    accountingMode?: "LEGACY_FULL_PRINCIPAL_DEBIT" | "INSTALLMENT_SCHEDULE" | undefined;
     installmentCount?: number | null | undefined;
+    firstDueDate?: string | null | undefined;
+    installmentFrequency?: "DAILY" | "TEN_DAY" | "MONTHLY" | "FORTNIGHTLY" | "ONE_TIME" | undefined;
     advanceDate?: string | undefined;
 }>;
 export declare const AdvanceApproveSchema: z.ZodObject<{
@@ -3221,6 +3230,7 @@ export declare const RetailMilkSaleCreateSchema: z.ZodEffects<z.ZodObject<{
     notes: z.ZodNullable<z.ZodOptional<z.ZodString>>;
     sourceTankId: z.ZodNullable<z.ZodOptional<z.ZodString>>;
     sourceBatchId: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    stockBypassReason: z.ZodNullable<z.ZodOptional<z.ZodString>>;
 }, "strip", z.ZodTypeAny, {
     idempotencyKey: string;
     discountAmount: number;
@@ -3257,6 +3267,7 @@ export declare const RetailMilkSaleCreateSchema: z.ZodEffects<z.ZodObject<{
     }[] | undefined;
     sourceTankId?: string | null | undefined;
     sourceBatchId?: string | null | undefined;
+    stockBypassReason?: string | null | undefined;
 }, {
     idempotencyKey: string;
     shift?: "MORNING" | "EVENING" | undefined;
@@ -3293,6 +3304,7 @@ export declare const RetailMilkSaleCreateSchema: z.ZodEffects<z.ZodObject<{
     }[] | undefined;
     sourceTankId?: string | null | undefined;
     sourceBatchId?: string | null | undefined;
+    stockBypassReason?: string | null | undefined;
 }>, {
     idempotencyKey: string;
     discountAmount: number;
@@ -3329,6 +3341,7 @@ export declare const RetailMilkSaleCreateSchema: z.ZodEffects<z.ZodObject<{
     }[] | undefined;
     sourceTankId?: string | null | undefined;
     sourceBatchId?: string | null | undefined;
+    stockBypassReason?: string | null | undefined;
 }, {
     idempotencyKey: string;
     shift?: "MORNING" | "EVENING" | undefined;
@@ -3365,6 +3378,7 @@ export declare const RetailMilkSaleCreateSchema: z.ZodEffects<z.ZodObject<{
     }[] | undefined;
     sourceTankId?: string | null | undefined;
     sourceBatchId?: string | null | undefined;
+    stockBypassReason?: string | null | undefined;
 }>;
 export declare const RetailMilkSalePaymentSchema: z.ZodObject<{
     amount: z.ZodEffects<z.ZodNumber, number, number>;
@@ -3486,6 +3500,7 @@ export declare const RetailMilkSaleCorrectSchema: z.ZodObject<{
         notes: z.ZodNullable<z.ZodOptional<z.ZodString>>;
         sourceTankId: z.ZodNullable<z.ZodOptional<z.ZodString>>;
         sourceBatchId: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+        stockBypassReason: z.ZodNullable<z.ZodOptional<z.ZodString>>;
     }, "strip", z.ZodTypeAny, {
         idempotencyKey: string;
         discountAmount: number;
@@ -3522,6 +3537,7 @@ export declare const RetailMilkSaleCorrectSchema: z.ZodObject<{
         }[] | undefined;
         sourceTankId?: string | null | undefined;
         sourceBatchId?: string | null | undefined;
+        stockBypassReason?: string | null | undefined;
     }, {
         idempotencyKey: string;
         shift?: "MORNING" | "EVENING" | undefined;
@@ -3558,6 +3574,7 @@ export declare const RetailMilkSaleCorrectSchema: z.ZodObject<{
         }[] | undefined;
         sourceTankId?: string | null | undefined;
         sourceBatchId?: string | null | undefined;
+        stockBypassReason?: string | null | undefined;
     }>, {
         idempotencyKey: string;
         discountAmount: number;
@@ -3594,6 +3611,7 @@ export declare const RetailMilkSaleCorrectSchema: z.ZodObject<{
         }[] | undefined;
         sourceTankId?: string | null | undefined;
         sourceBatchId?: string | null | undefined;
+        stockBypassReason?: string | null | undefined;
     }, {
         idempotencyKey: string;
         shift?: "MORNING" | "EVENING" | undefined;
@@ -3630,6 +3648,7 @@ export declare const RetailMilkSaleCorrectSchema: z.ZodObject<{
         }[] | undefined;
         sourceTankId?: string | null | undefined;
         sourceBatchId?: string | null | undefined;
+        stockBypassReason?: string | null | undefined;
     }>;
 }, "strip", z.ZodTypeAny, {
     reason: string;
@@ -3670,6 +3689,7 @@ export declare const RetailMilkSaleCorrectSchema: z.ZodObject<{
         }[] | undefined;
         sourceTankId?: string | null | undefined;
         sourceBatchId?: string | null | undefined;
+        stockBypassReason?: string | null | undefined;
     };
     refundMode?: "CASH" | "ONLINE" | "BANK_TRANSFER" | "UPI" | "CHEQUE" | "LEDGER_CREDIT" | undefined;
 }, {
@@ -3711,6 +3731,7 @@ export declare const RetailMilkSaleCorrectSchema: z.ZodObject<{
         }[] | undefined;
         sourceTankId?: string | null | undefined;
         sourceBatchId?: string | null | undefined;
+        stockBypassReason?: string | null | undefined;
     };
     refundMode?: "CASH" | "ONLINE" | "BANK_TRANSFER" | "UPI" | "CHEQUE" | "LEDGER_CREDIT" | undefined;
 }>;
@@ -3881,6 +3902,7 @@ export declare const BulkDispatchCreateSchema: z.ZodObject<{
     notes: z.ZodNullable<z.ZodOptional<z.ZodString>>;
     sourceTankId: z.ZodNullable<z.ZodOptional<z.ZodString>>;
     sourceBatchId: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    stockBypassReason: z.ZodNullable<z.ZodOptional<z.ZodString>>;
 }, "strip", z.ZodTypeAny, {
     milkCategory: "COW" | "BUFFALO" | "MIXED";
     idempotencyKey: string;
@@ -3896,6 +3918,7 @@ export declare const BulkDispatchCreateSchema: z.ZodObject<{
     clrDensity?: number | null | undefined;
     sourceTankId?: string | null | undefined;
     sourceBatchId?: string | null | undefined;
+    stockBypassReason?: string | null | undefined;
     dispatchDate?: string | undefined;
     dispatchTime?: string | undefined;
     dispatchRateMode?: "MANUAL" | "BUYER_AGREEMENT" | "BUYER_DEFAULT" | undefined;
@@ -3919,6 +3942,7 @@ export declare const BulkDispatchCreateSchema: z.ZodObject<{
     clrDensity?: number | null | undefined;
     sourceTankId?: string | null | undefined;
     sourceBatchId?: string | null | undefined;
+    stockBypassReason?: string | null | undefined;
     dispatchDate?: string | undefined;
     dispatchTime?: string | undefined;
     dispatchRateMode?: "MANUAL" | "BUYER_AGREEMENT" | "BUYER_DEFAULT" | undefined;

@@ -423,6 +423,16 @@ export const buyerApi = {
     const res = await apiClient.get('/buyer/checkouts');
     return Array.isArray(res.data?.data) ? res.data.data : [];
   },
+  async getCheckoutDetail(checkoutId: string): Promise<BuyerCheckoutRecord> {
+    const res = await apiClient.get(`/buyer/checkouts/${encodeURIComponent(checkoutId)}`);
+    return res.data?.data;
+  },
+  async getCheckoutByIdempotencyKey(idempotencyKey: string): Promise<BuyerCheckoutRecord | null> {
+    const res = await apiClient.get(
+      `/buyer/checkouts/by-idempotency/${encodeURIComponent(idempotencyKey)}`
+    );
+    return res.data?.data ?? null;
+  },
   async getOrderDetail(orderId: string): Promise<BuyerSellerOrderRecord> {
     const res = await apiClient.get(`/buyer/orders/${encodeURIComponent(orderId)}`);
     return res.data?.data;

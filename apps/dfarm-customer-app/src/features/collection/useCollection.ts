@@ -62,8 +62,7 @@ export function useCollection(filters?: CollectionFilterParams) {
       }
       return normalized;
     },
-    staleTime: 5000,
-    refetchOnMount: 'always',
+    staleTime: 30000,
   });
 
   const monthlySummaryQuery = useQuery({
@@ -87,21 +86,26 @@ export function useCollection(filters?: CollectionFilterParams) {
         transactionCount: Number(raw.transactionCount ?? 0),
       };
     },
-    staleTime: 10000,
-    refetchOnMount: 'always',
+    staleTime: 60000,
   });
 
   const refetchAll = async () => {
-    await queryClient.invalidateQueries({ queryKey: ['collection'] });
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['collection', 'list', session?.dairyId, session?.customerId] }),
+      queryClient.invalidateQueries({ queryKey: ['collection', 'monthly-summary', session?.dairyId, session?.customerId] }),
+    ]);
   };
 
   return {
     collections: collectionListQuery.data || [],
     isLoadingCollections: collectionListQuery.isLoading,
     isRefetchingCollections: collectionListQuery.isRefetching,
+    isErrorCollections: collectionListQuery.isError,
+    collectionsError: collectionListQuery.error,
     refetchCollections: collectionListQuery.refetch,
     monthlySummary: monthlySummaryQuery.data,
     isLoadingSummary: monthlySummaryQuery.isLoading,
+    isErrorSummary: monthlySummaryQuery.isError,
     refetchSummary: monthlySummaryQuery.refetch,
     refetchAll,
   };

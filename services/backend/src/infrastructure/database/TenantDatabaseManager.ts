@@ -9,6 +9,11 @@ import { db as defaultControlPlaneDb, registerPgMemSqlFunctions } from './Postgr
 import { CredentialEncryption } from '../security/CredentialEncryption.js';
 import { MigrationRunner } from './MigrationRunner.js';
 import { isPostgresConnectionError } from '../../shared/errors/postgres-error.js';
+import {
+  DairyArtifactCleanupService,
+  type BillingStatementRef,
+  type DairyArtifactCleanupResult,
+} from '../../application/services/DairyArtifactCleanupService.js';
 
 export interface IDatabaseClient {
   query<T extends pg.QueryResultRow = any>(text: string, params?: any[]): Promise<pg.QueryResult<T>>;
@@ -1399,13 +1404,16 @@ export class TenantDatabaseManager {
    */
   public async deprovisionTenantDatabase(
     dairyId: string,
-    _options: { force?: boolean } = {}
+    _options: { force?: boolean; storageRoot?: string; skipSupabaseStorage?: boolean } = {}
   ): Promise<{
     success: boolean;
     dairyId: string;
     databaseName?: string;
     deprovisionedAt: string;
     details: string;
+    droppedDbNames?: string[];
+    deletedRecords?: Record<string, number>;
+    removedFiles?: DairyArtifactCleanupResult;
   }> {
     if (this.isPlatformFederationDairy(dairyId)) {
       const forbiddenErr: any = new Error(
@@ -1471,7 +1479,10 @@ export class TenantDatabaseManager {
 
         // 2. Physical Database Drop (no pg_terminate_backend, no DROP DATABASE ... WITH (FORCE))
         // Also discover orphaned tenant databases matching this dairyId when dairy_database_mappings is missing.
+        // Before dropping, collect monthly_bills references best-effort so billing statement PDFs are also removed.
         const droppedDbNames: string[] = [];
+        const billingStatements: BillingStatementRef[] = [];
+        const extraStorageKeys: string[] = [];
         if (
           mapping?.resourceType !== 'ISOLATED_TEST_INSTANCE' &&
           (!this.isTestEnvironment() || process.env['TEST_REAL_POSTGRES'] === '1')
@@ -1541,11 +1552,12 @@ export class TenantDatabaseManager {
                 throw unsafeErr;
               }
 
-              const activityRes = await maintenanceClient.query(
+              // Check connections first so we only scan billing PDFs on an idle database
+              const preActivityRes = await maintenanceClient.query(
                 `SELECT COUNT(*)::int AS cnt FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid();`,
                 [targetDbName]
               );
-              const activeCount = Number(activityRes.rows[0]?.cnt || 0);
+              let activeCount = Number(preActivityRes.rows[0]?.cnt || 0);
               if (activeCount > 0) {
                 const busyErr: any = new Error(
                   `Physical tenant database '${targetDbName}' still has ${activeCount} active connection(s); refusing drop`
@@ -1553,6 +1565,76 @@ export class TenantDatabaseManager {
                 busyErr.statusCode = 409;
                 busyErr.code = 'TENANT_DATABASE_BUSY';
                 throw busyErr;
+              }
+
+              // Best-effort discovery of billing statement PDFs belonging to this tenant before dropping DB
+              let scanClient: pg.Client | null = null;
+              let didScan = false;
+              try {
+                const scanUrl = new URL(maintenanceUrl);
+                scanUrl.pathname = `/${targetDbName}`;
+                scanClient = new pg.Client({
+                  connectionString: scanUrl.toString(),
+                  connectionTimeoutMillis: Math.min(config.TENANT_POOL_CONNECTION_TIMEOUT_MS || 10000, 10000),
+                  statement_timeout: 5000,
+                  ssl: this.getSslConfig(scanUrl.toString()),
+                });
+                scanClient.on('error', () => {});
+                await scanClient.connect();
+                didScan = true;
+                const hasBills = await scanClient.query(`SELECT to_regclass('public.monthly_bills') AS oid;`);
+                if (hasBills.rows?.[0]?.oid) {
+                  const colRes = await scanClient.query(
+                    `SELECT column_name FROM information_schema.columns
+                     WHERE table_schema = 'public' AND table_name = 'monthly_bills' AND column_name = 'pdf_storage_path';`
+                  );
+                  const hasPdfCol = colRes.rows.length > 0;
+                  const billsRes = await scanClient.query(
+                    hasPdfCol
+                      ? `SELECT id, pdf_storage_path FROM monthly_bills;`
+                      : `SELECT id FROM monthly_bills;`
+                  );
+                  for (const row of billsRes.rows || []) {
+                    if (row?.id) {
+                      billingStatements.push({
+                        billId: String(row.id),
+                        storagePath: hasPdfCol ? row.pdf_storage_path : null,
+                      });
+                    }
+                  }
+                }
+              } catch (scanErr: any) {
+                logger.warn(
+                  { dairyId, dbName: targetDbName, error: scanErr?.message },
+                  'Skipping pre-drop billing statement discovery for tenant database'
+                );
+              } finally {
+                if (scanClient) {
+                  try {
+                    await scanClient.end();
+                  } catch {}
+                }
+              }
+
+              // Wait briefly if our own short-lived scan session is still draining on the pooler
+              if (didScan) {
+                for (let attempt = 0; attempt < 6; attempt++) {
+                  const actRes = await maintenanceClient.query(
+                    `SELECT COUNT(*)::int AS cnt FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid();`,
+                    [targetDbName]
+                  );
+                  activeCount = Number(actRes.rows[0]?.cnt || 0);
+                  if (activeCount === 0) break;
+                  await new Promise((resolve) => setTimeout(resolve, 250));
+                }
+                if (activeCount > 0) {
+                  const busyErr: any = new Error(
+                    `Physical tenant database '${targetDbName}' still has ${activeCount} active connection(s); refusing drop`
+                  );
+                  busyErr.statusCode = 409;
+                  busyErr.code = 'TENANT_DATABASE_BUSY';
+                  throw busyErr;
+                }
               }
 
               await maintenanceClient.query(`DROP DATABASE IF EXISTS "${targetDbName}";`);
@@ -1580,8 +1662,27 @@ export class TenantDatabaseManager {
         }
 
         // 3. Central Control-Plane Database Cleanup (atomic transaction in FK-safe order)
+        // Strictly preserves global_customer_identities and other dairies' memberships.
+        const deletedRecords: Record<string, number> = {};
         try {
           await controlDb.withTransaction(async (client) => {
+            const tableExists = async (tableName: string): Promise<boolean> => {
+              const res = await client.query(
+                `SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name = $1 LIMIT 1;`,
+                [tableName]
+              );
+              return (res.rows?.length || 0) > 0;
+            };
+            const recordCount = (key: string, res: any) => {
+              const cnt = Number(res?.rowCount ?? res?.rows?.length ?? 0);
+              if (cnt > 0) deletedRecords[key] = (deletedRecords[key] || 0) + cnt;
+            };
+            const deleteIfExists = async (tableName: string, sql: string, params: any[]) => {
+              if (!(await tableExists(tableName))) return;
+              const res = await client.query(sql, params);
+              recordCount(tableName, res);
+            };
+
             const orgUsersRes = await client.query(
               `SELECT id FROM users WHERE organization_id = $1;`,
               [dairyId]
@@ -1590,45 +1691,333 @@ export class TenantDatabaseManager {
               .map((r: any) => r.id)
               .filter((id: unknown): id is string => typeof id === 'string' && id.length > 0);
 
+            const hasCentersTable = await tableExists('dairy_centers');
+            let orgCenterIds: string[] = [];
+            if (hasCentersTable) {
+              const orgCentersRes = await client.query(
+                `SELECT id FROM dairy_centers WHERE organization_id = $1;`,
+                [dairyId]
+              );
+              orgCenterIds = (orgCentersRes.rows || [])
+                .map((r: any) => r.id)
+                .filter((id: unknown): id is string => typeof id === 'string' && id.length > 0);
+            }
+
+            // Collect storage keys from central rows before deleting them
+            if (await tableExists('dairy_support_ticket_attachments')) {
+              const attRes = await client.query(
+                `SELECT storage_key FROM dairy_support_ticket_attachments WHERE organization_id = $1 AND storage_key IS NOT NULL;`,
+                [dairyId]
+              );
+              for (const row of attRes.rows || []) {
+                if (typeof row?.storage_key === 'string') extraStorageKeys.push(row.storage_key);
+              }
+            }
+            if (await tableExists('dairy_store_products')) {
+              const prodImgRes = await client.query(
+                `SELECT image_storage_key FROM dairy_store_products WHERE organization_id = $1 AND image_storage_key IS NOT NULL;`,
+                [dairyId]
+              );
+              for (const row of prodImgRes.rows || []) {
+                if (typeof row?.image_storage_key === 'string') extraStorageKeys.push(row.image_storage_key);
+              }
+            }
+
             // Remove onboarding invitations referencing this dairy or its users first
             // (dairy_admin_invitations enforces ON DELETE RESTRICT on both dairy_id and admin_id)
             if (orgUserIds.length > 0) {
-              await client.query(
-                `DELETE FROM dairy_admin_invitations WHERE dairy_id = $1 OR admin_id = ANY($2::uuid[]);`,
-                [dairyId, orgUserIds]
+              recordCount(
+                'dairy_admin_invitations',
+                await client.query(
+                  `DELETE FROM dairy_admin_invitations WHERE dairy_id = $1 OR admin_id = ANY($2::uuid[]);`,
+                  [dairyId, orgUserIds]
+                )
               );
             } else {
-              await client.query(
-                `DELETE FROM dairy_admin_invitations WHERE dairy_id = $1;`,
-                [dairyId]
+              recordCount(
+                'dairy_admin_invitations',
+                await client.query(
+                  `DELETE FROM dairy_admin_invitations WHERE dairy_id = $1;`,
+                  [dairyId]
+                )
               );
             }
 
-            await client.query(
-              `DELETE FROM customer_dairy_memberships WHERE organization_id = $1;`,
+            // Support helpdesk records if present in central DB
+            await deleteIfExists(
+              'dairy_support_ticket_attachments',
+              `DELETE FROM dairy_support_ticket_attachments WHERE organization_id = $1;`,
               [dairyId]
             );
-            await client.query(
-              `DELETE FROM dairy_database_mappings WHERE dairy_id = $1;`,
+            await deleteIfExists(
+              'dairy_support_ticket_notifications',
+              `DELETE FROM dairy_support_ticket_notifications WHERE organization_id = $1;`,
+              [dairyId]
+            );
+            await deleteIfExists(
+              'dairy_support_ticket_comments',
+              `DELETE FROM dairy_support_ticket_comments WHERE organization_id = $1;`,
+              [dairyId]
+            );
+            await deleteIfExists(
+              'dairy_support_ticket_assignment_history',
+              `DELETE FROM dairy_support_ticket_assignment_history WHERE organization_id = $1;`,
+              [dairyId]
+            );
+            await deleteIfExists(
+              'dairy_support_tickets',
+              `DELETE FROM dairy_support_tickets WHERE organization_id = $1;`,
+              [dairyId]
+            );
+
+            // Buyer commerce & subscription records scoped to this dairy (if tables exist)
+            const hasSellerOrders = await tableExists('buyer_seller_orders');
+            const hasCheckouts = await tableExists('buyer_checkouts');
+            const hasBuyerSubs = await tableExists('buyer_subscriptions');
+            if (hasSellerOrders) {
+              await deleteIfExists(
+                'buyer_refunds',
+                `DELETE FROM buyer_refunds WHERE seller_order_id IN (SELECT id FROM buyer_seller_orders WHERE organization_id = $1);`,
+                [dairyId]
+              );
+            }
+            await deleteIfExists(
+              'buyer_payment_allocations',
+              `DELETE FROM buyer_payment_allocations WHERE organization_id = $1;`,
+              [dairyId]
+            );
+            if (hasSellerOrders) {
+              await deleteIfExists(
+                'buyer_order_status_history',
+                `DELETE FROM buyer_order_status_history WHERE seller_order_id IN (SELECT id FROM buyer_seller_orders WHERE organization_id = $1);`,
+                [dairyId]
+              );
+              await deleteIfExists(
+                'buyer_order_items',
+                `DELETE FROM buyer_order_items WHERE seller_order_id IN (SELECT id FROM buyer_seller_orders WHERE organization_id = $1);`,
+                [dairyId]
+              );
+            }
+            await deleteIfExists(
+              'buyer_inventory_reservations',
+              `DELETE FROM buyer_inventory_reservations WHERE organization_id = $1;`,
+              [dairyId]
+            );
+            if (hasBuyerSubs) {
+              await deleteIfExists(
+                'buyer_subscription_executions',
+                `DELETE FROM buyer_subscription_executions WHERE subscription_id IN (SELECT id FROM buyer_subscriptions WHERE organization_id = $1);`,
+                [dairyId]
+              );
+            }
+            await deleteIfExists(
+              'buyer_subscriptions',
+              `DELETE FROM buyer_subscriptions WHERE organization_id = $1;`,
+              [dairyId]
+            );
+            await deleteIfExists(
+              'buyer_notification_outbox',
+              `DELETE FROM buyer_notification_outbox WHERE recipient_org_id = $1;`,
+              [dairyId]
+            );
+            if (hasSellerOrders) {
+              recordCount(
+                'buyer_seller_orders',
+                await client.query(`DELETE FROM buyer_seller_orders WHERE organization_id = $1;`, [dairyId])
+              );
+            }
+            if (hasCheckouts) {
+              await deleteIfExists(
+                'buyer_payment_transactions',
+                `DELETE FROM buyer_payment_transactions WHERE checkout_id IN (SELECT id FROM buyer_checkouts WHERE organization_id = $1);`,
+                [dairyId]
+              );
+              recordCount(
+                'buyer_checkouts',
+                await client.query(`DELETE FROM buyer_checkouts WHERE organization_id = $1;`, [dairyId])
+              );
+            }
+            await deleteIfExists(
+              'buyer_seller_delivery_policies',
+              `DELETE FROM buyer_seller_delivery_policies WHERE organization_id = $1;`,
+              [dairyId]
+            );
+            await deleteIfExists(
+              'buyer_delivery_addresses',
+              `DELETE FROM buyer_delivery_addresses WHERE organization_id = $1;`,
+              [dairyId]
+            );
+            await deleteIfExists(
+              'customer_buyer_membership_audit_events',
+              `DELETE FROM customer_buyer_membership_audit_events WHERE organization_id = $1;`,
+              [dairyId]
+            );
+            await deleteIfExists(
+              'customer_buyer_memberships',
+              `DELETE FROM customer_buyer_memberships WHERE organization_id = $1;`,
+              [dairyId]
+            );
+
+            // Dairy store catalog & stock movements
+            await deleteIfExists(
+              'dairy_store_stock_movements',
+              `DELETE FROM dairy_store_stock_movements WHERE organization_id = $1;`,
+              [dairyId]
+            );
+            await deleteIfExists(
+              'dairy_store_products',
+              `DELETE FROM dairy_store_products WHERE organization_id = $1;`,
+              [dairyId]
+            );
+            await deleteIfExists(
+              'dairy_store_categories',
+              `DELETE FROM dairy_store_categories WHERE organization_id = $1;`,
+              [dairyId]
+            );
+
+            // Customer memberships for this dairy ONLY (global_customer_identities preserved)
+            recordCount(
+              'customer_dairy_memberships',
+              await client.query(
+                `DELETE FROM customer_dairy_memberships WHERE organization_id = $1;`,
+                [dairyId]
+              )
+            );
+            recordCount(
+              'dairy_database_mappings',
+              await client.query(
+                `DELETE FROM dairy_database_mappings WHERE dairy_id = $1;`,
+                [dairyId]
+              )
+            );
+
+            // Dairy profile, configuration, bank, support session, AMC, alerts, and hardware assignment records
+            await deleteIfExists(
+              'dairy_measurement_configs',
+              `DELETE FROM dairy_measurement_configs WHERE organization_id = $1;`,
+              [dairyId]
+            );
+            await deleteIfExists(
+              'dairy_bank_details',
+              `DELETE FROM dairy_bank_details WHERE organization_id = $1;`,
+              [dairyId]
+            );
+            await deleteIfExists(
+              'support_diagnostic_sessions',
+              `DELETE FROM support_diagnostic_sessions WHERE dairy_id = $1;`,
+              [dairyId]
+            );
+            await deleteIfExists(
+              'hardware_assignment_history',
+              `DELETE FROM hardware_assignment_history WHERE dairy_id = $1;`,
+              [dairyId]
+            );
+            if (await tableExists('central_hardware_inventory')) {
+              const hwRes = await client.query(
+                `UPDATE central_hardware_inventory
+                 SET assigned_dairy_id = NULL,
+                     assigned_at = NULL,
+                     status = CASE WHEN status = 'ASSIGNED' THEN 'AVAILABLE' ELSE status END,
+                     updated_at = NOW()
+                 WHERE assigned_dairy_id = $1;`,
+                [dairyId]
+              );
+              recordCount('central_hardware_inventory_unassigned', hwRes);
+            }
+            await deleteIfExists(
+              'amc_subscriptions',
+              `DELETE FROM amc_subscriptions WHERE dairy_id = $1;`,
+              [dairyId]
+            );
+            await deleteIfExists(
+              'platform_alerts',
+              `DELETE FROM platform_alerts WHERE dairy_id = $1;`,
               [dairyId]
             );
 
             if (orgUserIds.length > 0) {
-              await client.query(
-                `DELETE FROM user_center_assignments WHERE user_id = ANY($1::uuid[]);`,
-                [orgUserIds]
+              recordCount(
+                'user_center_assignments',
+                await client.query(
+                  `DELETE FROM user_center_assignments WHERE user_id = ANY($1::uuid[]);`,
+                  [orgUserIds]
+                )
+              );
+            }
+            if (orgCenterIds.length > 0) {
+              recordCount(
+                'user_center_assignments',
+                await client.query(
+                  `DELETE FROM user_center_assignments WHERE center_id = ANY($1::uuid[]);`,
+                  [orgCenterIds]
+                )
               );
             }
 
-            await client.query(
-              `DELETE FROM users WHERE organization_id = $1;`,
-              [dairyId]
+            recordCount(
+              'users',
+              await client.query(
+                `DELETE FROM users WHERE organization_id = $1;`,
+                [dairyId]
+              )
             );
 
+            if (hasCentersTable) {
+              recordCount(
+                'dairy_centers',
+                await client.query(
+                  `DELETE FROM dairy_centers WHERE organization_id = $1;`,
+                  [dairyId]
+                )
+              );
+            }
+
+            // Release unique code & name and scrub dairy profile/PII while keeping INACTIVE/DEL_* tombstone
             const releasedCode = `DEL_${dairyId.replace(/-/g, '').slice(0, 16)}`;
+            const tombstoneName = `Deprovisioned Dairy ${releasedCode}`;
+            const orgColsRes = await client.query(
+              `SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'organizations';`
+            );
+            const existingCols = new Set<string>(
+              (orgColsRes.rows || []).map((r: any) => String(r.column_name || '').toLowerCase())
+            );
+            const setClauses: string[] = [`status = 'INACTIVE'`, `code = $2`];
+            const updateParams: any[] = [dairyId, releasedCode];
+            if (existingCols.has('name')) {
+              updateParams.push(tombstoneName);
+              setClauses.push(`name = $${updateParams.length}`);
+            }
+            const nullIfExists = [
+              'activated_at',
+              'latitude',
+              'longitude',
+              'formatted_address',
+              'place_id',
+              'address_line1',
+              'village_locality',
+              'city',
+              'business_phone',
+              'business_email',
+              'location_updated_at',
+            ];
+            for (const col of nullIfExists) {
+              if (existingCols.has(col)) setClauses.push(`${col} = NULL`);
+            }
+            for (const col of ['district', 'state', 'postal_code']) {
+              if (existingCols.has(col)) setClauses.push(`${col} = ''`);
+            }
+            if (existingCols.has('primary_admin_activated')) {
+              setClauses.push(`primary_admin_activated = FALSE`);
+            }
+            if (existingCols.has('has_own_shop')) {
+              setClauses.push(`has_own_shop = FALSE`);
+            }
+            if (existingCols.has('updated_at')) {
+              setClauses.push(`updated_at = NOW()`);
+            }
             await client.query(
-              `UPDATE organizations SET status = 'INACTIVE', code = $2, updated_at = NOW() WHERE id = $1;`,
-              [dairyId, releasedCode]
+              `UPDATE organizations SET ${setClauses.join(', ')} WHERE id = $1;`,
+              updateParams
             );
           });
         } catch (err: any) {
@@ -1662,20 +2051,35 @@ export class TenantDatabaseManager {
           throw wrapped;
         }
 
-        // 4. Clean in-memory tracking only after full deprovisioning succeeded
+        // 4. Clean up uploaded files (Supabase Storage + local disk) after DB commit succeeded
+        const removedFiles = await DairyArtifactCleanupService.cleanupDairyArtifacts({
+          dairyId,
+          billingStatements,
+          extraStorageKeys,
+          storageRoot: _options.storageRoot,
+          skipSupabaseStorage: _options.skipSupabaseStorage,
+        });
+
+        // 5. Clean in-memory tracking only after full deprovisioning succeeded
         this.tenantMappings.delete(dairyId);
 
-        logger.info({ dairyId, dbName, droppedDbNames }, 'Tenant database deprovisioning completed successfully.');
+        logger.info(
+          { dairyId, dbName, droppedDbNames, deletedRecords, removedFiles },
+          'Tenant database deprovisioning completed successfully.'
+        );
 
         return {
           success: true,
           dairyId,
           databaseName: dbName,
           deprovisionedAt: now,
+          droppedDbNames,
+          deletedRecords,
+          removedFiles,
           details:
             droppedDbNames.length > 0
-              ? `Physical database ${droppedDbNames.join(', ')} dropped and central memberships cleaned up.`
-              : `Central records and memberships cleaned up (no physical database present for ${dbName}).`,
+              ? `Physical database ${droppedDbNames.join(', ')} dropped, ${removedFiles.localFilesRemoved + removedFiles.supabaseObjectsRemoved} file(s) removed, and central dairy profiles/memberships cleaned up.`
+              : `Central dairy profiles/memberships cleaned up and ${removedFiles.localFilesRemoved + removedFiles.supabaseObjectsRemoved} file(s) removed (no physical database present for ${dbName}).`,
         };
       } catch (err: any) {
         const failedMapping: TenantDatabaseMapping = {
@@ -2081,6 +2485,7 @@ export class TenantDatabaseManager {
       '079_rate_chart_ocr_jobs.sql',
       '080_ekomilk_calibration_tickets_and_profiles.sql',
       '083_dairy_store_products.sql',
+      '088_canonical_billing_and_advance_installments.sql',
     ];
 
     const possibleDirs = [

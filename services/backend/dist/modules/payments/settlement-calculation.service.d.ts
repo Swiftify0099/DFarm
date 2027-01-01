@@ -1,5 +1,6 @@
 import type pg from 'pg';
 import type { AuthContext } from '../../middleware/authenticate.js';
+import { type CanonicalAccountingWarning } from '../billing/canonical-accounting.service.js';
 export interface CalculationPeriodParams {
     organizationId: string;
     centerId?: string | null;
@@ -27,15 +28,28 @@ export interface FarmerPayableItem {
     grossMilkAmount: number;
     milkQuantityLiters: number;
     collectionCount: number;
+    feedPurchaseDebits: number;
+    feedRepaymentCredits: number;
+    feedReturnCredits: number;
+    feedNetDebit: number;
+    advanceInstallmentDebits: number;
+    legacyAdvanceDebits: number;
     deductionsAmount: number;
     adjustmentsCredit: number;
     adjustmentsDebit: number;
     alreadyPaidAmount: number;
     pendingReservedAmount: number;
+    closingBalance: number;
+    grossNetPayableAmount: number;
+    amountDueToDairy: number;
+    isNegativeBalance: boolean;
     netPayableAmount: number;
     remainingBalance: number;
     sourceLedgerTransactionIds: string[];
     sourceCollectionIds: string[];
+    sourceInstallmentIds: string[];
+    warnings: CanonicalAccountingWarning[];
+    reconciliationErrors: CanonicalAccountingWarning[];
 }
 export interface CentreTotalSummary {
     centerId: string;

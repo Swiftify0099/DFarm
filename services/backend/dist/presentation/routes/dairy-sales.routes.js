@@ -389,7 +389,7 @@ dairySalesRoutes.get('/retail/:saleId', authenticate, requirePermission('sales:r
         const organizationId = resolveSalesOrgId(req, res);
         if (!organizationId)
             return;
-        const detail = await retailAndBulkMilkSalesService.getRetailSaleDetail(organizationId, String(req.params['saleId']));
+        const detail = await retailAndBulkMilkSalesService.getRetailSaleDetail(organizationId, String(req.params['saleId']), buildSalesActor(req));
         res.json({ success: true, data: detail });
     }
     catch (err) {
@@ -676,7 +676,7 @@ dairySalesRoutes.get('/bulk-dispatch/:dispatchId', authenticate, requirePermissi
         const organizationId = resolveSalesOrgId(req, res);
         if (!organizationId)
             return;
-        const detail = await retailAndBulkMilkSalesService.getBulkDispatchDetail(organizationId, String(req.params['dispatchId']));
+        const detail = await retailAndBulkMilkSalesService.getBulkDispatchDetail(organizationId, String(req.params['dispatchId']), buildSalesActor(req));
         res.json({ success: true, data: detail });
     }
     catch (err) {

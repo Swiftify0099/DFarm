@@ -1116,7 +1116,10 @@ export const AdvanceRequestSchema = z.object({
     requestedAmount: z.number().positive('Requested amount must be greater than 0').max(1000000),
     reason: z.string().trim().min(3, 'Reason must be at least 3 characters').max(500),
     recoveryType: z.enum(['MONTHLY_BILL_DEDUCTION', 'INSTALLMENTS', 'MANUAL']).default('MONTHLY_BILL_DEDUCTION'),
+    accountingMode: z.enum(['LEGACY_FULL_PRINCIPAL_DEBIT', 'INSTALLMENT_SCHEDULE']).optional(),
     installmentCount: z.number().int().min(1).max(60).optional().nullable(),
+    firstDueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
+    installmentFrequency: z.enum(['MONTHLY', 'FORTNIGHTLY', 'TEN_DAY', 'DAILY', 'ONE_TIME']).optional(),
     advanceDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
     idempotencyKey: z.string().trim().min(4).max(128).optional(),
 });
@@ -1227,6 +1230,7 @@ export const RetailMilkSaleCreateSchema = z
     notes: z.string().trim().max(500).optional().nullable(),
     sourceTankId: z.string().uuid().optional().nullable(),
     sourceBatchId: z.string().uuid().optional().nullable(),
+    stockBypassReason: z.string().trim().min(5).max(300).optional().nullable(),
 })
     .superRefine((val, ctx) => {
     const hasItems = Array.isArray(val.items) && val.items.length > 0;
@@ -1357,6 +1361,7 @@ export const BulkDispatchCreateSchema = z.object({
     notes: z.string().trim().max(500).optional().nullable(),
     sourceTankId: z.string().uuid().optional().nullable(),
     sourceBatchId: z.string().uuid().optional().nullable(),
+    stockBypassReason: z.string().trim().min(5).max(300).optional().nullable(),
 });
 export const BulkDispatchReceiveSchema = z.object({
     acceptedQuantityLiters: z

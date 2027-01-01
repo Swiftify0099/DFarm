@@ -53,13 +53,77 @@ export function normalizeDairyBill(raw: any, defaults: Partial<DairyBill> = {}):
     0,
   )
 
+  const feedPurchasesDebit = toFiniteNumber(
+    source.feedPurchasesDebit ?? source.feed_purchases_debit ?? defaults.feedPurchasesDebit,
+    toFiniteNumber(source.totalFeedDeduction ?? source.feedDeductions ?? defaults.totalFeedDeduction, 0),
+  )
+
+  const feedRepaymentCredits = toFiniteNumber(
+    source.feedRepaymentCredits ?? source.feed_repayment_credits ?? defaults.feedRepaymentCredits,
+    0,
+  )
+
+  const feedReturnCredits = toFiniteNumber(
+    source.feedReturnCredits ?? source.feed_return_credits ?? defaults.feedReturnCredits,
+    0,
+  )
+
+  const feedNetDebit = toFiniteNumber(
+    source.feedNetDebit ?? source.feed_net_debit ?? defaults.feedNetDebit,
+    Math.round((feedPurchasesDebit - feedRepaymentCredits - feedReturnCredits) * 100) / 100,
+  )
+
   const totalFeedDeduction = toFiniteNumber(
-    source.totalFeedDeduction ??
+    source.feedNetDebit ??
+      source.feed_net_debit ??
+      (source.feedRepaymentCredits !== undefined || source.feedReturnCredits !== undefined
+        ? feedNetDebit
+        : undefined) ??
+      source.totalFeedDeduction ??
+      source.feedDeductions ??
       source.feedPurchasesDebit ??
       source.feed_purchases_debit ??
-      source.feedDeductions ??
       defaults.totalFeedDeduction,
     0,
+  )
+
+  const openingBalance = toFiniteNumber(
+    source.openingBalance ?? source.opening_balance ?? defaults.openingBalance,
+    0,
+  )
+
+  const closingBalance = toFiniteNumber(
+    source.closingBalance ?? source.closing_balance ?? defaults.closingBalance,
+    toFiniteNumber(source.netPayableAmount ?? source.net_payable_amount ?? defaults.netPayableAmount, 0),
+  )
+
+  const advanceInstallmentDebit = toFiniteNumber(
+    source.advanceInstallmentDebit ?? source.advance_installment_debit ?? defaults.advanceInstallmentDebit,
+    0,
+  )
+
+  const advancesDebit = toFiniteNumber(
+    source.advancesDebit ?? source.advances_debit ?? defaults.advancesDebit,
+    0,
+  )
+
+  const settledPayoutsAmount = toFiniteNumber(
+    source.settledPayoutsAmount ?? source.settled_payouts_amount ?? defaults.settledPayoutsAmount,
+    0,
+  )
+
+  const pendingPayoutReservations = toFiniteNumber(
+    source.pendingPayoutReservations ?? source.pending_payout_reservations ?? defaults.pendingPayoutReservations,
+    0,
+  )
+
+  const amountDueToDairy = toFiniteNumber(
+    source.amountDueToDairy ?? source.amount_due_to_dairy ?? defaults.amountDueToDairy,
+    Math.max(0, -closingBalance),
+  )
+
+  const isNegativeBalance = Boolean(
+    source.isNegativeBalance ?? source.is_negative_balance ?? closingBalance < 0,
   )
 
   const otherAdjustments = toFiniteNumber(
@@ -131,6 +195,18 @@ export function normalizeDairyBill(raw: any, defaults: Partial<DairyBill> = {}):
     totalMilkVolumeLiters,
     totalMilkAmount,
     totalFeedDeduction,
+    openingBalance,
+    closingBalance,
+    feedPurchasesDebit,
+    feedRepaymentCredits,
+    feedReturnCredits,
+    feedNetDebit,
+    advanceInstallmentDebit,
+    advancesDebit,
+    settledPayoutsAmount,
+    pendingPayoutReservations,
+    amountDueToDairy,
+    isNegativeBalance,
     otherAdjustments,
     netPayableAmount,
     amountPaid,

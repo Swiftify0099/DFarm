@@ -104,6 +104,7 @@ export const MIGRATION_MANIFEST: MigrationManifestEntry[] = [
   { version: '085', filename: '085_buyer_delivery_addresses.sql', target: MigrationTarget.CONTROL_PLANE, description: 'Additive control-plane buyer_delivery_addresses table scoped to global_customer_id + buyer_membership_id + organization_id with soft delete and service_role-only RLS' },
   { version: '086', filename: '086_buyer_orders_payments_subscriptions.sql', target: MigrationTarget.CONTROL_PLANE, description: 'Additive control-plane Buyer checkout, multi-seller orders, delivery policies, atomic reservations, payment transactions/allocations, webhook replay guard, refunds, subscriptions, and notification outbox with service_role-only RLS' },
   { version: '087', filename: '087_central_store_category_images.sql', target: MigrationTarget.CONTROL_PLANE, description: 'Additive control-plane category image storage metadata columns on central_store_categories for Super Admin-managed product categories' },
+  { version: '088', filename: '088_canonical_billing_and_advance_installments.sql', target: MigrationTarget.TENANT_OPERATIONAL, description: 'Canonical billing breakdown columns, DAILY cycle guard, feed repayment/return bill item types, and customer_advance_installments schedule & advance_receivable_entries double-entry journal' },
 ];
 
 export const MIGRATION_FILES: string[] = MIGRATION_MANIFEST

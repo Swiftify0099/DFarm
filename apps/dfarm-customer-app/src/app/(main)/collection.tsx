@@ -11,7 +11,7 @@ import {
   Alert,
   ActivityIndicator,
 } from 'react-native';
-import { useFocusEffect, useRouter } from 'expo-router';
+import { useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import {
   DFARM_COLORS,
@@ -151,12 +151,6 @@ export default function CollectionHistoryScreen() {
   const { profile } = useProfile();
   const { unreadAlertsCount } = useMobileDevices(Boolean(session?.token));
   const realtimeState = useRealtimeStatusStore((s) => s.connectionState);
-
-  useFocusEffect(
-    useCallback(() => {
-      refetchAll();
-    }, [refetchAll])
-  );
 
   // Authoritative aggregation (Cow/Buffalo & Morning/Evening separated, mixed units never summed)
   const filteredAgg = useMemo(() => aggregateMilkRecords(collections), [collections]);

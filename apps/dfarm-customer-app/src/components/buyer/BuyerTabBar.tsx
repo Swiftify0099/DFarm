@@ -38,6 +38,7 @@ const HIDE_TAB_BAR_ON_ROUTES = new Set([
   'product/[source]/[id]',
   'addresses',
   'checkout',
+  'order-success',
   'notifications',
   'subscriptions',
 ]);

@@ -321,7 +321,7 @@ export function normalizeApiClientError(error: any, defaultBaseUrl: string = API
       customError.code = 'REQUEST_TIMEOUT';
       customError.failureCategory = 'TIMEOUT';
       customError.isRetryable = false;
-      customError.message = `Connection timed out (${customError.baseURL}${customError.endpoint || ''}). Please check your registration status before retrying.`;
+      customError.message = `Connection timed out (${customError.baseURL}${customError.endpoint || ''}). Please check your latest status before retrying.`;
     } else {
       customError.code = 'FACE_API_UNREACHABLE';
       customError.failureCategory = 'NETWORK';

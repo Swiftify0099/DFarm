@@ -205,6 +205,9 @@ export const PaymentRegister: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['paymentRecords'] })
       queryClient.invalidateQueries({ queryKey: ['paymentOverview'] })
       queryClient.invalidateQueries({ queryKey: ['payableCustomers'] })
+      queryClient.invalidateQueries({ queryKey: ['dairyBills'] })
+      queryClient.invalidateQueries({ queryKey: ['dairyBillDetail'] })
+      queryClient.invalidateQueries({ queryKey: ['ledgerEntries'] })
       setShowRecordModal(false)
       setPayAmount('')
       setPayRef('')
@@ -229,6 +232,9 @@ export const PaymentRegister: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['paymentRecords'] })
       queryClient.invalidateQueries({ queryKey: ['paymentOverview'] })
       queryClient.invalidateQueries({ queryKey: ['payableCustomers'] })
+      queryClient.invalidateQueries({ queryKey: ['dairyBills'] })
+      queryClient.invalidateQueries({ queryKey: ['dairyBillDetail'] })
+      queryClient.invalidateQueries({ queryKey: ['ledgerEntries'] })
       setNotice({ type: 'success', message: 'Payout approved by Checker. Ready to confirm settlement.' })
     },
     onError: (err: any) => setNotice({ type: 'danger', message: err.message || 'Payout approval failed' }),
@@ -241,6 +247,9 @@ export const PaymentRegister: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['paymentRecords'] })
       queryClient.invalidateQueries({ queryKey: ['paymentOverview'] })
       queryClient.invalidateQueries({ queryKey: ['payableCustomers'] })
+      queryClient.invalidateQueries({ queryKey: ['dairyBills'] })
+      queryClient.invalidateQueries({ queryKey: ['dairyBillDetail'] })
+      queryClient.invalidateQueries({ queryKey: ['ledgerEntries'] })
       setNotice({ type: 'success', message: 'Payout confirmed settled & posted to ledger.' })
     },
     onError: (err: any) => setNotice({ type: 'danger', message: err.message || 'Payout confirmation failed' }),
@@ -338,6 +347,11 @@ export const PaymentRegister: React.FC = () => {
     onSuccess: (res) => {
       queryClient.invalidateQueries({ queryKey: ['paymentOverview'] })
       queryClient.invalidateQueries({ queryKey: ['paymentRecords'] })
+      queryClient.invalidateQueries({ queryKey: ['payableCustomers'] })
+      queryClient.invalidateQueries({ queryKey: ['dairyBills'] })
+      queryClient.invalidateQueries({ queryKey: ['dairyBillDetail'] })
+      queryClient.invalidateQueries({ queryKey: ['ledgerEntries'] })
+      queryClient.invalidateQueries({ queryKey: ['paymentBatches'] })
       setNotice({
         type: 'success',
         message: `Reconciliation completed: ${res.successfulCount} settled, ${res.failedCount} failed. Batch status: ${res.batchStatus}.`,

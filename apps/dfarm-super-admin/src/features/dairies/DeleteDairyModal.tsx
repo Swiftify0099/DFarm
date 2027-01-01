@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { ClayModal } from '@/components/ui/ClayModal'
 import { ClayInput } from '@/components/ui/ClayInput'
 import { ClayTextarea } from '@/components/ui/ClayTextarea'
@@ -29,6 +29,12 @@ export const DeleteDairyModal: React.FC<DeleteDairyModalProps> = ({
   const [reason, setReason] = useState('')
   const [error, setError] = useState<string | null>(null)
 
+  useEffect(() => {
+    setTypedCode('')
+    setReason('')
+    setError(null)
+  }, [dairy?.id, isOpen])
+
   const isConfirmed = Boolean(
     dairy && typedCode.trim().toUpperCase() === dairy.code.trim().toUpperCase()
   )
@@ -51,8 +57,13 @@ export const DeleteDairyModal: React.FC<DeleteDairyModalProps> = ({
       queryClient.invalidateQueries({ queryKey: queryKeys.dairies.all })
       queryClient.invalidateQueries({ queryKey: queryKeys.admins.all })
       queryClient.invalidateQueries({ queryKey: queryKeys.dashboard.metrics })
+      queryClient.invalidateQueries({ queryKey: queryKeys.dashboard.analytics })
       queryClient.invalidateQueries({ queryKey: queryKeys.alerts.all })
       queryClient.invalidateQueries({ queryKey: queryKeys.audit.all })
+      queryClient.invalidateQueries({ queryKey: queryKeys.hardware.all })
+      queryClient.invalidateQueries({ queryKey: queryKeys.support.active })
+      queryClient.invalidateQueries({ queryKey: queryKeys.support.history })
+      queryClient.invalidateQueries({ queryKey: ['amc', 'subscriptions'] })
       if (dairy) {
         queryClient.removeQueries({ queryKey: queryKeys.dairies.detail(dairy.id) })
       }
@@ -102,9 +113,10 @@ export const DeleteDairyModal: React.FC<DeleteDairyModalProps> = ({
             This action will permanently <strong>DROP the isolated PostgreSQL tenant database</strong> for this Dairy.
           </p>
           <ul className="list-disc pl-4 space-y-1 text-rose-800">
-            <li>Physical database <code>dfarm_tenant_{dairy.code.toLowerCase()}...</code> will be purged.</li>
+            <li>Physical database <code>dfarm_tenant_{dairy.code.toLowerCase()}...</code> will be dropped.</li>
+            <li>Uploaded dairy files (product images, support attachments, and billing statement PDFs) will be removed.</li>
+            <li>Central dairy profile, centers, admin/staff accounts, invitations, bank details, AMC subscriptions, alerts, and hardware assignments will be permanently deleted/released.</li>
             <li>Local milk collections, ledger balances, monthly bills, and YuNet/SFace biometric templates will be permanently removed.</li>
-            <li>Central memberships for this Dairy will be deleted.</li>
             <li>
               <strong>Global Safety Guarantee:</strong> Global customer identities and other Dairy memberships belonging to the same farmers will <strong>NOT</strong> be deleted.
             </li>

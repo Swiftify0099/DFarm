@@ -72,6 +72,10 @@ export interface CustomerAdvance {
     requestedAmount: number;
     approvedAmount: number;
     recoveryType: 'MONTHLY_BILL_DEDUCTION' | 'INSTALLMENTS' | 'MANUAL';
+    accountingMode?: 'LEGACY_FULL_PRINCIPAL_DEBIT' | 'INSTALLMENT_SCHEDULE';
+    installmentCount?: number | null;
+    firstDueDate?: string | null;
+    installmentFrequency?: 'MONTHLY' | 'FORTNIGHTLY' | 'TEN_DAY' | 'DAILY' | 'ONE_TIME';
     totalRecoveredAmount: number;
     outstandingAmount: number;
     status: AdvanceStatus;

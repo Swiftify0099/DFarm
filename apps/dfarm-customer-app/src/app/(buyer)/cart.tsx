@@ -271,7 +271,18 @@ export default function BuyerCartScreen() {
             </Text>
 
             <Pressable
-              onPress={() => router.push('/(buyer)/checkout' as any)}
+              onPress={() => {
+                if (items.length === 0) {
+                  setNotice('Add items to your cart before proceeding to checkout.');
+                  return;
+                }
+                const invalidQty = items.find((i) => !Number.isFinite(i.quantity) || i.quantity <= 0);
+                if (invalidQty) {
+                  setNotice(`Invalid quantity for ${invalidQty.name}. Remove or update it before continuing.`);
+                  return;
+                }
+                router.push('/(buyer)/checkout' as any);
+              }}
               style={styles.checkoutBtn}
               accessibilityRole="button"
               accessibilityLabel="Proceed to Checkout"

@@ -213,9 +213,9 @@ export const Dashboard: React.FC = () => {
   })
 
   // General dashboard summary (unified with same center/date/shift filters)
-  const { data: generalSummary } = useQuery({
-    queryKey: ['dashboardSummary', user?.dairyId],
-    queryFn: () => api.dashboard.getSummary(),
+  const { data: generalSummary, isError: isSummaryError } = useQuery({
+    queryKey: ['dashboardSummary', user?.dairyId, filterParams],
+    queryFn: () => api.dashboard.getSummary(filterParams),
     enabled: canReadSummary,
     staleTime: 30000,
     refetchInterval: isRateLimited429 ? false : 60000,
@@ -672,9 +672,9 @@ export const Dashboard: React.FC = () => {
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <ClayStatCard
             title="Today's Milk Collection"
-            value={Number(metrics?.totalMilkLiters || 0).toFixed(1)}
-            unit="Liters"
-            subtitle={`${metrics?.transactionCount || 0} verified collections`}
+            value={isMetricsError && !metrics ? '—' : Number(metrics?.totalMilkLiters || 0).toFixed(1)}
+            unit={isMetricsError && !metrics ? '' : 'Liters'}
+            subtitle={isMetricsError && !metrics ? 'DATA UNAVAILABLE' : `${metrics?.transactionCount || 0} verified collections`}
             icon={<MilkCanVisual size={24} />}
             iconBgColor="bg-[#FFE9DC]"
             onClick={() => navigate('/collection/register')}
@@ -682,8 +682,8 @@ export const Dashboard: React.FC = () => {
 
           <ClayStatCard
             title="Today's Collection Value"
-            value={`₹${Number(metrics?.totalAmount || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })}`}
-            subtitle="Accredited to farmer ledgers"
+            value={isMetricsError && !metrics ? '—' : `₹${Number(metrics?.totalAmount || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })}`}
+            subtitle={isMetricsError && !metrics ? 'DATA UNAVAILABLE' : 'Accredited to farmer ledgers'}
             icon={<IndianRupee className="text-[#FF6A00]" size={22} />}
             iconBgColor="bg-[#FFF5EE]"
             onClick={() => navigate('/ledger')}
@@ -770,6 +770,68 @@ export const Dashboard: React.FC = () => {
             </div>
           </ClayCard>
         </div>
+
+        {/* Read-Only Daily Movement, Sales, Bulk Dispatch & Billing Summary */}
+        {canReadSummary && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mt-4">
+            <ClayStatCard
+              title="Available Milk Tanks"
+              value={
+                isSummaryError || !generalSummary?.milkInventory
+                  ? '—'
+                  : `${Number(generalSummary.milkInventory.litersUsable || 0).toFixed(1)} L`
+              }
+              subtitle={
+                isSummaryError || !generalSummary?.milkInventory
+                  ? 'DATA UNAVAILABLE'
+                  : `${generalSummary.milkInventory.activeTanksCount} tank(s) • Held: ${Number(generalSummary.milkInventory.litersHeld || 0).toFixed(1)} L${Number(generalSummary.milkInventory.kgUsable || 0) > 0 ? ` • ${Number(generalSummary.milkInventory.kgUsable).toFixed(1)} kg` : ''}`
+              }
+              onClick={() => navigate('/milk-sales')}
+            />
+            <ClayStatCard
+              title="Bulk Dispatch & Plant"
+              value={
+                isSummaryError || !generalSummary?.bulkDispatch
+                  ? '—'
+                  : `${Number(generalSummary.bulkDispatch.dispatchedLiters || 0).toFixed(1)} L`
+              }
+              subtitle={
+                isSummaryError || !generalSummary?.bulkDispatch
+                  ? 'DATA UNAVAILABLE'
+                  : `Acc: ${Number(generalSummary.bulkDispatch.acceptedLiters || 0).toFixed(1)} L • Short: ${Number(generalSummary.bulkDispatch.shortageLiters || 0).toFixed(1)} L • ${generalSummary.bulkDispatch.pendingAcceptanceCount} pending`
+              }
+              onClick={() => navigate('/milk-sales')}
+            />
+            <ClayStatCard
+              title="Retail Milk Sales"
+              value={
+                isSummaryError || !generalSummary?.retailSales
+                  ? '—'
+                  : `₹${Number(generalSummary.retailSales.netInvoiceValue || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })}`
+              }
+              subtitle={
+                isSummaryError || !generalSummary?.retailSales
+                  ? 'DATA UNAVAILABLE'
+                  : `Received: ₹${Number(generalSummary.retailSales.actualReceiptsRecorded || 0).toFixed(0)} • Pending: ₹${Number(generalSummary.retailSales.pendingAmount || 0).toFixed(0)}`
+              }
+              onClick={() => navigate('/milk-sales')}
+            />
+            <ClayStatCard
+              title="Billing & Payout Status"
+              value={
+                isSummaryError || !generalSummary?.billingAndPayments
+                  ? '—'
+                  : `${generalSummary.billingAndPayments.billsGeneratedCount} Bills`
+              }
+              subtitle={
+                isSummaryError || !generalSummary?.billingAndPayments
+                  ? 'DATA UNAVAILABLE'
+                  : `${generalSummary.billingAndPayments.pendingPaymentBatchesCount} pending batch • ${generalSummary.billingAndPayments.confirmedSettlementsCount} settled • ${generalSummary.billingAndPayments.failedSettlementsCount} failed`
+              }
+              onClick={() => navigate('/payments')}
+            />
+          </div>
+        )}
 
         {/* Customer Participation Summary Card (Delivered vs Not Yet Delivered) */}
         <ClayCard className="mt-4 !p-4 space-y-3">

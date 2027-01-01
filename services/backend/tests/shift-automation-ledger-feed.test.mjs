@@ -540,13 +540,16 @@ describe('Phase 3 & 4 Integration: Automatic Shift Windows, Rollover, Ledger & F
     assert.equal(feedDebitCust[0].amount, 1700);
 
     // 6. Billing & settlement check: single Rs 1700 deduction (no double deduction)
+    // Include Dairy-timezone today because the live feed sale API timestamps entries with NOW()
+    const todayIst = sharedTypes.formatDateInTimeZone(new Date(), 'Asia/Kolkata');
+    const billPeriodEnd = todayIst > '2026-12-31' ? todayIst : '2026-12-31';
     const billRes = await api
       .post('/api/v1/bills/generate')
       .set('Authorization', `Bearer ${tenant.adminToken}`)
       .send({
         customerId: farmerA.customerId,
         periodStart: '2026-12-01',
-        periodEnd: '2026-12-31',
+        periodEnd: billPeriodEnd,
         cycleName: 'Dec Feed Check Cycle',
       });
     assert.equal(billRes.status, 201, JSON.stringify(billRes.body));

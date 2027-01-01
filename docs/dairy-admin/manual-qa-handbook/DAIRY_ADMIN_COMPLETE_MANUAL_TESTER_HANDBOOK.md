@@ -2677,3 +2677,29 @@
 
 ## Chapter 23: Tester Evidence & Bug Reporting Instructions
 - प्रत्येक bug साठी नोंदवा: Bug ID, Functionality ID, Role, Exact Steps, Expected vs Actual, Screenshot, Console/Network status (संवेदनशील JWT/OTP **कधीही** टाकू नका!). Execution tracker: `DAIRY_ADMIN_FINAL_MANUAL_TEST_EXECUTION_SHEET.csv`.
+
+
+---
+
+## Chapter 24: Phase 22 Operational Modules Addendum (Bulk Buyers, Tanker Dispatch, Plant Acceptance, Tank Inventory, Retail Sales & Dashboard)
+
+> **Safety Boundary:** Preview/Read-only checks never mutate stock or ledgers. Actions marked **[IRREVERSIBLE / MUTATING]** alter real milk stock, customer ledgers, or cash/bank records — execute ONLY in an isolated staging/QA dairy with synthetic IDs (`DFARM_QA_<RUN_ID>`).
+
+### 24.1 Read-Only / Preview Verification Steps (Safe)
+1. **Dashboard Daily Operations (`GET /api/v1/dashboard/summary`):** Verify `Available Milk Tanks` (Liters usable & held), `Bulk Dispatch & Plant`, `Retail Milk Sales` (invoice vs actual receipts vs pending), and `Billing & Payout Status` (read-only). Confirm unavailable sections show `DATA UNAVAILABLE` / `—`, never silent `0`.
+2. **Center Scoping:** Sign in as a `CENTER_MANAGER` assigned to Center A. Attempt to filter `/dashboard` or call `/api/v1/milk-inventory/tanks?centerId=<CENTER_B>` and confirm HTTP `403`.
+3. **Bulk Buyers List & Rates (`/milk-sales` -> Plants & Unions tab):** Confirm `ACTIVE` vs `INACTIVE` badge display, default Cow/Buffalo rates, GST number, and verify consumer Milk Buyers live separately at `/customers/buyers` (role `MILK_BUYER`).
+4. **Operational Reports (`/reports`):** Verify default date matches Dairy timezone (`Asia/Kolkata`), not UTC. Verify export/print buttons generate clean PDF/XLSX previews.
+
+### 24.2 Bulk Buyer, Tanker Dispatch & Plant Acceptance Steps ([MUTATING])
+1. **Create Bulk Buyer [MUTATING]:** Add a synthetic plant with Name, Type, Phone, Cow/Buffalo rates, GST, and Address. Click Save twice quickly -> confirm duplicate creation is blocked (`409 DUPLICATE_BULK_BUYER`).
+2. **Deactivate / Reactivate Buyer [MUTATING]:** Toggle buyer to `INACTIVE`. Open `New Tanker Dispatch` and confirm the inactive buyer does NOT appear in the dropdown (and backend rejects API dispatch with `400`).
+3. **Tanker Dispatch Stock Guard [MUTATING]:** On a center with an active `LITERS` tank, attempt dispatch with NO source tank and NO bypass reason -> confirm HTTP `400 SOURCE_TANK_REQUIRED`. Provide an explicit `stockBypassReason` (min 5 chars) -> confirm audited `BULK_DISPATCH_STOCK_BYPASS` log entry is recorded.
+4. **Tracked Dispatch & Cancel Stock Restoration [MUTATING]:** Create a tracked dispatch selecting `sourceTankId` (and batch where applicable). Verify tank & batch decrease. Cancel the unsettled dispatch with a reason -> verify tank & batch stock are **restored** via compensating `REVERSAL` movement.
+5. **Plant Acceptance & Shortage Invariant [MUTATING]:** Enter Accepted, Rejected, and Quality Deduction. Confirm UI displays live computed shortage (`Dispatched - Accepted - Rejected`). Verify `0.001 L` mismatch is rejected by the backend (`400`), and `Accepted + Rejected + Shortage = Dispatched` succeeds.
+
+### 24.3 Milk Tank / Batch Inventory & Retail Sales Steps ([MUTATING])
+1. **Tank Receipt & Double-Allocation Block [MUTATING]:** Receive verified morning collections into a `LITERS` tank. Retry receipt for the same date/shift -> verify duplicate allocation is blocked (`409`).
+2. **Batch-Aware Transfer & Wastage [MUTATING]:** Select `sourceBatchId` in Transfer and `batchId` in Wastage/Hold modal. Confirm `All Milk Tanks Reconciled` stays green and `tankBatchDiscrepancy = 0`.
+3. **Retail Sale & Refund Mode [MUTATING]:** Record Cash / Online / Bank Transfer / Credit Ledger sales. Confirm Retail table separates **Invoice** vs **Paid** vs **Due**. On Return, verify the refund mode matches the actual payment channel (never silently refunding Online/Bank sales as Cash unless selected).
+4. **Responsive Layout & Permissions:** Test sidebar, mobile bottom nav (`< 1024px`), and role restrictions (`COLLECTION_OPERATOR`, `CENTER_MANAGER`, `DAIRY_ADMIN`, `DAIRY_OWNER`, `SUPER_ADMIN` blocked from tenant sales).

@@ -476,7 +476,7 @@ export class PayoutService {
     // Lock the payout row
     const lockRes = await client.query(
       `SELECT id, status, organization_id, customer_id, center_id, amount, currency, batch_id,
-              linked_bill_id, payment_method, reference_number, settled_at, ledger_transaction_id, idempotency_key
+              linked_bill_id, bill_allocations, payment_method, reference_number, settled_at, ledger_transaction_id, idempotency_key
        FROM customer_payouts
        WHERE id = $1
        FOR UPDATE;`,
@@ -541,6 +541,23 @@ export class PayoutService {
       throw new BadRequestError(
         `Payout ${payoutId} cannot be settled from status '${payout.status}'`,
         'INVALID_PAYOUT_STATUS'
+      );
+    }
+
+    // Reject duplicate UTR reused across a DIFFERENT settled payout inside the same dairy
+    const dupUtrRes = await client.query(
+      `SELECT id FROM customer_payouts
+       WHERE organization_id = $1
+         AND reference_number = $2
+         AND status = 'SETTLED'
+         AND id <> $3
+       LIMIT 1;`,
+      [organizationId, trimmedRef, payoutId]
+    );
+    if (dupUtrRes.rows.length > 0) {
+      throw new ConflictError(
+        `Duplicate bank UTR '${trimmedRef}' is already assigned to settled payout '${dupUtrRes.rows[0].id}'.`,
+        'DUPLICATE_UTR_REFERENCE'
       );
     }
 
@@ -614,15 +631,16 @@ export class PayoutService {
 
       if (resolvedAllocations.length > 0) {
         const billIds = Array.from(new Set(resolvedAllocations.map((a) => a.billId))).sort();
+        const billPlaceholders = billIds.map((_, i) => `$${i + 1}`).join(', ');
         const billsRes = await client.query(
           `SELECT id, customer_id, organization_id, net_payable_amount,
                   COALESCE(amount_paid, 0) AS amount_paid,
                   COALESCE(remaining_payable, net_payable_amount) AS remaining_payable
            FROM monthly_bills
-           WHERE id = ANY($1::uuid[]) AND organization_id = $2
+           WHERE id IN (${billPlaceholders}) AND organization_id = $${billIds.length + 1}
            ORDER BY id ASC
            FOR UPDATE;`,
-          [billIds, organizationId]
+          [...billIds, organizationId]
         );
         const billsById = new Map<string, any>(
           billsRes.rows.map((row: any) => [String(row.id), row])
@@ -738,7 +756,9 @@ export class PayoutService {
       prevBalance = Number(ledRes.rows[0].current_balance);
     }
 
-    const newBalance = Number((prevBalance - Number(payout.amount)).toFixed(2));
+    const prevBalancePaise = toPaiseHalfUp(prevBalance);
+    const payoutAmountPaise = toPaiseHalfUp(Number(payout.amount));
+    const newBalance = fromPaise(prevBalancePaise - payoutAmountPaise);
 
     await client.query(
       `UPDATE customer_ledger_accounts
@@ -1003,12 +1023,22 @@ export class PayoutService {
 
     // Lock payout and verify status
     const lockRes = await client.query(
-      `SELECT id, status, organization_id, customer_id, center_id, amount, batch_id, updated_at
+      `SELECT id, status, organization_id, customer_id, center_id, amount, batch_id,
+              linked_bill_id, bill_allocations, updated_at
        FROM customer_payouts
        WHERE id = $1
        FOR UPDATE;`,
       [payoutId]
-    );
+    ).catch(async (err: any) => {
+      if (err?.code !== '42703') throw err;
+      return client.query(
+        `SELECT id, status, organization_id, customer_id, center_id, amount, batch_id, updated_at
+         FROM customer_payouts
+         WHERE id = $1
+         FOR UPDATE;`,
+        [payoutId]
+      );
+    });
     if (lockRes.rows.length === 0) {
       throw new NotFoundError(`Payout '${payoutId}' not found`, 'PAYOUT_NOT_FOUND');
     }
@@ -1084,15 +1114,103 @@ export class PayoutService {
       );
     }
 
+    // Helper: restore allocated monthly_bills atomically when a payout is newly reversed
+    const restoreAllocatedBills = async () => {
+      let resolvedAllocations: Array<{ billId: string; amount: number }> = [];
+      try {
+        const allocRowsRes = await client.query<{ bill_id: string; allocated_amount: string | number }>(
+          `SELECT bill_id, allocated_amount
+           FROM payment_bill_allocations
+           WHERE payout_id = $1 AND organization_id = $2
+           ORDER BY bill_id ASC;`,
+          [payoutId, organizationId]
+        );
+        resolvedAllocations = allocRowsRes.rows.map((r) => ({
+          billId: String(r.bill_id),
+          amount: Number(r.allocated_amount),
+        }));
+      } catch (allocErr: any) {
+        if (allocErr?.code !== '42P01') throw allocErr;
+      }
+
+      if (resolvedAllocations.length === 0 && payout.bill_allocations) {
+        const rawJson =
+          typeof payout.bill_allocations === 'string'
+            ? JSON.parse(payout.bill_allocations)
+            : payout.bill_allocations;
+        if (Array.isArray(rawJson)) {
+          resolvedAllocations = rawJson
+            .filter((item: any) => item?.billId && Number(item?.amount) > 0)
+            .map((item: any) => ({ billId: String(item.billId), amount: Number(item.amount) }));
+        }
+      }
+
+      if (resolvedAllocations.length === 0 && payout.linked_bill_id) {
+        resolvedAllocations = [
+          { billId: String(payout.linked_bill_id), amount: Number(payout.amount) },
+        ];
+      }
+
+      if (resolvedAllocations.length === 0) return;
+
+      const billIds = Array.from(new Set(resolvedAllocations.map((a) => a.billId))).sort();
+      const billPlaceholders = billIds.map((_, i) => `$${i + 1}`).join(', ');
+      const billsRes = await client.query(
+        `SELECT id, customer_id, net_payable_amount, COALESCE(amount_paid, 0) AS amount_paid
+         FROM monthly_bills
+         WHERE id IN (${billPlaceholders}) AND organization_id = $${billIds.length + 1}
+         ORDER BY id ASC
+         FOR UPDATE;`,
+        [...billIds, organizationId]
+      );
+      const billsById = new Map<string, any>(
+        billsRes.rows.map((row: any) => [String(row.id), row])
+      );
+
+      for (const alloc of resolvedAllocations) {
+        const bill = billsById.get(alloc.billId);
+        if (!bill || bill.customer_id !== payout.customer_id) continue;
+        const revPaise = toPaiseHalfUp(alloc.amount);
+        const totalNetPaise = toPaiseHalfUp(Number(bill.net_payable_amount || 0));
+        const prevPaidPaise = toPaiseHalfUp(Number(bill.amount_paid || 0));
+        const nextPaidPaise = Math.max(0, prevPaidPaise - revPaise);
+        const nextRemPaise = Math.max(0, totalNetPaise - nextPaidPaise);
+        const nextPaymentStatus =
+          nextRemPaise === 0 ? 'PAID' : nextPaidPaise > 0 ? 'PARTIALLY_PAID' : 'UNPAID';
+
+        await client.query(
+          `UPDATE monthly_bills
+           SET amount_paid = $1,
+               remaining_payable = $2,
+               payment_status = $3,
+               paid_at = CASE WHEN $4 THEN paid_at ELSE NULL END,
+               updated_at = NOW()
+           WHERE id = $5 AND organization_id = $6;`,
+          [
+            fromPaise(nextPaidPaise),
+            fromPaise(nextRemPaise),
+            nextPaymentStatus,
+            nextPaymentStatus === 'PAID',
+            bill.id,
+            organizationId,
+          ]
+        );
+      }
+    };
+
     // Try reverse_customer_payout RPC through caller's transaction client
     try {
       const rpcRes = await client.query(
         'SELECT public.reverse_customer_payout($1, $2, $3, $4) AS result;',
         [payoutId, auth.userId, trimmedReason, trimmedKey]
       );
+      const isReplay = Boolean(rpcRes.rows[0].result?.isIdempotentReplay);
+      if (!isReplay) {
+        await restoreAllocatedBills();
+      }
       return {
         ...rpcRes.rows[0].result,
-        isIdempotentReplay: Boolean(rpcRes.rows[0].result?.isIdempotentReplay),
+        isIdempotentReplay: isReplay,
       };
     } catch (rpcErr: any) {
       if (rpcErr.message?.includes('CONFLICTING_REVERSAL_REFERENCE')) {
@@ -1111,9 +1229,10 @@ export class PayoutService {
           throw new BadRequestError(`No ledger account found for customer '${payout.customer_id}'`, 'LEDGER_ACCOUNT_NOT_FOUND');
         }
         const ledger = ledRes.rows[0];
-        const prevBalance = Number(ledger.current_balance);
-        const creditAmount = Number(payout.amount);
-        const newBalance = Number((prevBalance + creditAmount).toFixed(2));
+        const prevBalancePaise = toPaiseHalfUp(Number(ledger.current_balance));
+        const creditPaise = toPaiseHalfUp(Number(payout.amount));
+        const creditAmount = fromPaise(creditPaise);
+        const newBalance = fromPaise(prevBalancePaise + creditPaise);
 
         const reversalId = crypto.randomUUID();
 
@@ -1193,6 +1312,8 @@ export class PayoutService {
             [trimmedReason, payout.batch_id, payoutId]
           );
         }
+
+        await restoreAllocatedBills();
 
         return {
           payoutId,

@@ -102,6 +102,36 @@ export function formatOrderStatusLabel(status: string): string {
   }
 }
 
+export function formatPaymentStatusLabel(status: string): string {
+  const s = String(status || '').toUpperCase();
+  switch (s) {
+    case 'COD_PENDING':
+      return 'COD Pending';
+    case 'COD_COLLECTED':
+      return 'COD Collected';
+    case 'PENDING':
+      return 'Payment Pending';
+    case 'AUTHORIZED':
+      return 'Authorized';
+    case 'PAID':
+      return 'Paid';
+    case 'FAILED':
+      return 'Payment Failed';
+    case 'REFUND_PENDING':
+      return 'Refund Pending';
+    case 'PARTIALLY_REFUNDED':
+      return 'Partially Refunded';
+    case 'REFUNDED':
+      return 'Refunded';
+    default:
+      return s
+        .split('_')
+        .filter(Boolean)
+        .map((w) => w.charAt(0) + w.slice(1).toLowerCase())
+        .join(' ');
+  }
+}
+
 export function hasRealTrackingData(order: Pick<BuyerSellerOrderRecord, 'timeline' | 'deliveryAssigneeName' | 'orderStatus'>): boolean {
   const hasAssignee = Boolean(order.deliveryAssigneeName && order.deliveryAssigneeName.trim().length > 0);
   const hasMeaningfulTimeline = Array.isArray(order.timeline) && order.timeline.length > 0;

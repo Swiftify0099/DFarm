@@ -1,5 +1,6 @@
 import React, { useState, useCallback } from 'react';
 import {
+  ActivityIndicator,
   View,
   Text,
   StyleSheet,
@@ -8,7 +9,6 @@ import {
   RefreshControl,
   ScrollView,
 } from 'react-native';
-import { useFocusEffect } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   DFARM_COLORS,
@@ -39,7 +39,7 @@ import { useCustomerTranslation } from '../../features/i18n/useCustomerLanguage'
 export default function BillsScreen() {
   const { locale, t } = useCustomerTranslation();
   const { isOffline } = useBusinessOnlineStatus();
-  const { bills, refetch } = useBills();
+  const { bills, isLoadingBills, isError, refetch } = useBills();
   const [selectedBill, setSelectedBill] = useState<BillStatement | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [billExportBusy, setBillExportBusy] = useState(false);
@@ -75,12 +75,6 @@ export default function BillsScreen() {
       setRefreshing(false);
     }
   }, [refetch]);
-
-  useFocusEffect(
-    useCallback(() => {
-      refetch();
-    }, [refetch])
-  );
 
   const resolvePaymentLabel = (status?: string) => {
     switch (status) {
@@ -118,7 +112,17 @@ export default function BillsScreen() {
         <OfflineSensitiveNoticeBanner />
       </View>
 
-      {bills.length === 0 ? (
+      {isLoadingBills ? (
+        <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', gap: 8 }}>
+          <ActivityIndicator size="large" color={DFARM_COLORS.forest} />
+          <Text style={styles.billNo}>{t('commonLoadingText')}</Text>
+        </View>
+      ) : isError ? (
+        <View style={{ padding: 24, alignItems: 'center', gap: 12 }}>
+          <Text style={styles.cycleLabel}>{t('commonLoadErrorMsg')}</Text>
+          <ClayButton title={t('dashboardRetryBtn')} onPress={handleRefresh} variant="primary" size="sm" />
+        </View>
+      ) : bills.length === 0 ? (
         <ClayEmptyState
           title={t('farmerBillsEmptyTitle')}
           description={t('farmerBillsEmptySub')}
@@ -211,6 +215,16 @@ export default function BillsScreen() {
                     <Text style={styles.netAmount}>
                       {formatLocalizedCurrency(item.netPayableAmount ?? 0, locale, { decimals: 2 })}
                     </Text>
+                    {(item.isNegativeBalance || (item.amountDueToDairy ?? 0) > 0) && (
+                      <Text style={styles.gridValDeduct}>
+                        {t('farmerHomeDueToDairy')}:{' '}
+                        {formatLocalizedCurrency(
+                          item.amountDueToDairy ?? Math.abs(item.closingBalance ?? 0),
+                          locale,
+                          { decimals: 2 }
+                        )}
+                      </Text>
+                    )}
                   </View>
                   {item.disbursedDate && (
                     <Text style={styles.disbursedText}>
@@ -274,6 +288,12 @@ export default function BillsScreen() {
                 </Text>
               </View>
               <View style={styles.row}>
+                <Text style={styles.rowLabel}>{t('farmerBillsOpeningBal')}</Text>
+                <Text style={styles.rowVal}>
+                  {formatLocalizedCurrency(selectedBill.openingBalance ?? 0, locale, { decimals: 2 })}
+                </Text>
+              </View>
+              <View style={styles.row}>
                 <Text style={styles.rowLabel}>{t('farmerBillsGrossValue')}</Text>
                 <Text style={styles.rowVal}>
                   {formatLocalizedCurrency(selectedBill.grossMilkAmount ?? 0, locale, { decimals: 2 })}
@@ -282,15 +302,69 @@ export default function BillsScreen() {
               <View style={styles.row}>
                 <Text style={styles.rowLabel}>{t('farmerBillsFeedDed')}</Text>
                 <Text style={styles.deductVal}>
-                  -{formatLocalizedCurrency(Math.abs(selectedBill.feedDeductions ?? 0), locale, { decimals: 2 })}
+                  -{formatLocalizedCurrency(Math.abs(selectedBill.feedNetDebit ?? selectedBill.feedDeductions ?? 0), locale, { decimals: 2 })}
                 </Text>
               </View>
+              {(selectedBill.feedRepaymentCredits ?? 0) > 0 && (
+                <View style={styles.row}>
+                  <Text style={styles.rowLabel}>{t('farmerBillsFeedRepayCredit')}</Text>
+                  <Text style={styles.paidVal}>
+                    +{formatLocalizedCurrency(selectedBill.feedRepaymentCredits ?? 0, locale, { decimals: 2 })}
+                  </Text>
+                </View>
+              )}
+              {(selectedBill.feedReturnCredits ?? 0) > 0 && (
+                <View style={styles.row}>
+                  <Text style={styles.rowLabel}>{t('farmerBillsFeedReturnCredit')}</Text>
+                  <Text style={styles.paidVal}>
+                    +{formatLocalizedCurrency(selectedBill.feedReturnCredits ?? 0, locale, { decimals: 2 })}
+                  </Text>
+                </View>
+              )}
+              {(selectedBill.advanceInstallmentDebit ?? 0) > 0 && (
+                <View style={styles.row}>
+                  <Text style={styles.rowLabel}>{t('farmerBillsAdvanceInstallment')}</Text>
+                  <Text style={styles.deductVal}>
+                    -{formatLocalizedCurrency(Math.abs(selectedBill.advanceInstallmentDebit ?? 0), locale, { decimals: 2 })}
+                  </Text>
+                </View>
+              )}
               <View style={styles.row}>
                 <Text style={styles.rowLabel}>{t('farmerBillsOtherDed')}</Text>
                 <Text style={styles.deductVal}>
                   -{formatLocalizedCurrency(Math.abs(selectedBill.otherDeductions ?? 0), locale, { decimals: 2 })}
                 </Text>
               </View>
+              {(selectedBill.settledPayoutsAmount ?? 0) > 0 && (
+                <View style={styles.row}>
+                  <Text style={styles.rowLabel}>{t('farmerBillsPriorPayouts')}</Text>
+                  <Text style={styles.deductVal}>
+                    -{formatLocalizedCurrency(Math.abs(selectedBill.settledPayoutsAmount ?? 0), locale, { decimals: 2 })}
+                  </Text>
+                </View>
+              )}
+              <View style={styles.row}>
+                <Text style={styles.rowLabel}>{t('farmerBillsClosingBal')}</Text>
+                <Text style={(selectedBill.closingBalance ?? 0) < 0 ? styles.deductVal : styles.rowValBold}>
+                  {formatLocalizedCurrency(
+                    selectedBill.closingBalance ?? selectedBill.netPayableAmount ?? 0,
+                    locale,
+                    { decimals: 2 }
+                  )}
+                </Text>
+              </View>
+              {(selectedBill.isNegativeBalance || (selectedBill.amountDueToDairy ?? 0) > 0) && (
+                <View style={styles.row}>
+                  <Text style={styles.deductVal}>{t('farmerHomeDueToDairy')}</Text>
+                  <Text style={styles.deductVal}>
+                    {formatLocalizedCurrency(
+                      selectedBill.amountDueToDairy ?? Math.abs(selectedBill.closingBalance ?? 0),
+                      locale,
+                      { decimals: 2 }
+                    )}
+                  </Text>
+                </View>
+              )}
               <View style={styles.row}>
                 <Text style={styles.rowLabel}>{t('farmerBillsPaidToDate')}</Text>
                 <Text style={styles.paidVal}>
@@ -344,7 +418,7 @@ export default function BillsScreen() {
                                 line.measurementUnit,
                                 locale
                               ),
-                            })
+                            }) + (line.clrDensity != null ? ` • CLR ${line.clrDensity}` : '')
                           : line.description || line.itemType.replace(/_/g, ' ')}
                       </Text>
                     </View>

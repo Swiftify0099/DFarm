@@ -33,8 +33,7 @@ export function useLedger(params?: { page?: number; pageSize?: number }) {
       const normalized: CustomerLedgerEntry[] = list.map(normalizeLedgerEntry);
       return normalized;
     },
-    staleTime: 5000,
-    refetchOnMount: 'always',
+    staleTime: 30000,
   });
 
   const khataSummaryQuery = useQuery({
@@ -64,14 +63,16 @@ export function useLedger(params?: { page?: number; pageSize?: number }) {
         lastUpdated: String(raw.lastUpdated || new Date().toISOString()),
       };
     },
-    staleTime: 5000,
-    refetchOnMount: 'always',
+    staleTime: 30000,
   });
 
   return {
     entries: ledgerEntriesQuery.data || [],
     isLoadingEntries: ledgerEntriesQuery.isLoading,
     isRefetching: ledgerEntriesQuery.isRefetching || khataSummaryQuery.isRefetching,
+    isErrorEntries: ledgerEntriesQuery.isError,
+    isErrorSummary: khataSummaryQuery.isError,
+    summaryError: khataSummaryQuery.error,
     summary: khataSummaryQuery.data,
     isLoadingSummary: khataSummaryQuery.isLoading,
     refetch: async () => {

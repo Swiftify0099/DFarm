@@ -1,4 +1,5 @@
 import pg from 'pg';
+import { type DairyArtifactCleanupResult } from '../../application/services/DairyArtifactCleanupService.js';
 export interface IDatabaseClient {
     query<T extends pg.QueryResultRow = any>(text: string, params?: any[]): Promise<pg.QueryResult<T>>;
     withTransaction<T>(callback: (client: pg.PoolClient) => Promise<T>): Promise<T>;
@@ -147,12 +148,17 @@ export declare class TenantDatabaseManager {
      */
     deprovisionTenantDatabase(dairyId: string, _options?: {
         force?: boolean;
+        storageRoot?: string;
+        skipSupabaseStorage?: boolean;
     }): Promise<{
         success: boolean;
         dairyId: string;
         databaseName?: string;
         deprovisionedAt: string;
         details: string;
+        droppedDbNames?: string[];
+        deletedRecords?: Record<string, number>;
+        removedFiles?: DairyArtifactCleanupResult;
     }>;
     getSafeHealthStatus(): Promise<{
         status: 'READY' | 'DEGRADED';

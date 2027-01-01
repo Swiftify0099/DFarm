@@ -41,15 +41,26 @@ export class GetCustomerBillsUseCase {
         mb.bill_number,
         COALESCE(bp.start_date, mb.created_at) as billing_period_start,
         COALESCE(bp.end_date, mb.created_at) as billing_period_end,
+        mb.opening_balance,
         mb.total_milk_weight as total_liters,
         mb.gross_milk_amount as gross_amount,
         COALESCE(mb.feed_purchases_debit, 0.00) as feed_purchases_debit,
+        COALESCE(mb.feed_repayment_credits, 0.00) as feed_repayment_credits,
+        COALESCE(mb.feed_return_credits, 0.00) as feed_return_credits,
         COALESCE(mb.advances_debit, 0.00) as advances_debit,
+        COALESCE(mb.advance_installment_debit, 0.00) as advance_installment_debit,
         COALESCE(mb.deductions_debit, 0.00) as deductions_debit,
+        COALESCE(mb.bonus_credits_amount, 0.00) as bonus_credits_amount,
+        COALESCE(mb.other_credits_amount, 0.00) as other_credits_amount,
         COALESCE(mb.other_debits_amount, 0.00) as other_debits_amount,
         COALESCE(mb.settled_payouts_amount, 0.00) as settled_payouts_amount,
+        COALESCE(mb.pending_payout_reservations, 0.00) as pending_payout_reservations,
+        COALESCE(mb.total_credits, mb.gross_milk_amount) as total_credits,
         mb.total_debits as deductions_amount,
+        mb.closing_balance,
         mb.net_payable_amount,
+        COALESCE(mb.amount_due_to_dairy, GREATEST(0.00, -mb.closing_balance)) as amount_due_to_dairy,
+        COALESCE(mb.is_negative_balance, mb.closing_balance < 0.00) as is_negative_balance,
         mb.bill_status,
         COALESCE(mb.payment_status, CASE WHEN mb.bill_status = 'PAID' THEN 'PAID' ELSE 'UNPAID' END) as payment_status,
         COALESCE(mb.amount_paid, 0.00) as amount_paid,
@@ -72,51 +83,59 @@ export class GetCustomerBillsUseCase {
         if (billIds.length > 0) {
             const ph = billIds.map((_, i) => `$${i + 1}`).join(', ');
             try {
-                const itemsRes = await client.query(`SELECT mbi.*,
-                  mc.shift_type,
-                  mc.milk_category,
-                  mc.net_weight,
-                  mc.fat_percentage,
-                  mc.snf_percentage,
-                  mc.clr_density,
-                  mc.applied_rate_per_unit
+                const itemsRes = await client.query(`SELECT mbi.id, mbi.bill_id, mbi.item_type, mbi.reference_id, mbi.item_date,
+                  mbi.shift_type, mbi.milk_category, mbi.quantity, mbi.measurement_unit,
+                  mbi.fat_percentage, mbi.snf_percentage, mbi.rate_per_unit,
+                  mbi.amount, mbi.direction, mbi.description, mbi.created_at
            FROM monthly_bill_items mbi
-           LEFT JOIN milk_collections mc ON mbi.source_type = 'MILK_COLLECTION' AND mc.id = mbi.source_id
            WHERE mbi.bill_id IN (${ph})
            ORDER BY mbi.item_date ASC, mbi.created_at ASC;`, billIds);
                 for (const it of itemsRes.rows) {
                     const bid = String(it.bill_id);
                     if (!itemsByBillId.has(bid))
                         itemsByBillId.set(bid, []);
+                    const itemDate = it.item_date instanceof Date
+                        ? it.item_date.toISOString().split('T')[0]
+                        : String(it.item_date || '').slice(0, 10);
                     itemsByBillId.get(bid).push({
                         id: it.id,
-                        date: it.item_date instanceof Date ? it.item_date.toISOString().split('T')[0] : String(it.item_date || ''),
-                        sourceType: it.source_type,
-                        sourceId: it.source_id,
-                        description: it.description,
-                        quantity: it.quantity !== null && it.quantity !== undefined ? Number(it.quantity) : (it.net_weight != null ? Number(it.net_weight) : null),
-                        unitRate: it.unit_rate !== null && it.unit_rate !== undefined ? Number(it.unit_rate) : (it.applied_rate_per_unit != null ? Number(it.applied_rate_per_unit) : null),
-                        amount: Number(it.amount || 0),
-                        direction: it.direction,
+                        billId: it.bill_id,
+                        itemType: it.item_type,
+                        referenceId: it.reference_id ?? null,
+                        itemDate,
+                        date: itemDate,
+                        shiftType: it.shift_type || null,
                         shift: it.shift_type || null,
                         milkCategory: it.milk_category || null,
-                        fat: it.fat_percentage != null ? Number(it.fat_percentage) : null,
-                        snf: it.snf_percentage != null ? Number(it.snf_percentage) : null,
-                        degree: it.clr_density != null ? Number(it.clr_density) : null,
+                        quantity: it.quantity !== null && it.quantity !== undefined ? Number(it.quantity) : 0,
+                        measurementUnit: it.measurement_unit || 'KG',
+                        fatPercentage: it.fat_percentage != null ? Number(it.fat_percentage) : null,
+                        snfPercentage: it.snf_percentage != null ? Number(it.snf_percentage) : null,
+                        ratePerUnit: it.rate_per_unit != null ? Number(it.rate_per_unit) : null,
+                        unitRate: it.rate_per_unit != null ? Number(it.rate_per_unit) : null,
+                        amount: Number(it.amount || 0),
+                        direction: it.direction,
+                        description: it.description,
                     });
                 }
             }
             catch { }
         }
         return result.rows.map((row) => {
-            const feedDeductions = Number(row.feed_purchases_debit ?? 0);
-            const itemizedOther = Number(row.advances_debit ?? 0) +
+            const feedPurchasesGross = Number(row.feed_purchases_debit ?? 0);
+            const feedRepaymentCredits = Number(row.feed_repayment_credits ?? 0);
+            const feedReturnCredits = Number(row.feed_return_credits ?? 0);
+            const feedNetDebit = Number((feedPurchasesGross - feedRepaymentCredits - feedReturnCredits).toFixed(2));
+            const advanceInstallmentDebit = Number(row.advance_installment_debit ?? 0);
+            const advancesDebit = Number(row.advances_debit ?? 0);
+            const itemizedOther = advancesDebit +
+                advanceInstallmentDebit +
                 Number(row.deductions_debit ?? 0) +
                 Number(row.other_debits_amount ?? 0);
             const totalDeductions = Number(row.deductions_amount ?? 0);
             const otherDeductions = itemizedOther > 0
                 ? Number(itemizedOther.toFixed(2))
-                : Math.max(0, Number((totalDeductions - feedDeductions).toFixed(2)));
+                : Math.max(0, Number((totalDeductions - feedPurchasesGross).toFixed(2)));
             const billStatus = String(row.bill_status || 'GENERATED').toUpperCase();
             const paymentStatus = String(row.payment_status || 'UNPAID').toUpperCase();
             const paidAtIso = row.paid_at ? (row.paid_at instanceof Date ? row.paid_at.toISOString() : String(row.paid_at)) : null;
@@ -126,26 +145,40 @@ export class GetCustomerBillsUseCase {
                 billNumber: row.bill_number,
                 cycleStartDate: row.billing_period_start instanceof Date
                     ? row.billing_period_start.toISOString().split('T')[0]
-                    : String(row.billing_period_start),
+                    : String(row.billing_period_start).slice(0, 10),
                 cycleEndDate: row.billing_period_end instanceof Date
                     ? row.billing_period_end.toISOString().split('T')[0]
-                    : String(row.billing_period_end),
+                    : String(row.billing_period_end).slice(0, 10),
                 periodStart: row.billing_period_start instanceof Date
                     ? row.billing_period_start.toISOString().split('T')[0]
-                    : String(row.billing_period_start),
+                    : String(row.billing_period_start).slice(0, 10),
                 periodEnd: row.billing_period_end instanceof Date
                     ? row.billing_period_end.toISOString().split('T')[0]
-                    : String(row.billing_period_end),
+                    : String(row.billing_period_end).slice(0, 10),
                 cycleLabel: `Billing Period (${row.bill_number})`,
+                openingBalance: Number(row.opening_balance ?? 0),
                 totalLiters: Number(row.total_liters),
                 grossAmount: Number(row.gross_amount),
                 grossMilkAmount: Number(row.gross_amount),
+                totalCredits: Number(row.total_credits ?? row.gross_amount),
                 deductionsAmount: totalDeductions,
-                feedDeductions,
+                feedPurchasesDebit: feedPurchasesGross,
+                feedRepaymentCredits,
+                feedReturnCredits,
+                feedNetDebit,
+                feedDeductions: feedNetDebit,
                 otherDeductions,
-                advancesDeduction: Number(row.advances_debit ?? 0),
+                advancesDeduction: advancesDebit,
+                advanceInstallmentDebit,
+                bonusCreditsAmount: Number(row.bonus_credits_amount ?? 0),
+                otherCreditsAmount: Number(row.other_credits_amount ?? 0),
+                otherDebitsAmount: Number(row.other_debits_amount ?? 0),
                 settledPayoutsAmount: Number(row.settled_payouts_amount ?? 0),
+                pendingPayoutReservations: Number(row.pending_payout_reservations ?? 0),
+                closingBalance: Number(row.closing_balance ?? row.net_payable_amount ?? 0),
                 netPayableAmount: Number(row.net_payable_amount),
+                amountDueToDairy: Number(row.amount_due_to_dairy ?? 0),
+                isNegativeBalance: Boolean(row.is_negative_balance ?? Number(row.closing_balance ?? 0) < 0),
                 amountPaid: Number(row.amount_paid ?? 0),
                 remainingPayable: Number(row.remaining_payable ?? row.net_payable_amount ?? 0),
                 billStatus,

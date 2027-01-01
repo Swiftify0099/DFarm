@@ -1148,7 +1148,9 @@ router.get('/', authenticate, authorizeRoles('SUPER_ADMIN', 'PLATFORM_OPERATOR')
     let rows: any[];
     try {
       const result = await queryDairyDirectory(
-        `WHERE o.id <> $1 AND UPPER(COALESCE(o.code, '')) <> 'DF-PLATFORM'
+        `WHERE o.id <> $1
+           AND UPPER(COALESCE(o.code, '')) <> 'DF-PLATFORM'
+           AND NOT (UPPER(COALESCE(o.status, '')) = 'INACTIVE' AND SUBSTRING(UPPER(COALESCE(o.code, '')) FROM 1 FOR 4) = 'DEL_')
          ORDER BY o.created_at DESC;`,
         [PLATFORM_FEDERATION_ORG_ID]
       );
@@ -1220,7 +1222,8 @@ router.get('/:id', authenticate, async (req: Request, res: Response, next: NextF
     let result: any;
     try {
       result = await queryDairyDirectory(
-        `WHERE o.id::text = $1 OR o.code = $1
+        `WHERE (o.id::text = $1 OR o.code = $1)
+           AND NOT (UPPER(COALESCE(o.status, '')) = 'INACTIVE' AND SUBSTRING(UPPER(COALESCE(o.code, '')) FROM 1 FOR 4) = 'DEL_')
          LIMIT 1;`,
         [dairyId]
       );
@@ -1842,7 +1845,10 @@ router.post('/', authenticate, authorizeRoles('SUPER_ADMIN'), async (req: Reques
     // Authoritative duplicate checks in control-plane PostgreSQL
     try {
       const existingOrgRes = await db.query(
-        `SELECT id, code, name, status FROM organizations WHERE LOWER(name) = LOWER($1) LIMIT 1;`,
+        `SELECT id, code, name, status FROM organizations
+         WHERE LOWER(name) = LOWER($1)
+           AND NOT (UPPER(COALESCE(status, '')) = 'INACTIVE' AND SUBSTRING(UPPER(COALESCE(code, '')) FROM 1 FOR 4) = 'DEL_')
+         LIMIT 1;`,
         [name.trim()]
       );
       if (existingOrgRes.rows.length > 0) {
@@ -2783,6 +2789,29 @@ const deprovisionDairyHandler = async (req: Request, res: Response, next: NextFu
 
     const result = await tenantDbManager.deprovisionTenantDatabase(dairyId, { force: true });
 
+    await superAdminRepo
+      .logAudit({
+        actorId: req.user?.userId || '00000000-0000-0000-0000-000000000000',
+        actorRole: req.user?.role || 'SUPER_ADMIN',
+        actorName: req.user?.fullName || 'Super Admin',
+        action: 'DAIRY_DEPROVISIONED',
+        entityType: 'ORGANIZATION',
+        entityId: dairyId,
+        details: {
+          dairyCode: org.code,
+          dairyName: org.name,
+          reason: typeof req.body?.reason === 'string' ? req.body.reason.trim() : undefined,
+          droppedDbNames: result.droppedDbNames,
+          deletedRecords: result.deletedRecords,
+          removedFiles: result.removedFiles,
+        },
+        ipAddress: req.ip,
+        status: 'SUCCESS',
+      })
+      .catch((auditErr: any) => {
+        logger.warn({ dairyId, error: auditErr?.message }, 'Failed to write DAIRY_DEPROVISIONED audit log');
+      });
+
     superAdminRealtimePublisher.broadcast({
       eventType: 'DAIRY_DEPROVISIONED',
       entityId: dairyId,
@@ -2791,7 +2820,7 @@ const deprovisionDairyHandler = async (req: Request, res: Response, next: NextFu
 
     res.json({
       success: true,
-      message: `Dairy '${org.name}' (${org.code}) and physical database successfully deprovisioned.`,
+      message: `Dairy '${org.name}' (${org.code}), its physical database, uploaded files, and central profile records were permanently deprovisioned.`,
       data: result,
     });
   } catch (err) {

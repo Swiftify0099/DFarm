@@ -98,6 +98,7 @@ export declare class MilkInventoryService {
     }): Promise<MilkTankDTO>;
     listTanks(organizationId: string, filters?: {
         centerId?: string;
+        allowedCenterIds?: string[];
         unit?: string;
         includeInactive?: boolean;
     }): Promise<MilkTankDTO[]>;
@@ -178,6 +179,15 @@ export declare class MilkInventoryService {
         varianceQuantity: number;
         isReplay: boolean;
     }>;
+    reverseMovementInTx(tx: pg.PoolClient, organizationId: string, actor: MilkInventoryActor, input: {
+        movementId: string;
+        reason: string;
+        idempotencyKey?: string;
+    }): Promise<{
+        reversalMovement: MilkMovementDTO;
+        tank: MilkTankDTO;
+        isReplay: boolean;
+    }>;
     reverseMovement(organizationId: string, actor: MilkInventoryActor, input: {
         movementId: string;
         reason: string;
@@ -189,20 +199,25 @@ export declare class MilkInventoryService {
     listBatches(organizationId: string, filters?: {
         tankId?: string;
         centerId?: string;
+        allowedCenterIds?: string[];
         qualityStatus?: string;
         limit?: number;
     }): Promise<MilkBatchDTO[]>;
     listMovements(organizationId: string, filters?: {
         tankId?: string;
         centerId?: string;
+        allowedCenterIds?: string[];
         movementType?: string;
         limit?: number;
     }): Promise<MilkMovementDTO[]>;
-    getReconciliationSummary(organizationId: string, centerId?: string): Promise<{
+    getReconciliationSummary(organizationId: string, centerId?: string, allowedCenterIds?: string[]): Promise<{
         tanks: {
             totalInflow: number;
             totalOutflow: number;
             ledgerExpectedBalance: number;
+            batchExpectedBalance: number;
+            tankBatchDiscrepancy: number;
+            isBatchReconciled: boolean;
             totalWastageQuantity: number;
             totalWastageCost: number;
             isReconciled: boolean;
@@ -226,6 +241,7 @@ export declare class MilkInventoryService {
             updatedAt: string;
         }[];
         allReconciled: boolean;
+        allBatchesReconciled: boolean;
     }>;
 }
 export declare const milkInventoryService: MilkInventoryService;

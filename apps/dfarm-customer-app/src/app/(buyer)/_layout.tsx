@@ -55,6 +55,10 @@ export default function BuyerTabsLayout() {
         options={{ tabBarItemStyle: { display: 'none' }, tabBarButton: () => null }}
       />
       <Tabs.Screen
+        name="order-success"
+        options={{ tabBarItemStyle: { display: 'none' }, tabBarButton: () => null }}
+      />
+      <Tabs.Screen
         name="notifications"
         options={{ tabBarItemStyle: { display: 'none' }, tabBarButton: () => null }}
       />

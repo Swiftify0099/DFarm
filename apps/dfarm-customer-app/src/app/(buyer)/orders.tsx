@@ -38,6 +38,7 @@ import {
   formatOrderDate,
   formatOrderStatusLabel,
   formatPackUnit,
+  formatPaymentStatusLabel,
   formatRupees,
   hasRealTrackingData,
   matchesOrderFilter,
@@ -193,12 +194,56 @@ export default function BuyerOrdersScreen() {
 
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
         {checkoutRef ? (
-          <View style={styles.confirmBanner}>
-            <Text style={styles.confirmTitle}>Checkout {checkoutRef} confirmed</Text>
-            <Text style={styles.confirmSub}>
-              Each seller fulfils their order independently below.
-            </Text>
-          </View>
+          (() => {
+            const matched = (checkoutsQuery.data || []).find(
+              (g) => g.checkout.checkoutRef === checkoutRef
+            );
+            const cs = String(matched?.checkout.checkoutStatus || '').toUpperCase();
+            const isPendingPay = cs === 'PENDING_PAYMENT';
+            const isFailedPay = cs === 'PAYMENT_FAILED';
+            return (
+              <View
+                style={[
+                  styles.confirmBanner,
+                  isPendingPay && {
+                    backgroundColor: BUYER_COLORS.amberBg,
+                    borderColor: BUYER_COLORS.amberBorder,
+                  },
+                  isFailedPay && {
+                    backgroundColor: BUYER_COLORS.errorBg,
+                    borderColor: BUYER_COLORS.errorBorder,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.confirmTitle,
+                    isPendingPay && { color: BUYER_COLORS.amberText },
+                    isFailedPay && { color: BUYER_COLORS.errorText },
+                  ]}
+                >
+                  {isPendingPay
+                    ? `Checkout ${checkoutRef} awaiting payment`
+                    : isFailedPay
+                      ? `Checkout ${checkoutRef} payment failed`
+                      : `Checkout ${checkoutRef} placed`}
+                </Text>
+                <Text
+                  style={[
+                    styles.confirmSub,
+                    isPendingPay && { color: BUYER_COLORS.amberText },
+                    isFailedPay && { color: BUYER_COLORS.errorText },
+                  ]}
+                >
+                  {isPendingPay
+                    ? 'Order fulfilment starts after payment verification.'
+                    : isFailedPay
+                      ? 'Payment was not completed. Review details below before retrying.'
+                      : 'Each seller fulfils their order independently below.'}
+                </Text>
+              </View>
+            );
+          })()
         ) : null}
 
         {banner ? (
@@ -381,7 +426,7 @@ export default function BuyerOrdersScreen() {
                       Placed: {formatOrderDate(selectedOrder.createdAt)}
                     </Text>
                     <Text style={styles.detailText}>
-                      Payment: {selectedOrder.paymentMethod} • {selectedOrder.paymentStatus}
+                      Payment: {selectedOrder.paymentMethod} • {formatPaymentStatusLabel(selectedOrder.paymentStatus)}
                     </Text>
                     {selectedOrder.deliverySlotLabel ? (
                       <Text style={styles.detailText}>Slot: {selectedOrder.deliverySlotLabel}</Text>

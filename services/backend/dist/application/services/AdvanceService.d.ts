@@ -1,5 +1,16 @@
 import type pg from 'pg';
-import { CustomerAdvanceDetailDTO, AdvanceRecoveryRecordDTO } from '@dfarm/shared-types';
+import { CustomerAdvanceDetailDTO, AdvanceRecoveryRecordDTO, AdvanceInstallmentDTO } from '@dfarm/shared-types';
+export declare function buildInstallmentSchedulePaise(params: {
+    principalPaise: number;
+    installmentCount: number;
+    firstDueDate: string;
+    frequency?: 'MONTHLY' | 'FORTNIGHTLY' | 'TEN_DAY' | 'DAILY' | 'ONE_TIME';
+}): Array<{
+    installmentNumber: number;
+    dueDate: string;
+    principalPaise: number;
+    principalAmount: number;
+}>;
 export interface AdvanceActorContext {
     userId: string;
     role: string;
@@ -25,6 +36,7 @@ export declare class AdvanceService {
     getAdvanceDetail(organizationId: string, advanceId: string, restrictToCustomerId?: string, allowedCenterIds?: string[]): Promise<{
         advance: CustomerAdvanceDetailDTO;
         recoveries: AdvanceRecoveryRecordDTO[];
+        installments: AdvanceInstallmentDTO[];
     }>;
     getOutstandingReport(organizationId: string, centerId?: string | null, allowedCenterIds?: string[]): Promise<{
         summary: {
@@ -43,7 +55,10 @@ export declare class AdvanceService {
         requestedAmount: number;
         reason: string;
         recoveryType: 'MONTHLY_BILL_DEDUCTION' | 'INSTALLMENTS' | 'MANUAL';
+        accountingMode?: 'LEGACY_FULL_PRINCIPAL_DEBIT' | 'INSTALLMENT_SCHEDULE';
         installmentCount?: number | null;
+        firstDueDate?: string | null;
+        installmentFrequency?: 'MONTHLY' | 'FORTNIGHTLY' | 'TEN_DAY' | 'DAILY' | 'ONE_TIME';
         advanceDate?: string;
         idempotencyKey?: string;
     }): Promise<CustomerAdvanceDetailDTO>;
@@ -63,6 +78,28 @@ export declare class AdvanceService {
         advanceDate?: string;
         idempotencyKey?: string;
     }): Promise<CustomerAdvanceDetailDTO>;
+    /**
+     * Recovers a single scheduled INSTALLMENT_SCHEDULE installment during bill generation.
+     * Atomically debits CUSTOMER_PAYABLE, credits ADVANCE_RECEIVABLE, records
+     * customer_advance_recoveries, updates customer_advance_installments -> RECOVERED,
+     * and allows customer_ledger_accounts.current_balance to go negative if milk earnings
+     * are insufficient (carry-forward policy).
+     */
+    recoverInstallmentForBillInTransaction(tx: pg.PoolClient, organizationId: string, installmentId: string, actor: AdvanceActorContext, input: {
+        billId: string;
+        billNumber: string;
+        businessDate: string;
+        idempotencyKey: string;
+    }): Promise<{
+        installmentId: string;
+        advanceId: string;
+        amount: number;
+        amountPaise: number;
+        ledgerTransactionId: string;
+        recoveryId: string;
+        balanceAfter: number;
+        isReplay: boolean;
+    }>;
     recoverAdvanceInTransaction(tx: pg.PoolClient, organizationId: string, advanceId: string, actor: AdvanceActorContext, input: {
         amount: number;
         recoveryMode: 'BILL_DEDUCTION' | 'MANUAL_CASH' | 'MANUAL_ONLINE' | 'LEDGER_OFFSET';

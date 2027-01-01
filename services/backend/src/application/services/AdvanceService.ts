@@ -5,9 +5,12 @@ import {
   AdvanceStatus,
   CustomerAdvanceDetailDTO,
   AdvanceRecoveryRecordDTO,
+  AdvanceInstallmentDTO,
   DEFAULT_DAIRY_TIMEZONE,
   formatDateInTimeZone,
+  fromPaise,
   roundHalfUp,
+  toPaiseHalfUp,
 } from '@dfarm/shared-types';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
 import {
@@ -62,6 +65,85 @@ function toIso(v: unknown): string {
   return String(v);
 }
 
+function addMonthsIso(isoDate: string, monthsToAdd: number): string {
+  const [yStr, mStr, dStr] = isoDate.split('-');
+  const y = Number(yStr || 2027);
+  const m = Number(mStr || 1) - 1;
+  const d = Number(dStr || 1);
+  const totalMonths = y * 12 + m + monthsToAdd;
+  const targetYear = Math.floor(totalMonths / 12);
+  const targetMonth = totalMonths % 12;
+  const daysInTarget = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
+  const clampedDay = Math.min(d, daysInTarget);
+  return `${targetYear}-${String(targetMonth + 1).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`;
+}
+
+function addDaysIso(isoDate: string, daysToAdd: number): string {
+  const ms = Date.parse(`${isoDate}T00:00:00.000Z`);
+  return new Date(ms + daysToAdd * 86400000).toISOString().slice(0, 10);
+}
+
+export function buildInstallmentSchedulePaise(params: {
+  principalPaise: number;
+  installmentCount: number;
+  firstDueDate: string;
+  frequency?: 'MONTHLY' | 'FORTNIGHTLY' | 'TEN_DAY' | 'DAILY' | 'ONE_TIME';
+}): Array<{ installmentNumber: number; dueDate: string; principalPaise: number; principalAmount: number }> {
+  const count = Math.max(1, Math.trunc(params.installmentCount));
+  const totalPaise = Math.trunc(params.principalPaise);
+  if (totalPaise <= 0) {
+    throw new BadRequestError('Advance principal must be strictly positive to build installment schedule.');
+  }
+  const frequency = params.frequency || 'MONTHLY';
+  const basePaise = Math.floor(totalPaise / count);
+  const remainderPaise = totalPaise - basePaise * count;
+  const schedule: Array<{ installmentNumber: number; dueDate: string; principalPaise: number; principalAmount: number }> = [];
+
+  for (let i = 0; i < count; i++) {
+    // Deterministic remainder: assign extra 1 paisa each to the final `remainderPaise` installments
+    // so earlier installments are equal and total equals EXACTLY principalPaise (e.g. 1000/3 -> 333.33, 333.33, 333.34).
+    const extra = i >= count - remainderPaise ? 1 : 0;
+    const instPaise = basePaise + extra;
+    let dueDate = params.firstDueDate;
+    if (i > 0) {
+      if (frequency === 'MONTHLY') dueDate = addMonthsIso(params.firstDueDate, i);
+      else if (frequency === 'FORTNIGHTLY') dueDate = addDaysIso(params.firstDueDate, i * 15);
+      else if (frequency === 'TEN_DAY') dueDate = addDaysIso(params.firstDueDate, i * 10);
+      else if (frequency === 'DAILY') dueDate = addDaysIso(params.firstDueDate, i);
+      else dueDate = addMonthsIso(params.firstDueDate, i);
+    }
+    schedule.push({
+      installmentNumber: i + 1,
+      dueDate,
+      principalPaise: instPaise,
+      principalAmount: fromPaise(instPaise),
+    });
+  }
+  return schedule;
+}
+
+function mapInstallmentRow(r: any): AdvanceInstallmentDTO {
+  return {
+    id: r.id,
+    advanceId: r.advance_id,
+    organizationId: r.organization_id,
+    customerId: r.customer_id,
+    centerId: r.center_id,
+    installmentNumber: Number(r.installment_number),
+    dueDate: toDateOnly(r.due_date),
+    principalAmount: Number(r.principal_amount),
+    recoveredAmount: Number(r.recovered_amount ?? 0),
+    status: (r.status || 'DUE') as AdvanceInstallmentDTO['status'],
+    billId: r.bill_id ?? null,
+    recoveryId: r.recovery_id ?? null,
+    ledgerTransactionId: r.ledger_transaction_id ?? null,
+    reversalLedgerTransactionId: r.reversal_ledger_transaction_id ?? null,
+    recoveredAt: r.recovered_at ? toIso(r.recovered_at) : null,
+    createdAt: toIso(r.created_at),
+    updatedAt: toIso(r.updated_at),
+  };
+}
+
 function mapAdvanceRow(r: any): CustomerAdvanceDetailDTO {
   const status = (r.status || 'PENDING_APPROVAL') as AdvanceStatus;
   return {
@@ -85,7 +167,10 @@ function mapAdvanceRow(r: any): CustomerAdvanceDetailDTO {
     totalRecoveredAmount: Number(r.total_recovered_amount ?? 0),
     outstandingAmount: Number(r.outstanding_amount ?? 0),
     recoveryType: (r.recovery_type || 'MONTHLY_BILL_DEDUCTION') as AdvanceRecoveryType,
+    accountingMode: (r.accounting_mode || 'LEGACY_FULL_PRINCIPAL_DEBIT') as 'LEGACY_FULL_PRINCIPAL_DEBIT' | 'INSTALLMENT_SCHEDULE',
     installmentCount: r.installment_count != null ? Number(r.installment_count) : null,
+    firstDueDate: r.first_due_date ? toDateOnly(r.first_due_date) : null,
+    installmentFrequency: (r.installment_frequency || 'MONTHLY') as CustomerAdvanceDetailDTO['installmentFrequency'],
     reason: r.reason || '',
     status,
     requestedBy: r.requested_by ?? null,
@@ -392,9 +477,26 @@ export class AdvanceService {
       [advanceId, organizationId]
     );
 
+    let installments: AdvanceInstallmentDTO[] = [];
+    try {
+      const instRes = await db.query(
+        `SELECT * FROM customer_advance_installments
+         WHERE advance_id = $1 AND organization_id = $2
+         ORDER BY installment_number ASC;`,
+        [advanceId, organizationId]
+      );
+      installments = instRes.rows.map(mapInstallmentRow);
+    } catch (err: any) {
+      if (err?.code !== '42P01') throw err;
+    }
+
+    const advanceDto = mapAdvanceRow(row);
+    advanceDto.installments = installments;
+
     return {
-      advance: mapAdvanceRow(row),
+      advance: advanceDto,
       recoveries: recRes.rows.map(mapRecoveryRow),
+      installments,
     };
   }
 
@@ -488,7 +590,10 @@ export class AdvanceService {
       requestedAmount: number;
       reason: string;
       recoveryType: 'MONTHLY_BILL_DEDUCTION' | 'INSTALLMENTS' | 'MANUAL';
+      accountingMode?: 'LEGACY_FULL_PRINCIPAL_DEBIT' | 'INSTALLMENT_SCHEDULE';
       installmentCount?: number | null;
+      firstDueDate?: string | null;
+      installmentFrequency?: 'MONTHLY' | 'FORTNIGHTLY' | 'TEN_DAY' | 'DAILY' | 'ONE_TIME';
       advanceDate?: string;
       idempotencyKey?: string;
     }
@@ -562,6 +667,19 @@ export class AdvanceService {
         .toString('hex')
         .toUpperCase()}`;
       const advanceDate = input.advanceDate || new Date().toISOString().slice(0, 10);
+      const effectiveRecoveryType = input.recoveryType || 'MONTHLY_BILL_DEDUCTION';
+      const effectiveAccountingMode: 'LEGACY_FULL_PRINCIPAL_DEBIT' | 'INSTALLMENT_SCHEDULE' =
+        input.accountingMode ||
+        (effectiveRecoveryType === 'INSTALLMENTS' ? 'INSTALLMENT_SCHEDULE' : 'LEGACY_FULL_PRINCIPAL_DEBIT');
+      const effectiveInstallmentCount =
+        effectiveAccountingMode === 'INSTALLMENT_SCHEDULE'
+          ? Math.max(1, Math.trunc(Number(input.installmentCount || 1)))
+          : (input.installmentCount ?? null);
+      const effectiveFirstDueDate =
+        effectiveAccountingMode === 'INSTALLMENT_SCHEDULE'
+          ? (input.firstDueDate || addMonthsIso(advanceDate, 1))
+          : (input.firstDueDate ?? null);
+      const effectiveFrequency = input.installmentFrequency || 'MONTHLY';
 
       // Note: Farmer tokens may only exist in global_customer_identities / customers, not tenant users.id FK
       const requesterUserId = isCustomer ? null : actor.userId;
@@ -571,13 +689,15 @@ export class AdvanceService {
         `INSERT INTO customer_advances (
           organization_id, customer_id, center_id, advance_number, advance_date,
           principal_amount, requested_amount, approved_amount, reason,
-          recovery_type, installment_count, total_recovered_amount, outstanding_amount,
+          recovery_type, accounting_mode, installment_count, first_due_date, installment_frequency,
+          total_recovered_amount, outstanding_amount,
           status, requested_by, requested_customer_id, requested_at, idempotency_key, created_at, updated_at
         ) VALUES (
           $1, $2, $3, $4, $5,
           $6, $6, NULL, $7,
-          $8, $9, 0.00, 0.00,
-          'PENDING_APPROVAL', $10, $11, NOW(), $12, NOW(), NOW()
+          $8, $9, $10, $11, $12,
+          0.00, 0.00,
+          'PENDING_APPROVAL', $13, $14, NOW(), $15, NOW(), NOW()
         ) RETURNING *;`,
         [
           organizationId,
@@ -587,8 +707,11 @@ export class AdvanceService {
           advanceDate,
           requestedAmount,
           input.reason.trim(),
-          input.recoveryType || 'MONTHLY_BILL_DEDUCTION',
-          input.installmentCount ?? null,
+          effectiveRecoveryType,
+          effectiveAccountingMode,
+          effectiveInstallmentCount,
+          effectiveFirstDueDate,
+          effectiveFrequency,
           requesterUserId,
           requestedCustomerId,
           idempotencyKey,
@@ -839,6 +962,28 @@ export class AdvanceService {
         adv.center_id
       );
 
+      const isInstallmentSchedule = adv.accounting_mode === 'INSTALLMENT_SCHEDULE';
+
+      const existingCashOut = await tx.query(
+        `SELECT id, reference_entity, reference_id
+         FROM dairy_cash_bank_entries
+         WHERE idempotency_key = $1 AND organization_id = $2
+         LIMIT 1;`,
+        [`CASH-OUT-ADV-${idempotencyKey}`, organizationId]
+      );
+      if (existingCashOut.rows.length > 0) {
+        if (
+          existingCashOut.rows[0].reference_entity !== 'CUSTOMER_ADVANCE' ||
+          existingCashOut.rows[0].reference_id !== advanceId
+        ) {
+          throw new ConflictError(
+            'Idempotency key is already bound to a different advance or cashbook transaction.',
+            'IDEMPOTENCY_CONFLICT'
+          );
+        }
+        return { replay: true };
+      }
+
       const existingTxn = await tx.query(
         `SELECT id, idempotency_key, reference_entity, reference_id
          FROM ledger_transactions
@@ -860,21 +1005,39 @@ export class AdvanceService {
       }
 
       // Idempotent replay if already disbursed under compatible key
-      if ((adv.status === 'ACTIVE' || adv.status === 'FULLY_RECOVERED') && adv.ledger_transaction_id) {
+      if ((adv.status === 'ACTIVE' || adv.status === 'FULLY_RECOVERED') && (adv.ledger_transaction_id || isInstallmentSchedule)) {
         if (input.idempotencyKey?.trim()) {
-          const origTxnRes = await tx.query(
-            `SELECT idempotency_key FROM ledger_transactions WHERE id = $1 AND organization_id = $2 LIMIT 1;`,
-            [adv.ledger_transaction_id, organizationId]
-          );
-          if (
-            origTxnRes.rows.length > 0 &&
-            origTxnRes.rows[0].idempotency_key &&
-            origTxnRes.rows[0].idempotency_key !== idempotencyKey
-          ) {
-            throw new ConflictError(
-              'Advance was already disbursed under a different idempotency key.',
-              'IDEMPOTENCY_CONFLICT'
+          if (adv.ledger_transaction_id) {
+            const origTxnRes = await tx.query(
+              `SELECT idempotency_key FROM ledger_transactions WHERE id = $1 AND organization_id = $2 LIMIT 1;`,
+              [adv.ledger_transaction_id, organizationId]
             );
+            if (
+              origTxnRes.rows.length > 0 &&
+              origTxnRes.rows[0].idempotency_key &&
+              origTxnRes.rows[0].idempotency_key !== idempotencyKey
+            ) {
+              throw new ConflictError(
+                'Advance was already disbursed under a different idempotency key.',
+                'IDEMPOTENCY_CONFLICT'
+              );
+            }
+          } else {
+            const origCashRes = await tx.query(
+              `SELECT idempotency_key FROM dairy_cash_bank_entries
+               WHERE reference_entity = 'CUSTOMER_ADVANCE' AND reference_id = $1 AND organization_id = $2
+               LIMIT 1;`,
+              [advanceId, organizationId]
+            );
+            if (
+              origCashRes.rows.length > 0 &&
+              origCashRes.rows[0].idempotency_key !== `CASH-OUT-ADV-${idempotencyKey}`
+            ) {
+              throw new ConflictError(
+                'Advance was already disbursed under a different idempotency key.',
+                'IDEMPOTENCY_CONFLICT'
+              );
+            }
           }
         }
         return { replay: true };
@@ -885,73 +1048,138 @@ export class AdvanceService {
 
       await this.resolveCustomerInTenant(tx, organizationId, adv.customer_id);
 
-      const amount = roundHalfUp(Number(adv.approved_amount ?? adv.principal_amount), 2);
+      const amountPaise = toPaiseHalfUp(Number(adv.approved_amount ?? adv.principal_amount));
+      const amount = fromPaise(amountPaise);
       const channel = input.disbursementChannel || 'CASH';
       const advanceDate = input.advanceDate || toDateOnly(adv.advance_date);
 
-      // Lock customer ledger account
-      const acctRes = await tx.query(
-        `SELECT * FROM customer_ledger_accounts WHERE customer_id = $1 AND organization_id = $2 LIMIT 1 FOR UPDATE;`,
-        [adv.customer_id, organizationId]
-      );
-
-      let ledgerAccountId: string;
       let prevBalance = 0;
       let newBalance = 0;
+      let txnId: string | null = null;
 
-      if (acctRes.rows.length === 0) {
-        newBalance = roundHalfUp(0 - amount, 2);
-        const insAcct = await tx.query(
-          `INSERT INTO customer_ledger_accounts (
-            customer_id, organization_id, currency, current_balance, status, last_transaction_at, updated_at
-          ) VALUES ($1, $2, 'INR', $3, 'ACTIVE', NOW(), NOW())
-          RETURNING id;`,
-          [adv.customer_id, organizationId, newBalance]
+      if (isInstallmentSchedule) {
+        // TARGET MODEL (Phase 7A): Disbursement records real cash/bank outflow + ADVANCE_RECEIVABLE asset.
+        // It does NOT debit CUSTOMER_PAYABLE; each scheduled installment debits CUSTOMER_PAYABLE on its due date.
+        const acctRes = await tx.query(
+          `SELECT id, current_balance FROM customer_ledger_accounts WHERE customer_id = $1 AND organization_id = $2 LIMIT 1;`,
+          [adv.customer_id, organizationId]
         );
-        ledgerAccountId = insAcct.rows[0].id;
-      } else {
-        ledgerAccountId = acctRes.rows[0].id;
-        prevBalance = Number(acctRes.rows[0].current_balance ?? 0);
-        newBalance = roundHalfUp(prevBalance - amount, 2);
+        prevBalance = acctRes.rows.length > 0 ? Number(acctRes.rows[0].current_balance ?? 0) : 0;
+        newBalance = prevBalance;
+
+        const journalGroupId = crypto.randomUUID();
         await tx.query(
-          `UPDATE customer_ledger_accounts
-           SET current_balance = $1, last_transaction_at = NOW(), updated_at = NOW()
-           WHERE id = $2;`,
-          [newBalance, ledgerAccountId]
+          `INSERT INTO advance_receivable_entries (
+             organization_id, center_id, advance_id, customer_id, journal_group_id,
+             event_type, account_type, entry_type, amount, reference_entity, reference_id,
+             idempotency_key, description, created_by
+           ) VALUES
+             ($1, $2, $3, $4, $5, 'DISBURSEMENT', 'ADVANCE_RECEIVABLE', 'DEBIT', $6, 'CUSTOMER_ADVANCE', $3, $7, $9, $10),
+             ($1, $2, $3, $4, $5, 'DISBURSEMENT', 'CASH_BANK', 'CREDIT', $6, 'CUSTOMER_ADVANCE', $3, $8, $9, $10);`,
+          [
+            organizationId,
+            adv.center_id,
+            advanceId,
+            adv.customer_id,
+            journalGroupId,
+            amount,
+            `ADV-AR-DR-${idempotencyKey}`.slice(0, 128),
+            `ADV-CB-CR-${idempotencyKey}`.slice(0, 128),
+            `Advance receivable created on disbursement (${adv.advance_number || advanceId.slice(0, 8)})`,
+            actor.userId,
+          ]
+        );
+
+        const instCount = Math.max(1, Math.trunc(Number(adv.installment_count || 1)));
+        const firstDue = adv.first_due_date ? toDateOnly(adv.first_due_date) : addMonthsIso(advanceDate, 1);
+        const frequency = (adv.installment_frequency || 'MONTHLY') as 'MONTHLY' | 'FORTNIGHTLY' | 'TEN_DAY' | 'DAILY' | 'ONE_TIME';
+        const schedule = buildInstallmentSchedulePaise({
+          principalPaise: amountPaise,
+          installmentCount: instCount,
+          firstDueDate: firstDue,
+          frequency,
+        });
+
+        for (const inst of schedule) {
+          await tx.query(
+            `INSERT INTO customer_advance_installments (
+               organization_id, advance_id, customer_id, center_id,
+               installment_number, due_date, principal_amount, recovered_amount, status
+             ) VALUES ($1, $2, $3, $4, $5, $6::date, $7, 0.00, 'DUE');`,
+            [
+              organizationId,
+              advanceId,
+              adv.customer_id,
+              adv.center_id,
+              inst.installmentNumber,
+              inst.dueDate,
+              inst.principalAmount,
+            ]
+          );
+        }
+      } else {
+        // LEGACY_FULL_PRINCIPAL_DEBIT: Preserves historical full-principal CUSTOMER_PAYABLE posting model.
+        const acctRes = await tx.query(
+          `SELECT * FROM customer_ledger_accounts WHERE customer_id = $1 AND organization_id = $2 LIMIT 1 FOR UPDATE;`,
+          [adv.customer_id, organizationId]
+        );
+
+        let ledgerAccountId: string;
+        if (acctRes.rows.length === 0) {
+          newBalance = fromPaise(0 - amountPaise);
+          const insAcct = await tx.query(
+            `INSERT INTO customer_ledger_accounts (
+              customer_id, organization_id, currency, current_balance, status, last_transaction_at, updated_at
+            ) VALUES ($1, $2, 'INR', $3, 'ACTIVE', NOW(), NOW())
+            RETURNING id;`,
+            [adv.customer_id, organizationId, newBalance]
+          );
+          ledgerAccountId = insAcct.rows[0].id;
+        } else {
+          ledgerAccountId = acctRes.rows[0].id;
+          const prevPaise = toPaiseHalfUp(Number(acctRes.rows[0].current_balance ?? 0));
+          prevBalance = fromPaise(prevPaise);
+          newBalance = fromPaise(prevPaise - amountPaise);
+          await tx.query(
+            `UPDATE customer_ledger_accounts
+             SET current_balance = $1, last_transaction_at = NOW(), updated_at = NOW()
+             WHERE id = $2;`,
+            [newBalance, ledgerAccountId]
+          );
+        }
+
+        txnId = crypto.randomUUID();
+        await tx.query(
+          `INSERT INTO ledger_transactions (
+            id, organization_id, center_id, customer_id, transaction_type,
+            direction, amount, balance_after, reference_entity, reference_id,
+            description, idempotency_key, created_by, created_at
+          ) VALUES (
+            $1, $2, $3, $4, 'CUSTOMER_ADVANCE_DEBIT',
+            'DEBIT', $5, $6, 'CUSTOMER_ADVANCE', $7,
+            $8, $9, $10, NOW()
+          );`,
+          [
+            txnId,
+            organizationId,
+            adv.center_id,
+            adv.customer_id,
+            amount,
+            newBalance,
+            advanceId,
+            `Advance Disbursement (${adv.advance_number || advanceId.slice(0, 8)}): ${adv.reason || ''}`.trim(),
+            idempotencyKey,
+            actor.userId,
+          ]
+        );
+
+        await tx.query(
+          `INSERT INTO ledger_entries (transaction_id, account_id, account_type, entry_type, amount)
+           VALUES ($1, $2, 'CUSTOMER_PAYABLE', 'DEBIT', $3),
+                  ($1, $4, 'CASH_BANK', 'CREDIT', $3);`,
+          [txnId, ledgerAccountId, amount, adv.center_id]
         );
       }
-
-      const txnId = crypto.randomUUID();
-      await tx.query(
-        `INSERT INTO ledger_transactions (
-          id, organization_id, center_id, customer_id, transaction_type,
-          direction, amount, balance_after, reference_entity, reference_id,
-          description, idempotency_key, created_by, created_at
-        ) VALUES (
-          $1, $2, $3, $4, 'CUSTOMER_ADVANCE_DEBIT',
-          'DEBIT', $5, $6, 'CUSTOMER_ADVANCE', $7,
-          $8, $9, $10, NOW()
-        );`,
-        [
-          txnId,
-          organizationId,
-          adv.center_id,
-          adv.customer_id,
-          amount,
-          newBalance,
-          advanceId,
-          `Advance Disbursement (${adv.advance_number || advanceId.slice(0, 8)}): ${adv.reason || ''}`.trim(),
-          idempotencyKey,
-          actor.userId,
-        ]
-      );
-
-      await tx.query(
-        `INSERT INTO ledger_entries (transaction_id, account_id, account_type, entry_type, amount)
-         VALUES ($1, $2, 'CUSTOMER_PAYABLE', 'DEBIT', $3),
-                ($1, $4, 'CASH_BANK', 'CREDIT', $3);`,
-        [txnId, ledgerAccountId, amount, adv.center_id]
-      );
 
       await tx.query(
         `INSERT INTO dairy_cash_bank_entries (
@@ -1027,7 +1255,7 @@ export class AdvanceService {
       return { replay: false, customerId: adv.customer_id, txnId, amount, newBalance };
     });
 
-    if (!result.replay) {
+    if (!result.replay && result.txnId) {
       try {
         realtimePublisher.broadcast({
           eventId: `EVT-ADV-${advanceId}`,
@@ -1051,6 +1279,293 @@ export class AdvanceService {
 
     const detail = await this.getAdvanceDetail(organizationId, advanceId);
     return detail.advance;
+  }
+
+  /**
+   * Recovers a single scheduled INSTALLMENT_SCHEDULE installment during bill generation.
+   * Atomically debits CUSTOMER_PAYABLE, credits ADVANCE_RECEIVABLE, records
+   * customer_advance_recoveries, updates customer_advance_installments -> RECOVERED,
+   * and allows customer_ledger_accounts.current_balance to go negative if milk earnings
+   * are insufficient (carry-forward policy).
+   */
+  public async recoverInstallmentForBillInTransaction(
+    tx: pg.PoolClient,
+    organizationId: string,
+    installmentId: string,
+    actor: AdvanceActorContext,
+    input: {
+      billId: string;
+      billNumber: string;
+      businessDate: string;
+      idempotencyKey: string;
+    }
+  ): Promise<{
+    installmentId: string;
+    advanceId: string;
+    amount: number;
+    amountPaise: number;
+    ledgerTransactionId: string;
+    recoveryId: string;
+    balanceAfter: number;
+    isReplay: boolean;
+  }> {
+    this.assertStaffActor(actor, ADVANCE_DISBURSE_RECOVER_ROLES, 'recover scheduled advance installment');
+
+    const instRes = await tx.query(
+      `SELECT * FROM customer_advance_installments
+       WHERE id = $1 AND organization_id = $2
+       LIMIT 1 FOR UPDATE;`,
+      [installmentId, organizationId]
+    );
+    if (instRes.rows.length === 0) {
+      throw new NotFoundError(`Advance installment '${installmentId}' not found.`, 'INSTALLMENT_NOT_FOUND');
+    }
+    const inst = instRes.rows[0];
+
+    const advRes = await tx.query(
+      `SELECT * FROM customer_advances
+       WHERE id = $1 AND organization_id = $2
+       LIMIT 1 FOR UPDATE;`,
+      [inst.advance_id, organizationId]
+    );
+    if (advRes.rows.length === 0) {
+      throw new NotFoundError('Parent advance not found.', 'ADVANCE_NOT_FOUND');
+    }
+    const adv = advRes.rows[0];
+
+    if (adv.accounting_mode !== 'INSTALLMENT_SCHEDULE') {
+      throw new BadRequestError(
+        `Advance ${adv.id} uses accounting mode '${adv.accounting_mode}' and must NOT be recovered via scheduled installment debit.`
+      );
+    }
+
+    await this.assertStaffActorInTx(
+      tx,
+      organizationId,
+      actor,
+      ADVANCE_DISBURSE_RECOVER_ROLES,
+      'recover scheduled advance installment',
+      adv.center_id
+    );
+
+    if (inst.status === 'RECOVERED' && inst.bill_id === input.billId) {
+      const balRes = await tx.query(
+        `SELECT current_balance FROM customer_ledger_accounts WHERE customer_id = $1 AND organization_id = $2 LIMIT 1;`,
+        [adv.customer_id, organizationId]
+      );
+      return {
+        installmentId: inst.id,
+        advanceId: adv.id,
+        amount: Number(inst.recovered_amount),
+        amountPaise: toPaiseHalfUp(Number(inst.recovered_amount)),
+        ledgerTransactionId: String(inst.ledger_transaction_id),
+        recoveryId: String(inst.recovery_id),
+        balanceAfter: Number(balRes.rows[0]?.current_balance ?? 0),
+        isReplay: true,
+      };
+    }
+
+    if (inst.status !== 'DUE') {
+      throw new ConflictError(
+        `Installment #${inst.installment_number} on advance ${adv.advance_number} is already ${inst.status}.`,
+        'INSTALLMENT_NOT_DUE'
+      );
+    }
+    if (adv.status !== 'ACTIVE') {
+      throw new BadRequestError(`Only ACTIVE advances can recover installments (current: ${adv.status}).`);
+    }
+
+    const instDuePaise = Math.max(
+      0,
+      toPaiseHalfUp(Number(inst.principal_amount)) - toPaiseHalfUp(Number(inst.recovered_amount || 0))
+    );
+    const advOutstandingPaise = toPaiseHalfUp(Number(adv.outstanding_amount || 0));
+    if (instDuePaise <= 0 || instDuePaise > advOutstandingPaise) {
+      throw new ConflictError(
+        `Installment recovery ₹${fromPaise(instDuePaise).toFixed(2)} exceeds advance outstanding ₹${fromPaise(advOutstandingPaise).toFixed(2)}.`,
+        'OVER_RECOVERY_BLOCKED'
+      );
+    }
+    const instDueAmt = fromPaise(instDuePaise);
+
+    // Lock customer ledger account (ALLOW negative balance per Phase 7E)
+    const acctRes = await tx.query(
+      `SELECT id, current_balance FROM customer_ledger_accounts
+       WHERE customer_id = $1 AND organization_id = $2
+       LIMIT 1 FOR UPDATE;`,
+      [adv.customer_id, organizationId]
+    );
+    let ledgerAccountId: string;
+    let prevBalPaise = 0;
+    if (acctRes.rows.length === 0) {
+      const insAcct = await tx.query(
+        `INSERT INTO customer_ledger_accounts (
+          customer_id, organization_id, currency, current_balance, status, last_transaction_at, updated_at
+        ) VALUES ($1, $2, 'INR', $3, 'ACTIVE', NOW(), NOW()) RETURNING id;`,
+        [adv.customer_id, organizationId, fromPaise(-instDuePaise)]
+      );
+      ledgerAccountId = insAcct.rows[0].id;
+    } else {
+      ledgerAccountId = acctRes.rows[0].id;
+      prevBalPaise = toPaiseHalfUp(Number(acctRes.rows[0].current_balance ?? 0));
+      await tx.query(
+        `UPDATE customer_ledger_accounts
+         SET current_balance = $1, last_transaction_at = NOW(), updated_at = NOW()
+         WHERE id = $2;`,
+        [fromPaise(prevBalPaise - instDuePaise), ledgerAccountId]
+      );
+    }
+
+    const newBalPaise = prevBalPaise - instDuePaise;
+    const newBal = fromPaise(newBalPaise);
+    const txnId = crypto.randomUUID();
+    const txTimestamp = `${input.businessDate}T12:00:00.000Z`;
+    const ledgerIdempKey = `LEDGER-ADV-INST-${input.idempotencyKey}`.slice(0, 128);
+
+    await tx.query(
+      `INSERT INTO ledger_transactions (
+         id, organization_id, center_id, customer_id, transaction_type,
+         direction, amount, balance_after, reference_entity, reference_id,
+         description, idempotency_key, created_by, created_at
+       ) VALUES (
+         $1, $2, $3, $4, 'ADVANCE_INSTALLMENT_DEBIT',
+         'DEBIT', $5, $6, 'ADVANCE_INSTALLMENT', $7,
+         $8, $9, $10, $11::timestamptz
+       );`,
+      [
+        txnId,
+        organizationId,
+        adv.center_id,
+        adv.customer_id,
+        instDueAmt,
+        newBal,
+        installmentId,
+        `Advance installment #${inst.installment_number}/${adv.installment_count || 1} (${adv.advance_number}) on Bill ${input.billNumber}`,
+        ledgerIdempKey,
+        actor.userId,
+        txTimestamp,
+      ]
+    );
+
+    await tx.query(
+      `INSERT INTO ledger_entries (transaction_id, account_id, account_type, entry_type, amount)
+       VALUES ($1, $2, 'CUSTOMER_PAYABLE', 'DEBIT', $3),
+              ($1, $4, 'ADVANCE_RECEIVABLE', 'CREDIT', $3);`,
+      [txnId, ledgerAccountId, instDueAmt, adv.id]
+    );
+
+    const recIns = await tx.query(
+      `INSERT INTO customer_advance_recoveries (
+         advance_id, organization_id, center_id, customer_id, amount,
+         recovery_mode, reference_bill_id, reference_number,
+         ledger_transaction_id, cash_ledger_entry_id, idempotency_key,
+         recovered_by, recovered_at, notes
+       ) VALUES (
+         $1, $2, $3, $4, $5,
+         'BILL_DEDUCTION', $6, $7,
+         $8, NULL, $9,
+         $10, NOW(), $11
+       ) RETURNING id;`,
+      [
+        adv.id,
+        organizationId,
+        adv.center_id,
+        adv.customer_id,
+        instDueAmt,
+        input.billId,
+        input.billNumber,
+        txnId,
+        input.idempotencyKey.slice(0, 128),
+        actor.userId,
+        `Scheduled installment #${inst.installment_number} due ${toDateOnly(inst.due_date)} deducted on bill ${input.billNumber}`,
+      ]
+    );
+    const recoveryId = recIns.rows[0].id as string;
+
+    await tx.query(
+      `UPDATE customer_advance_installments
+       SET recovered_amount = principal_amount,
+           status = 'RECOVERED',
+           bill_id = $1,
+           recovery_id = $2,
+           ledger_transaction_id = $3,
+           recovered_at = NOW(),
+           updated_at = NOW()
+       WHERE id = $4;`,
+      [input.billId, recoveryId, txnId, installmentId]
+    );
+
+    const newRecoveredPaise = toPaiseHalfUp(Number(adv.total_recovered_amount || 0)) + instDuePaise;
+    const newOutstandingPaise = advOutstandingPaise - instDuePaise;
+    const newStatus = newOutstandingPaise <= 0 ? 'FULLY_RECOVERED' : 'ACTIVE';
+
+    await tx.query(
+      `UPDATE customer_advances
+       SET total_recovered_amount = $1,
+           outstanding_amount = $2,
+           status = $3,
+           updated_at = NOW()
+       WHERE id = $4;`,
+      [fromPaise(newRecoveredPaise), fromPaise(newOutstandingPaise), newStatus, adv.id]
+    );
+
+    await tx.query(
+      `INSERT INTO advance_receivable_entries (
+         organization_id, center_id, advance_id, customer_id, journal_group_id,
+         event_type, account_type, entry_type, amount, reference_entity, reference_id,
+         idempotency_key, description, created_by
+       ) VALUES
+         ($1, $2, $3, $4, $5, 'INSTALLMENT_RECOVERY', 'CUSTOMER_PAYABLE', 'DEBIT', $6, 'MONTHLY_BILL', $7, $8, $10, $11),
+         ($1, $2, $3, $4, $5, 'INSTALLMENT_RECOVERY', 'ADVANCE_RECEIVABLE', 'CREDIT', $6, 'MONTHLY_BILL', $7, $9, $10, $11);`,
+      [
+        organizationId,
+        adv.center_id,
+        adv.id,
+        adv.customer_id,
+        txnId,
+        instDueAmt,
+        input.billId,
+        `ADV-INST-CP-DR-${input.idempotencyKey}`.slice(0, 128),
+        `ADV-INST-AR-CR-${input.idempotencyKey}`.slice(0, 128),
+        `Installment #${inst.installment_number} billed on ${input.billNumber}`,
+        actor.userId,
+      ]
+    );
+
+    await tx.query(
+      `INSERT INTO audit_logs (
+         organization_id, center_id, user_id, action, entity_type, entity_id, new_values
+       ) VALUES ($1, $2, $3, 'ADVANCE_INSTALLMENT_RECOVERED', 'CUSTOMER_ADVANCE', $4, $5::jsonb);`,
+      [
+        organizationId,
+        adv.center_id,
+        actor.userId,
+        adv.id,
+        JSON.stringify({
+          installmentId,
+          installmentNumber: inst.installment_number,
+          dueDate: toDateOnly(inst.due_date),
+          amount: instDueAmt,
+          billId: input.billId,
+          billNumber: input.billNumber,
+          ledgerTransactionId: txnId,
+          balanceAfter: newBal,
+          newOutstanding: fromPaise(newOutstandingPaise),
+          newStatus,
+        }),
+      ]
+    );
+
+    return {
+      installmentId,
+      advanceId: adv.id,
+      amount: instDueAmt,
+      amountPaise: instDuePaise,
+      ledgerTransactionId: txnId,
+      recoveryId,
+      balanceAfter: newBal,
+      isReplay: false,
+    };
   }
 
   public async recoverAdvanceInTransaction(
@@ -1143,81 +1658,142 @@ export class AdvanceService {
       );
     }
 
-    const newRecoveredTotal = roundHalfUp(Number(adv.total_recovered_amount || 0) + recoverAmount, 2);
-    const newOutstanding = roundHalfUp(outstanding - recoverAmount, 2);
-    const newStatus = newOutstanding <= 0 ? 'FULLY_RECOVERED' : 'ACTIVE';
+    const newRecoveredPaise = toPaiseHalfUp(Number(adv.total_recovered_amount || 0)) + toPaiseHalfUp(recoverAmount);
+    const newOutstandingPaise = toPaiseHalfUp(outstanding) - toPaiseHalfUp(recoverAmount);
+    const newRecoveredTotal = fromPaise(newRecoveredPaise);
+    const newOutstanding = fromPaise(newOutstandingPaise);
+    const newStatus = newOutstandingPaise <= 0 ? 'FULLY_RECOVERED' : 'ACTIVE';
+    const isInstallmentSchedule = adv.accounting_mode === 'INSTALLMENT_SCHEDULE';
 
     let ledgerTxnId: string | null = null;
     let cashLedgerEntryId: string | null = null;
 
-    // Direct cash/online repayments credit the farmer ledger (restoring balance previously debited at disbursement)
-    // AND record cash/bank inflow. Bill deduction / ledger offset only amortizes advance tracker without double-debiting ledger.
     if (input.recoveryMode === 'MANUAL_CASH' || input.recoveryMode === 'MANUAL_ONLINE') {
-      const acctRes = await tx.query(
-        `SELECT * FROM customer_ledger_accounts WHERE customer_id = $1 AND organization_id = $2 LIMIT 1 FOR UPDATE;`,
-        [adv.customer_id, organizationId]
-      );
-      let accountId: string;
-      let prevBal = 0;
-      let nextBal = recoverAmount;
-      if (acctRes.rows.length === 0) {
-        const insAcct = await tx.query(
-          `INSERT INTO customer_ledger_accounts (
-            customer_id, organization_id, currency, current_balance, status, last_transaction_at, updated_at
-          ) VALUES ($1, $2, 'INR', $3, 'ACTIVE', NOW(), NOW()) RETURNING id;`,
-          [adv.customer_id, organizationId, nextBal]
-        );
-        accountId = insAcct.rows[0].id;
-      } else {
-        accountId = acctRes.rows[0].id;
-        prevBal = Number(acctRes.rows[0].current_balance || 0);
-        nextBal = roundHalfUp(prevBal + recoverAmount, 2);
-        await tx.query(
-          `UPDATE customer_ledger_accounts
-           SET current_balance = $1, last_transaction_at = NOW(), updated_at = NOW()
-           WHERE id = $2;`,
-          [nextBal, accountId]
-        );
-      }
-
-      ledgerTxnId = crypto.randomUUID();
-      await tx.query(
-        `INSERT INTO ledger_transactions (
-          id, organization_id, center_id, customer_id, transaction_type,
-          direction, amount, balance_after, reference_entity, reference_id,
-          description, idempotency_key, created_by, created_at
-        ) VALUES (
-          $1, $2, $3, $4, 'ADVANCE_RECOVERY_CREDIT',
-          'CREDIT', $5, $6, 'ADVANCE_RECOVERY', $7,
-          $8, $9, $10, NOW()
-        );`,
-        [
-          ledgerTxnId,
-          organizationId,
-          adv.center_id,
-          adv.customer_id,
-          recoverAmount,
-          nextBal,
-          advanceId,
-          `Advance Repayment (${input.recoveryMode}) for ${adv.advance_number || advanceId.slice(0, 8)}`,
-          `LEDGER-ADV-REC-${input.idempotencyKey}`,
-          actor.userId,
-        ]
-      );
-
-      await tx.query(
-        `INSERT INTO ledger_entries (transaction_id, account_id, account_type, entry_type, amount)
-         VALUES ($1, $2, 'CASH_BANK', 'DEBIT', $3),
-                ($1, $4, 'CUSTOMER_PAYABLE', 'CREDIT', $3);`,
-        [ledgerTxnId, adv.center_id, recoverAmount, accountId]
-      );
-
       const channel = input.recoveryMode === 'MANUAL_CASH' ? 'CASH' : 'ONLINE';
       const tzRes = await tx
         .query(`SELECT timezone FROM organizations WHERE id = $1 LIMIT 1;`, [organizationId])
         .catch(() => ({ rows: [] as any[] }));
       const dairyTz = String(tzRes.rows[0]?.timezone || '').trim() || DEFAULT_DAIRY_TIMEZONE;
       const recoveryEntryDate = formatDateInTimeZone(new Date(), dairyTz);
+
+      if (isInstallmentSchedule) {
+        // TARGET MODEL: Direct repayment reduces ADVANCE_RECEIVABLE and records CASH/BANK inflow.
+        // It does NOT credit CUSTOMER_PAYABLE (since disbursement did not debit CUSTOMER_PAYABLE).
+        const jgId = crypto.randomUUID();
+        await tx.query(
+          `INSERT INTO advance_receivable_entries (
+             organization_id, center_id, advance_id, customer_id, journal_group_id,
+             event_type, account_type, entry_type, amount, reference_entity, reference_id,
+             idempotency_key, description, created_by
+           ) VALUES
+             ($1, $2, $3, $4, $5, 'MANUAL_REPAYMENT', 'CASH_BANK', 'DEBIT', $6, 'ADVANCE_RECOVERY', $3, $7, $9, $10),
+             ($1, $2, $3, $4, $5, 'MANUAL_REPAYMENT', 'ADVANCE_RECEIVABLE', 'CREDIT', $6, 'ADVANCE_RECOVERY', $3, $8, $9, $10);`,
+          [
+            organizationId,
+            adv.center_id,
+            advanceId,
+            adv.customer_id,
+            jgId,
+            recoverAmount,
+            `ADV-MAN-CB-DR-${input.idempotencyKey}`.slice(0, 128),
+            `ADV-MAN-AR-CR-${input.idempotencyKey}`.slice(0, 128),
+            `Direct repayment (${input.recoveryMode}) on installment advance ${adv.advance_number}`,
+            actor.userId,
+          ]
+        );
+
+        // Settle oldest DUE installments first (in integer paise)
+        let remPaise = toPaiseHalfUp(recoverAmount);
+        const dueInsts = await tx.query(
+          `SELECT id, principal_amount, recovered_amount
+           FROM customer_advance_installments
+           WHERE advance_id = $1 AND organization_id = $2 AND status = 'DUE'
+           ORDER BY due_date ASC, installment_number ASC
+           FOR UPDATE;`,
+          [advanceId, organizationId]
+        );
+        for (const di of dueInsts.rows) {
+          if (remPaise <= 0) break;
+          const pPaise = toPaiseHalfUp(Number(di.principal_amount));
+          const rPaise = toPaiseHalfUp(Number(di.recovered_amount || 0));
+          const openPaise = pPaise - rPaise;
+          if (openPaise <= 0) continue;
+          const payPaise = Math.min(remPaise, openPaise);
+          const nextRecPaise = rPaise + payPaise;
+          const nextInstStatus = nextRecPaise >= pPaise ? 'RECOVERED' : 'DUE';
+          await tx.query(
+            `UPDATE customer_advance_installments
+             SET recovered_amount = $1,
+                 status = $2,
+                 recovered_at = CASE WHEN $2 = 'RECOVERED' THEN NOW() ELSE recovered_at END,
+                 updated_at = NOW()
+             WHERE id = $3;`,
+            [fromPaise(nextRecPaise), nextInstStatus, di.id]
+          );
+          remPaise -= payPaise;
+        }
+      } else {
+        // LEGACY_FULL_PRINCIPAL_DEBIT: Direct cash/online repayments credit the farmer ledger
+        // (restoring balance previously debited at disbursement) AND record cash/bank inflow.
+        const acctRes = await tx.query(
+          `SELECT * FROM customer_ledger_accounts WHERE customer_id = $1 AND organization_id = $2 LIMIT 1 FOR UPDATE;`,
+          [adv.customer_id, organizationId]
+        );
+        let accountId: string;
+        let nextBal = recoverAmount;
+        if (acctRes.rows.length === 0) {
+          const insAcct = await tx.query(
+            `INSERT INTO customer_ledger_accounts (
+              customer_id, organization_id, currency, current_balance, status, last_transaction_at, updated_at
+            ) VALUES ($1, $2, 'INR', $3, 'ACTIVE', NOW(), NOW()) RETURNING id;`,
+            [adv.customer_id, organizationId, nextBal]
+          );
+          accountId = insAcct.rows[0].id;
+        } else {
+          accountId = acctRes.rows[0].id;
+          const prevBalPaise = toPaiseHalfUp(Number(acctRes.rows[0].current_balance || 0));
+          nextBal = fromPaise(prevBalPaise + toPaiseHalfUp(recoverAmount));
+          await tx.query(
+            `UPDATE customer_ledger_accounts
+             SET current_balance = $1, last_transaction_at = NOW(), updated_at = NOW()
+             WHERE id = $2;`,
+            [nextBal, accountId]
+          );
+        }
+
+        ledgerTxnId = crypto.randomUUID();
+        await tx.query(
+          `INSERT INTO ledger_transactions (
+            id, organization_id, center_id, customer_id, transaction_type,
+            direction, amount, balance_after, reference_entity, reference_id,
+            description, idempotency_key, created_by, created_at
+          ) VALUES (
+            $1, $2, $3, $4, 'ADVANCE_RECOVERY_CREDIT',
+            'CREDIT', $5, $6, 'ADVANCE_RECOVERY', $7,
+            $8, $9, $10, NOW()
+          );`,
+          [
+            ledgerTxnId,
+            organizationId,
+            adv.center_id,
+            adv.customer_id,
+            recoverAmount,
+            nextBal,
+            advanceId,
+            `Advance Repayment (${input.recoveryMode}) for ${adv.advance_number || advanceId.slice(0, 8)}`,
+            `LEDGER-ADV-REC-${input.idempotencyKey}`,
+            actor.userId,
+          ]
+        );
+
+        await tx.query(
+          `INSERT INTO ledger_entries (transaction_id, account_id, account_type, entry_type, amount)
+           VALUES ($1, $2, 'CASH_BANK', 'DEBIT', $3),
+                  ($1, $4, 'CUSTOMER_PAYABLE', 'CREDIT', $3);`,
+          [ledgerTxnId, adv.center_id, recoverAmount, accountId]
+        );
+      }
+
       const cashRes = await tx.query(
         `INSERT INTO dairy_cash_bank_entries (
           organization_id, center_id, entry_date, entry_type, payment_channel, direction,
@@ -1424,16 +2000,130 @@ export class AdvanceService {
         throw new NotFoundError(`Advance ${rec.advance_id} referenced by bill recovery not found.`, 'ADVANCE_NOT_FOUND');
       }
 
-      const recAmount = roundHalfUp(Number(rec.amount || 0), 2);
-      const newRecovered = roundHalfUp(Number(adv.total_recovered_amount || 0) - recAmount, 2);
-      const newOutstanding = roundHalfUp(Number(adv.outstanding_amount || 0) + recAmount, 2);
-      if (newRecovered < 0 || newOutstanding > Number(adv.principal_amount || 0)) {
+      const recAmountPaise = toPaiseHalfUp(Number(rec.amount || 0));
+      const recAmount = fromPaise(recAmountPaise);
+      const newRecoveredPaise = toPaiseHalfUp(Number(adv.total_recovered_amount || 0)) - recAmountPaise;
+      const newOutstandingPaise = toPaiseHalfUp(Number(adv.outstanding_amount || 0)) + recAmountPaise;
+      const newRecovered = fromPaise(newRecoveredPaise);
+      const newOutstanding = fromPaise(newOutstandingPaise);
+      if (newRecoveredPaise < 0 || newOutstandingPaise > toPaiseHalfUp(Number(adv.principal_amount || 0))) {
         throw new BadRequestError(`Bill recovery reversal bounds error on advance ${adv.id}.`);
       }
 
       const newStatus =
-        adv.status === 'FULLY_RECOVERED' && newOutstanding > 0 ? 'ACTIVE' : adv.status;
+        adv.status === 'FULLY_RECOVERED' && newOutstandingPaise > 0 ? 'ACTIVE' : adv.status;
       const rowIdem = `${baseIdem}:${rec.id}`.slice(0, 128);
+      let revLedgerTxnId: string | null = null;
+
+      if (adv.accounting_mode === 'INSTALLMENT_SCHEDULE') {
+        // Restore CUSTOMER_PAYABLE via compensating ADVANCE_RECOVERY_CREDIT (Debit ADVANCE_RECEIVABLE / Credit CUSTOMER_PAYABLE)
+        // and restore scheduled installment(s) back to DUE — NO bogus cash/bank entries!
+        const acctRes = await tx.query(
+          `SELECT id, current_balance FROM customer_ledger_accounts
+           WHERE customer_id = $1 AND organization_id = $2
+           LIMIT 1 FOR UPDATE;`,
+          [adv.customer_id, organizationId]
+        );
+        let ledgerAccountId: string;
+        let nextBalPaise = recAmountPaise;
+        if (acctRes.rows.length === 0) {
+          const insAcct = await tx.query(
+            `INSERT INTO customer_ledger_accounts (
+              customer_id, organization_id, currency, current_balance, status, last_transaction_at, updated_at
+            ) VALUES ($1, $2, 'INR', $3, 'ACTIVE', NOW(), NOW()) RETURNING id;`,
+            [adv.customer_id, organizationId, fromPaise(nextBalPaise)]
+          );
+          ledgerAccountId = insAcct.rows[0].id;
+        } else {
+          ledgerAccountId = acctRes.rows[0].id;
+          nextBalPaise = toPaiseHalfUp(Number(acctRes.rows[0].current_balance ?? 0)) + recAmountPaise;
+          await tx.query(
+            `UPDATE customer_ledger_accounts
+             SET current_balance = $1, last_transaction_at = NOW(), updated_at = NOW()
+             WHERE id = $2;`,
+            [fromPaise(nextBalPaise), ledgerAccountId]
+          );
+        }
+
+        revLedgerTxnId = crypto.randomUUID();
+        const linkedInstRes = await tx.query(
+          `SELECT id, installment_number FROM customer_advance_installments
+           WHERE recovery_id = $1 AND organization_id = $2
+           LIMIT 1 FOR UPDATE;`,
+          [rec.id, organizationId]
+        );
+        const linkedInstId = linkedInstRes.rows[0]?.id || null;
+
+        await tx.query(
+          `INSERT INTO ledger_transactions (
+             id, organization_id, center_id, customer_id, transaction_type,
+             direction, amount, balance_after, reference_entity, reference_id,
+             description, idempotency_key, created_by, created_at
+           ) VALUES (
+             $1, $2, $3, $4, 'ADVANCE_RECOVERY_CREDIT',
+             'CREDIT', $5, $6, $7, $8,
+             $9, $10, $11, NOW()
+           );`,
+          [
+            revLedgerTxnId,
+            organizationId,
+            adv.center_id,
+            adv.customer_id,
+            recAmount,
+            fromPaise(nextBalPaise),
+            linkedInstId ? 'ADVANCE_INSTALLMENT' : 'ADVANCE_RECOVERY',
+            linkedInstId || rec.id,
+            `Bill cancellation reversal for advance installment (${adv.advance_number}): ${cleanReason}`,
+            `LEDGER-BILL-ADV-REV-${rowIdem}`.slice(0, 128),
+            actor.userId,
+          ]
+        );
+
+        await tx.query(
+          `INSERT INTO ledger_entries (transaction_id, account_id, account_type, entry_type, amount)
+           VALUES ($1, $2, 'ADVANCE_RECEIVABLE', 'DEBIT', $3),
+                  ($1, $4, 'CUSTOMER_PAYABLE', 'CREDIT', $3);`,
+          [revLedgerTxnId, adv.id, recAmount, ledgerAccountId]
+        );
+
+        await tx.query(
+          `INSERT INTO advance_receivable_entries (
+             organization_id, center_id, advance_id, customer_id, journal_group_id,
+             event_type, account_type, entry_type, amount, reference_entity, reference_id,
+             idempotency_key, description, created_by
+           ) VALUES
+             ($1, $2, $3, $4, $5, 'INSTALLMENT_REVERSAL', 'ADVANCE_RECEIVABLE', 'DEBIT', $6, 'MONTHLY_BILL', $7, $8, $10, $11),
+             ($1, $2, $3, $4, $5, 'INSTALLMENT_REVERSAL', 'CUSTOMER_PAYABLE', 'CREDIT', $6, 'MONTHLY_BILL', $7, $9, $10, $11);`,
+          [
+            organizationId,
+            adv.center_id,
+            adv.id,
+            adv.customer_id,
+            revLedgerTxnId,
+            recAmount,
+            billId,
+            `ADV-INST-REV-AR-DR-${rowIdem}`.slice(0, 128),
+            `ADV-INST-REV-CP-CR-${rowIdem}`.slice(0, 128),
+            `Bill cancelled: installment restored as DUE (${cleanReason})`,
+            actor.userId,
+          ]
+        );
+
+        if (linkedInstId) {
+          await tx.query(
+            `UPDATE customer_advance_installments
+             SET status = 'DUE',
+                 recovered_amount = 0.00,
+                 bill_id = NULL,
+                 recovery_id = NULL,
+                 reversal_ledger_transaction_id = $1,
+                 recovered_at = NULL,
+                 updated_at = NOW()
+             WHERE id = $2;`,
+            [revLedgerTxnId, linkedInstId]
+          );
+        }
+      }
 
       await tx.query(
         `UPDATE customer_advance_recoveries
@@ -1441,9 +2131,10 @@ export class AdvanceService {
              reversed_at = NOW(),
              reversed_by = $1,
              reversal_reason = $2,
-             reversal_idempotency_key = $3
-         WHERE id = $4;`,
-        [actor.userId, cleanReason, rowIdem, rec.id]
+             reversal_idempotency_key = $3,
+             reversal_ledger_transaction_id = $4
+         WHERE id = $5;`,
+        [actor.userId, cleanReason, rowIdem, revLedgerTxnId, rec.id]
       );
 
       const updAdvRes = await tx.query(
@@ -1572,74 +2263,130 @@ export class AdvanceService {
       }
       const adv = advRes.rows[0];
 
-      const recAmount = roundHalfUp(Number(rec.amount), 2);
-      const newRecovered = roundHalfUp(Number(adv.total_recovered_amount || 0) - recAmount, 2);
-      const newOutstanding = roundHalfUp(Number(adv.outstanding_amount || 0) + recAmount, 2);
-      if (newRecovered < 0 || newOutstanding > Number(adv.principal_amount || 0)) {
+      const recAmountPaise = toPaiseHalfUp(Number(rec.amount));
+      const recAmount = fromPaise(recAmountPaise);
+      const newRecoveredPaise = toPaiseHalfUp(Number(adv.total_recovered_amount || 0)) - recAmountPaise;
+      const newOutstandingPaise = toPaiseHalfUp(Number(adv.outstanding_amount || 0)) + recAmountPaise;
+      const newRecovered = fromPaise(newRecoveredPaise);
+      const newOutstanding = fromPaise(newOutstandingPaise);
+      if (newRecoveredPaise < 0 || newOutstandingPaise > toPaiseHalfUp(Number(adv.principal_amount || 0))) {
         throw new BadRequestError(`Manual recovery reversal bounds error on advance ${adv.id}.`);
       }
 
       const newStatus =
-        adv.status === 'FULLY_RECOVERED' && newOutstanding > 0 ? 'ACTIVE' : adv.status;
+        adv.status === 'FULLY_RECOVERED' && newOutstandingPaise > 0 ? 'ACTIVE' : adv.status;
 
-      const acctRes = await tx.query(
-        `SELECT * FROM customer_ledger_accounts WHERE customer_id = $1 AND organization_id = $2 LIMIT 1 FOR UPDATE;`,
-        [rec.customer_id, organizationId]
-      );
-      let accountId: string;
+      let revLedgerTxnId: string | null = null;
       let prevBal = 0;
-      let nextBal = roundHalfUp(0 - recAmount, 2);
-      if (acctRes.rows.length === 0) {
-        const insAcct = await tx.query(
-          `INSERT INTO customer_ledger_accounts (
-            customer_id, organization_id, currency, current_balance, status, last_transaction_at, updated_at
-          ) VALUES ($1, $2, 'INR', $3, 'ACTIVE', NOW(), NOW()) RETURNING id;`,
-          [rec.customer_id, organizationId, nextBal]
-        );
-        accountId = insAcct.rows[0].id;
-      } else {
-        accountId = acctRes.rows[0].id;
-        prevBal = Number(acctRes.rows[0].current_balance || 0);
-        nextBal = roundHalfUp(prevBal - recAmount, 2);
+      let nextBal = 0;
+
+      if (adv.accounting_mode === 'INSTALLMENT_SCHEDULE') {
+        const jgId = crypto.randomUUID();
         await tx.query(
-          `UPDATE customer_ledger_accounts
-           SET current_balance = $1, last_transaction_at = NOW(), updated_at = NOW()
-           WHERE id = $2;`,
-          [nextBal, accountId]
+          `INSERT INTO advance_receivable_entries (
+             organization_id, center_id, advance_id, customer_id, journal_group_id,
+             event_type, account_type, entry_type, amount, reference_entity, reference_id,
+             idempotency_key, description, created_by
+           ) VALUES
+             ($1, $2, $3, $4, $5, 'MANUAL_REPAYMENT_REVERSAL', 'ADVANCE_RECEIVABLE', 'DEBIT', $6, 'ADVANCE_RECOVERY', $7, $8, $10, $11),
+             ($1, $2, $3, $4, $5, 'MANUAL_REPAYMENT_REVERSAL', 'CASH_BANK', 'CREDIT', $6, 'ADVANCE_RECOVERY', $7, $9, $10, $11);`,
+          [
+            organizationId,
+            rec.center_id,
+            adv.id,
+            rec.customer_id,
+            jgId,
+            recAmount,
+            rec.id,
+            `ADV-MAN-REV-AR-DR-${idem}`.slice(0, 128),
+            `ADV-MAN-REV-CB-CR-${idem}`.slice(0, 128),
+            `Manual repayment reversal (${rec.recovery_mode}): ${cleanReason}`,
+            actor.userId,
+          ]
+        );
+        // Reopen newest recovered installments (without bill_id) up to recAmountPaise
+        let remPaise = recAmountPaise;
+        const recInsts = await tx.query(
+          `SELECT id, recovered_amount
+           FROM customer_advance_installments
+           WHERE advance_id = $1 AND organization_id = $2
+             AND recovered_amount > 0 AND bill_id IS NULL
+           ORDER BY installment_number DESC
+           FOR UPDATE;`,
+          [adv.id, organizationId]
+        );
+        for (const ri of recInsts.rows) {
+          if (remPaise <= 0) break;
+          const rPaise = toPaiseHalfUp(Number(ri.recovered_amount));
+          const revPaise = Math.min(remPaise, rPaise);
+          await tx.query(
+            `UPDATE customer_advance_installments
+             SET recovered_amount = $1, status = 'DUE', recovered_at = NULL, updated_at = NOW()
+             WHERE id = $2;`,
+            [fromPaise(rPaise - revPaise), ri.id]
+          );
+          remPaise -= revPaise;
+        }
+      } else {
+        const acctRes = await tx.query(
+          `SELECT * FROM customer_ledger_accounts WHERE customer_id = $1 AND organization_id = $2 LIMIT 1 FOR UPDATE;`,
+          [rec.customer_id, organizationId]
+        );
+        let accountId: string;
+        nextBal = fromPaise(0 - recAmountPaise);
+        if (acctRes.rows.length === 0) {
+          const insAcct = await tx.query(
+            `INSERT INTO customer_ledger_accounts (
+              customer_id, organization_id, currency, current_balance, status, last_transaction_at, updated_at
+            ) VALUES ($1, $2, 'INR', $3, 'ACTIVE', NOW(), NOW()) RETURNING id;`,
+            [rec.customer_id, organizationId, nextBal]
+          );
+          accountId = insAcct.rows[0].id;
+        } else {
+          accountId = acctRes.rows[0].id;
+          const prevBalPaise = toPaiseHalfUp(Number(acctRes.rows[0].current_balance || 0));
+          prevBal = fromPaise(prevBalPaise);
+          nextBal = fromPaise(prevBalPaise - recAmountPaise);
+          await tx.query(
+            `UPDATE customer_ledger_accounts
+             SET current_balance = $1, last_transaction_at = NOW(), updated_at = NOW()
+             WHERE id = $2;`,
+            [nextBal, accountId]
+          );
+        }
+
+        revLedgerTxnId = crypto.randomUUID();
+        await tx.query(
+          `INSERT INTO ledger_transactions (
+            id, organization_id, center_id, customer_id, transaction_type,
+            direction, amount, balance_after, reference_entity, reference_id,
+            description, idempotency_key, created_by, created_at
+          ) VALUES (
+            $1, $2, $3, $4, 'ADVANCE_RECOVERY_REVERSAL_DEBIT',
+            'DEBIT', $5, $6, 'ADVANCE_RECOVERY', $7,
+            $8, $9, $10, NOW()
+          );`,
+          [
+            revLedgerTxnId,
+            organizationId,
+            rec.center_id,
+            rec.customer_id,
+            recAmount,
+            nextBal,
+            rec.id,
+            `Advance Recovery Reversal (${rec.recovery_mode}): ${cleanReason}`,
+            `LEDGER-ADV-REV-${idem}`,
+            actor.userId,
+          ]
+        );
+
+        await tx.query(
+          `INSERT INTO ledger_entries (transaction_id, account_id, account_type, entry_type, amount)
+           VALUES ($1, $2, 'CUSTOMER_PAYABLE', 'DEBIT', $3),
+                  ($1, $4, 'CASH_BANK', 'CREDIT', $3);`,
+          [revLedgerTxnId, accountId, recAmount, rec.center_id]
         );
       }
-
-      const revLedgerTxnId = crypto.randomUUID();
-      await tx.query(
-        `INSERT INTO ledger_transactions (
-          id, organization_id, center_id, customer_id, transaction_type,
-          direction, amount, balance_after, reference_entity, reference_id,
-          description, idempotency_key, created_by, created_at
-        ) VALUES (
-          $1, $2, $3, $4, 'ADVANCE_RECOVERY_REVERSAL_DEBIT',
-          'DEBIT', $5, $6, 'ADVANCE_RECOVERY', $7,
-          $8, $9, $10, NOW()
-        );`,
-        [
-          revLedgerTxnId,
-          organizationId,
-          rec.center_id,
-          rec.customer_id,
-          recAmount,
-          nextBal,
-          rec.id,
-          `Advance Recovery Reversal (${rec.recovery_mode}): ${cleanReason}`,
-          `LEDGER-ADV-REV-${idem}`,
-          actor.userId,
-        ]
-      );
-
-      await tx.query(
-        `INSERT INTO ledger_entries (transaction_id, account_id, account_type, entry_type, amount)
-         VALUES ($1, $2, 'CUSTOMER_PAYABLE', 'DEBIT', $3),
-                ($1, $4, 'CASH_BANK', 'CREDIT', $3);`,
-        [revLedgerTxnId, accountId, recAmount, rec.center_id]
-      );
 
       const channel = rec.recovery_mode === 'MANUAL_CASH' ? 'CASH' : 'ONLINE';
       const tzRes = await tx

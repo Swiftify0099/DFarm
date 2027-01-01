@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/api'
-import { useAuth } from '@/context/AuthContext'
+import { useAuth, formatDateInTz } from '@/context/AuthContext'
 import {
   useTranslation,
   formatAdminCurrency,
@@ -77,13 +77,13 @@ const FARMER_DOC_ITEMS = [
 ] as const
 
 export const ReportsHub: React.FC = () => {
-  const { user, hasPermission, isOnline } = useAuth()
+  const { user, timezone, hasPermission, isOnline } = useAuth()
   const effectiveOnline = isOnline !== false
   const { lang, t } = useTranslation()
   const queryClient = useQueryClient()
 
   const staffScope = useMemo(() => resolveWebStaffDataScope(user), [user])
-  const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), [])
+  const todayIso = useMemo(() => formatDateInTz(new Date(), timezone), [timezone])
   const monthStartIso = useMemo(() => `${todayIso.slice(0, 7)}-01`, [todayIso])
 
   const [selectedReportId, setSelectedReportId] = useState<string>('daily-collection')

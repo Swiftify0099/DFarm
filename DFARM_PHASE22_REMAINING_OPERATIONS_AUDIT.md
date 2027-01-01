@@ -1,0 +1,38 @@
+# DFarm Phase 22 — Remaining Dairy Operations Audit (Master Baseline & Status)
+
+**Repository:** `Swiftify0099/DFarm`  
+**Branch:** `fix/category-aware-milk-measurement-parity`  
+**HEAD / Remote `origin/main`:** `990ed6d3667d35091d644cb1315a4432f0e63bb8` (0 ahead / 0 behind; zero staged changes; zero commits/pushes/deploys performed)  
+**Protected Financial Boundary:** Zero edits to `canonical-accounting.service.ts`, Migration `088`, `AdvanceService.ts`, `CustomerLedgerUseCases.ts`, `bills.routes.ts`, `billing.service.ts`, `settlement-calculation.service.ts`, `batch.service.ts`, `payout.service.ts`, or `five-farmer-one-day-reconciliation.test.mjs`.
+
+## Phase 21 Handover State
+- **Phase 21 completed:** Source & Migration `088` audit, clock-window test fixes (`d3`, `shift-automation`, `unified-dairy-operations`), 11-suite financial regression (`78/78` on `pg-mem`), `dist/` orphan audit (`ORPHAN_DIST_COUNT=0`).
+- **Phase 21 blocked / not verified (carried forward honestly):**
+  - Real PostgreSQL 17 staging verification: **BLOCKED** (`psql`/`postgres`/`supabase` unavailable, Docker daemon stopped, `.env` points to live Supabase which is off-limits).
+  - Live Dairy Admin browser QA & Customer App Android device QA: **NOT VERIFIED** (no isolated staging backend or attached `adb` device).
+
+## Feature Status Matrix (Modules A–O)
+
+| # | Module | Primary Paths | Status Classification | Key Phase 22 Finding / Fix |
+|---|---|---|---|---|
+| A | Bulk Milk Buyer Management | `RetailAndBulkMilkSalesService.ts`, `dairy-sales.routes.ts`, `MilkSalesAndDispatch.tsx` | **SOURCE VERIFIED / API VERIFIED (pg-mem) / PARTIAL (UI edit/rates/ledger modals)** | Added duplicate buyer guard (`409 DUPLICATE_BULK_BUYER`), active/inactive toggle & expanded UI fields (Buffalo rate, GST, address); consumer Milk Buyers (`MILK_BUYER`) live separately at `/customers/buyers`. |
+| B | Bulk Milk Dispatch / Tanker | `RetailAndBulkMilkSalesService.ts`, `dairy-sales.routes.ts`, `MilkSalesAndDispatch.tsx` | **SOURCE VERIFIED / API VERIFIED (pg-mem)** | Fixed silent stock bypass (`400 SOURCE_TANK_REQUIRED` unless `stockBypassReason` audited), filtered inactive buyers in UI, fixed **permanent stock loss on dispatch cancel** via compensating `reverseMovementInTx`, replaced hardcoded TZ with `organizations.timezone`. |
+| C | Plant Acceptance & Shortage | `RetailAndBulkMilkSalesService.ts`, `MilkSalesAndDispatch.tsx` | **SOURCE VERIFIED / API VERIFIED (pg-mem)** | Replaced float conservation check with exact integer milli-liter equality (`dispatched = accepted + rejected + shortage`). Added live shortage preview, FAT/SNF & rejection remarks in UI. |
+| D | Milk Inventory / Tank / Batch | `MilkInventoryService.ts`, `milk-inventory.routes.ts`, `MilkTankInventoryTab.tsx` | **SOURCE VERIFIED / API VERIFIED (pg-mem)** | Added server-side center-scope enforcement on GET `/tanks`, `/batches`, `/movements`, `/reconciliation`; extracted `reverseMovementInTx` fixing batch counter restoration; added `batchExpectedBalance` / `isBatchReconciled`; added batch selectors on Transfer & Wastage modals; fixed UTC default date. |
+| E | Retail Milk Sales | `RetailAndBulkMilkSalesService.ts`, `dairy-sales.routes.ts`, `MilkSalesAndDispatch.tsx` | **SOURCE VERIFIED / API VERIFIED (pg-mem)** | Added tank/bypass guard, fixed **stock restoration on cancel**, displayed Invoice vs Paid vs Due in table, added Refund Mode selector matching payment mode, fixed TZ resolution. |
+| F | Dairy Admin Daily Ops Dashboard | `presentation/routes/dashboard.routes.ts`, `Dashboard.tsx`, `api/index.ts` | **SOURCE VERIFIED / API VERIFIED (pg-mem)** | Fixed `customerParticipationService` multi-center scoping; added read-only `milkInventory`, `bulkDispatch`, `retailSales`, `billingAndPayments` summaries + `unavailableSections[]` (never silent zeros). Found dead unmounted duplicate `modules/dashboard/*` (with broken SQL). Fixed `monthly_bills.bill_status` column defect caught by new test. |
+| G | Customer App Dashboard UI | `apps/dfarm-customer-app/src/app/(main)/index.tsx` | **SOURCE VERIFIED / TEST VERIFIED (SSR/Jest)** | Removed `Test Face` debug chip, redundant `Face Sensor` action card, and duplicate enrollment banner; added `Latest Bill Status` card and honest error/retry handling. |
+| H | Customer App Registration (Optional Face) | `useRegistration.ts`, `types/customer.ts`, `face-enroll.tsx`, `pending-approval.tsx` | **SOURCE VERIFIED / TEST VERIFIED (Jest)** | Backend `/customers/register` already accepted omitted `faceTemplate`. Added `Skip for Now` button with idempotency key, no camera/model block, and honest `Skipped (Optional — enroll from Profile)` pending state. |
+| I | Optional Face Enrollment (Profile) | `profile/index.tsx`, `profile/update-face.tsx`, `profile/diagnostics.tsx` | **SOURCE VERIFIED** | Existing Profile Biometrics & Diagnostics section preserved; later enrollment & sensor checks remain cleanly housed under Profile. |
+| J | Customer App Collection / Bills / Ledger | `useCollection.ts`, `useLedger.ts`, `useBills.ts`, `bills.tsx`, `ledger.tsx` | **SOURCE VERIFIED / TEST VERIFIED (Jest)** | Added loading/error/retry states in `bills.tsx`; localized breakdown labels (`en`/`mr`/`kn`); canonical backend APIs untouched. |
+| K | Customer App API Perf / Buffering | `useCollection.ts`, `useLedger.ts`, `useBills.ts`, `index.tsx`, `collection.tsx`, `bills.tsx`, `ledger.tsx` | **SOURCE VERIFIED** | Eliminated `refetchOnMount: 'always'` + unconditional `useFocusEffect` refetch bursts; raised `staleTime` (30s/60s); scoped cache invalidations by `dairyId`/`customerId`. Live network latency remains **NOT VERIFIED** (no staging backend). |
+| L | Duplicate Menus / Routes | `App.tsx`, `Sidebar.tsx`, `AdminLayout.tsx`, `modules/dashboard/*` | **DUPLICATE (1 dead backend module; 1 intentional route alias)** | `modules/dashboard/*` is unmounted legacy dead code with broken SQL. `/feed/sales` is an intentional tab-opening route alias for `FeedInventory.tsx` (Sidebar has single `/feed/inventory` entry). Consumer `BuyerManagement` vs Bulk Buyers clearly distinct. |
+| M | Operational Reports & Filters | `ReportsHub.tsx`, `reports.routes.ts` | **SOURCE VERIFIED / PARTIAL** | Fixed UTC date default in `ReportsHub.tsx` to `formatDateInTz(new Date(), timezone)`. No dedicated Milk Tank/Batch Inventory report endpoint in `reports.routes.ts` yet (viewable via `/milk-sales` Tank tab & `/api/v1/milk-inventory/reconciliation`). |
+| N | Permissions / Tenant Isolation | `milk-inventory.routes.ts`, `dairy-sales.routes.ts`, `dashboard.routes.ts`, `centerScope.ts` | **SOURCE VERIFIED / API VERIFIED (pg-mem)** | Fixed GET center-scope enforcement on `milk-inventory` and detail endpoints (`getRetailSaleDetail`, `getBulkDispatchDetail`). Multi-center `customerParticipationService` fixed. Live PG17 RLS remains **BLOCKED**. |
+| O | EN / MR / KN Localization | `useCustomerLanguage.ts`, `bills.tsx`, `face-enroll.tsx`, `MilkSalesAndDispatch.tsx` | **SOURCE VERIFIED / TEST VERIFIED (Customer App Jest) / PARTIAL (Dairy Admin Sales)** | Customer App has 100% EN/MR/KN parity across all new Phase 22 keys (`phase22-optional-face-and-dashboard.test.tsx` + `phase4-6-localization-parity.test.ts`). Dairy Admin `MilkSalesAndDispatch.tsx` & `MilkTankInventoryTab.tsx` still contain hardcoded English labels (`PARTIAL`). |
+
+## Global Classifications
+- **PG17 Database / RLS / Real Concurrency:** `BLOCKED`
+- **Live Dairy Admin Browser QA:** `NOT VERIFIED`
+- **Live Customer App Android Device QA:** `NOT VERIFIED`
+- **Production Readiness:** **NOT PRODUCTION READY** until PG17 staging verification, live browser/Android QA, and owner approval complete.

@@ -224,6 +224,16 @@ jest.mock('../features/profile/useProfile', () => ({
     },
   }),
 }));
+jest.mock('../features/bills/useBills', () => ({
+  useBills: () => ({
+    bills: [],
+    isLoadingBills: false,
+    isRefetching: false,
+    isError: false,
+    error: null,
+    refetch: jest.fn(async () => {}),
+  }),
+}));
 
 import MemberHomeScreen from '../app/(main)/index';
 import MemberCollectionScreen from '../app/(main)/collection';

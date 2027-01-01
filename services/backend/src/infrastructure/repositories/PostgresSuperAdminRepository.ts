@@ -144,7 +144,8 @@ export class PostgresSuperAdminRepository {
         COUNT(CASE WHEN status = 'SUSPENDED' THEN 1 END) AS suspended_dairies,
         COUNT(CASE WHEN status IN ('PENDING', 'DRAFT_ONBOARDING', 'PROVISIONING') OR (status = 'ACTIVE' AND COALESCE(primary_admin_activated, FALSE) = FALSE) THEN 1 END) AS pending_dairies
       FROM organizations
-      WHERE id != '00000000-0000-0000-0000-000000000001';
+      WHERE id != '00000000-0000-0000-0000-000000000001'
+        AND NOT (UPPER(COALESCE(status, '')) = 'INACTIVE' AND SUBSTRING(UPPER(COALESCE(code, '')) FROM 1 FOR 4) = 'DEL_');
     `);
     const dStats = dairyRes.rows[0] || {};
 
@@ -258,6 +259,7 @@ export class PostgresSuperAdminRepository {
         COUNT(CASE WHEN status = 'ACTIVE' THEN 1 END) AS activated_dairies
       FROM organizations
       WHERE id != '00000000-0000-0000-0000-000000000001'
+        AND NOT (UPPER(COALESCE(status, '')) = 'INACTIVE' AND SUBSTRING(UPPER(COALESCE(code, '')) FROM 1 FOR 4) = 'DEL_')
       GROUP BY month_label, month_sort
       ORDER BY month_sort ASC
       LIMIT 12;
@@ -277,6 +279,7 @@ export class PostgresSuperAdminRepository {
         COUNT(CASE WHEN status = 'ACTIVE' THEN 1 END) AS active_count
       FROM organizations
       WHERE id != '00000000-0000-0000-0000-000000000001'
+        AND NOT (UPPER(COALESCE(status, '')) = 'INACTIVE' AND SUBSTRING(UPPER(COALESCE(code, '')) FROM 1 FOR 4) = 'DEL_')
       GROUP BY COALESCE(NULLIF(TRIM(state), ''), 'UNSPECIFIED')
       ORDER BY count DESC;
     `);
@@ -2014,7 +2017,10 @@ export class PostgresSuperAdminRepository {
 
     if (reportType === 'dairy_growth' || reportType === 'dairy_lifecycle') {
       title = reportType === 'dairy_growth' ? 'Platform Dairy Onboarding & Growth Report' : 'Tenant Dairy Lifecycle Audit Report';
-      const conds: string[] = [`o.id != '00000000-0000-0000-0000-000000000001'`];
+      const conds: string[] = [
+        `o.id != '00000000-0000-0000-0000-000000000001'`,
+        `NOT (UPPER(COALESCE(o.status, '')) = 'INACTIVE' AND SUBSTRING(UPPER(COALESCE(o.code, '')) FROM 1 FOR 4) = 'DEL_')`,
+      ];
       const vals: any[] = [];
       let pIdx = 1;
       if (filter.startDate) {

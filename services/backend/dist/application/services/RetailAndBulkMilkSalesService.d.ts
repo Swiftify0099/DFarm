@@ -26,7 +26,7 @@ export declare class RetailAndBulkMilkSalesService {
         walkInOnly?: boolean;
         limit?: number;
     }): Promise<RetailMilkSaleDTO[]>;
-    getRetailSaleDetail(organizationId: string, saleId: string): Promise<RetailMilkSaleDTO>;
+    getRetailSaleDetail(organizationId: string, saleId: string, actorInput?: string | SalesActorContext): Promise<RetailMilkSaleDTO>;
     getCustomerRetailOutstanding(organizationId: string, customerId: string): Promise<{
         summary: RetailCustomerOutstandingDTO;
         openSales: RetailMilkSaleDTO[];
@@ -90,6 +90,7 @@ export declare class RetailAndBulkMilkSalesService {
         correctedFromSaleId?: string | null;
         sourceTankId?: string | null;
         sourceBatchId?: string | null;
+        stockBypassReason?: string | null;
     }): Promise<{
         sale: RetailMilkSaleDTO;
         isReplay: boolean;
@@ -220,7 +221,7 @@ export declare class RetailAndBulkMilkSalesService {
         totalSettledAmount: number;
         outstandingReceivableAmount: number;
     }>;
-    getBulkDispatchDetail(organizationId: string, dispatchId: string): Promise<{
+    getBulkDispatchDetail(organizationId: string, dispatchId: string, actorInput?: string | SalesActorContext): Promise<{
         dispatch: BulkMilkDispatchDTO;
         buyer: {
             id: any;
@@ -256,6 +257,7 @@ export declare class RetailAndBulkMilkSalesService {
         notes?: string | null;
         sourceTankId?: string | null;
         sourceBatchId?: string | null;
+        stockBypassReason?: string | null;
     }): Promise<{
         dispatch: BulkMilkDispatchDTO;
         isReplay: boolean;

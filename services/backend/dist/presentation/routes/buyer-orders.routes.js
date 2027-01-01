@@ -59,6 +59,32 @@ async function resolveBuyerScope(req) {
     if (!membershipId || !sessionOrgId) {
         throw new ForbiddenError('Active Milk Buyer membership context is required.', 'BUYER_CONTEXT_REQUIRED');
     }
+    // Block client attempts to spoof tenant or buyer ownership via headers, query, or payload
+    const suppliedOrgs = [
+        req.body?.organizationId,
+        req.body?.dairyId,
+        req.query?.['organizationId'],
+        req.query?.['dairyId'],
+        req.headers['x-organization-id'],
+        req.headers['x-dairy-id'],
+        req.headers['x-dairy-tenant-id'],
+    ]
+        .filter((v) => v !== undefined && v !== null && String(v).trim() !== '')
+        .map((v) => String(v).trim());
+    for (const cand of suppliedOrgs) {
+        if (cand.toLowerCase() !== sessionOrgId.toLowerCase()) {
+            throw new ForbiddenError('Cross-dairy Buyer access is forbidden.', 'CROSS_DAIRY_FORBIDDEN');
+        }
+    }
+    if (req.body && typeof req.body === 'object') {
+        const authGlobalId = String(req.user?.globalCustomerId || '').trim();
+        if ((req.body.globalCustomerId !== undefined &&
+            (!authGlobalId || String(req.body.globalCustomerId).toLowerCase() !== authGlobalId.toLowerCase())) ||
+            (req.body.buyerMembershipId !== undefined &&
+                String(req.body.buyerMembershipId).toLowerCase() !== membershipId.toLowerCase())) {
+            throw new ForbiddenError('Forged Buyer ownership field rejected.', 'FORGED_OWNER_REJECTED');
+        }
+    }
     const record = await buyerMembershipRepository.findById(membershipId);
     if (!record || record.membershipStatus !== 'ACTIVE') {
         throw new ForbiddenError('Milk Buyer membership is not active.', 'BUYER_INACTIVE');
@@ -108,6 +134,16 @@ router.get('/checkouts', authorizePermission('buyer:orders:read'), async (req, r
         const { scope } = await resolveBuyerScope(req);
         const data = await buyerOrderService.listBuyerCheckouts(scope);
         res.status(200).json({ success: true, count: data.length, data });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.get('/checkouts/by-idempotency/:idempotencyKey', authorizePermission('buyer:orders:read'), async (req, res, next) => {
+    try {
+        const { scope } = await resolveBuyerScope(req);
+        const data = await buyerOrderService.getBuyerCheckoutByIdempotencyKey(scope, getParam(req, 'idempotencyKey'));
+        res.status(200).json({ success: true, data });
     }
     catch (err) {
         next(err);

@@ -21,6 +21,41 @@ const VALID_TANK_TYPES = new Set(['CHILLER_VAT', 'BULK_COOLER', 'SILO', 'CAN_STO
 const PLATFORM_PROHIBITED_ROLES = new Set(['SUPER_ADMIN', 'PLATFORM_OPERATOR']);
 const DAIRY_WIDE_ROLES = new Set(['PRIMARY_DAIRY_ADMIN', 'DAIRY_OWNER', 'DAIRY_ADMIN', 'ACCOUNTANT', 'INVENTORY_MANAGER']);
 
+async function resolveDairyTimezoneInTx(tx: Pick<pg.PoolClient, 'query'>, organizationId: string): Promise<string> {
+  try {
+    const res = await tx.query(`SELECT timezone FROM organizations WHERE id = $1 LIMIT 1;`, [organizationId]);
+    const tz = String(res.rows[0]?.timezone || '').trim();
+    return tz || DEFAULT_DAIRY_TIMEZONE;
+  } catch {
+    return DEFAULT_DAIRY_TIMEZONE;
+  }
+}
+
+function appendInventoryCenterFilter(
+  columnExpr: string,
+  centerId: string | undefined,
+  allowedCenterIds: string[] | undefined,
+  params: any[],
+  where: string[]
+): void {
+  if (centerId) {
+    assertUuid(centerId, 'centerId');
+    if (allowedCenterIds && allowedCenterIds.length > 0 && !allowedCenterIds.includes(centerId)) {
+      throw new ForbiddenError('Unauthorized access to requested collection center.', 'CROSS_CENTER_ACCESS_DENIED');
+    }
+    params.push(centerId);
+    where.push(`${columnExpr} = $${params.length}`);
+  } else if (allowedCenterIds && allowedCenterIds.length > 0) {
+    const unique = Array.from(new Set(allowedCenterIds.filter(Boolean)));
+    const ph = unique.map((id) => {
+      assertUuid(id, 'centerId');
+      params.push(id);
+      return `$${params.length}`;
+    });
+    where.push(`${columnExpr} IN (${ph.join(', ')})`);
+  }
+}
+
 export interface MilkInventoryActor {
   userId: string;
   role?: string | null;
@@ -324,7 +359,7 @@ export class MilkInventoryService {
 
   public async listTanks(
     organizationId: string,
-    filters: { centerId?: string; unit?: string; includeInactive?: boolean } = {}
+    filters: { centerId?: string; allowedCenterIds?: string[]; unit?: string; includeInactive?: boolean } = {}
   ): Promise<MilkTankDTO[]> {
     const db = await tenantDbManager.getStrictTenantDb(organizationId);
     const params: any[] = [organizationId];
@@ -332,11 +367,7 @@ export class MilkInventoryService {
     if (!filters.includeInactive) {
       where.push('mt.is_active = TRUE');
     }
-    if (filters.centerId) {
-      assertUuid(filters.centerId, 'centerId');
-      params.push(filters.centerId);
-      where.push(`mt.center_id = $${params.length}`);
-    }
+    appendInventoryCenterFilter('mt.center_id', filters.centerId, filters.allowedCenterIds, params, where);
     if (filters.unit) {
       const unit = assertValidUnit(filters.unit);
       params.push(unit);
@@ -417,7 +448,8 @@ export class MilkInventoryService {
       }
       await assertCenterInOrgAndAuthorized(tx, organizationId, tank.center_id, actor);
 
-      const businessDate = input.businessDate || formatDateInTimeZone(new Date(), DEFAULT_DAIRY_TIMEZONE);
+      const dairyTz = await resolveDairyTimezoneInTx(tx, organizationId);
+      const businessDate = input.businessDate || formatDateInTimeZone(new Date(), dairyTz);
       const shiftType = input.shiftType || 'MORNING';
 
       // Select eligible verified collections in the same center & measurement unit
@@ -874,7 +906,8 @@ export class MilkInventoryService {
 
       let unitCost = Number(src.weighted_avg_cost_per_unit || 0);
       let costKnown = true;
-      let businessDate = formatDateInTimeZone(new Date(), DEFAULT_DAIRY_TIMEZONE);
+      const dairyTz = await resolveDairyTimezoneInTx(tx, organizationId);
+      let businessDate = formatDateInTimeZone(new Date(), dairyTz);
       let shiftType = 'GENERAL';
       let milkCat = src.milk_category;
       let srcBatchId: string | null = input.sourceBatchId || null;
@@ -1297,6 +1330,181 @@ export class MilkInventoryService {
     });
   }
 
+  public async reverseMovementInTx(
+    tx: pg.PoolClient,
+    organizationId: string,
+    actor: MilkInventoryActor,
+    input: {
+      movementId: string;
+      reason: string;
+      idempotencyKey?: string;
+    }
+  ): Promise<{ reversalMovement: MilkMovementDTO; tank: MilkTankDTO; isReplay: boolean }> {
+    assertValidActor(actor);
+    assertUuid(input.movementId, 'movementId');
+    if (!input.reason || input.reason.trim().length < 4) {
+      throw new BadRequestError('Reversal reason (min 4 chars) is required.', 'INVALID_INVENTORY_INPUT');
+    }
+
+    const idempKey = (input.idempotencyKey || `REV-${input.movementId}`).trim().slice(0, 128);
+    const existingRev = await tx.query(
+      `SELECT * FROM milk_inventory_movements WHERE organization_id = $1 AND idempotency_key = $2 LIMIT 1;`,
+      [organizationId, idempKey]
+    );
+    if (existingRev.rows.length > 0) {
+      const rev = existingRev.rows[0];
+      const t = await tx.query(`SELECT * FROM milk_tanks WHERE id = $1 AND organization_id = $2;`, [rev.tank_id, organizationId]);
+      return {
+        reversalMovement: mapMovementRow({ ...rev, tank_code: t.rows[0]?.tank_code, tank_name: t.rows[0]?.tank_name }),
+        tank: mapTankRow(t.rows[0]),
+        isReplay: true,
+      };
+    }
+
+    const mRes = await tx.query(
+      `SELECT * FROM milk_inventory_movements WHERE id = $1 AND organization_id = $2 FOR UPDATE;`,
+      [input.movementId, organizationId]
+    );
+    if (mRes.rows.length === 0) throw new NotFoundError('Movement not found.', 'MOVEMENT_NOT_FOUND');
+    const orig = mRes.rows[0];
+    if (orig.is_reversed || orig.movement_type === 'REVERSAL') {
+      throw new ConflictError('Movement has already been reversed or is itself a reversal.', 'ALREADY_REVERSED');
+    }
+
+    const tRes = await tx.query(
+      `SELECT * FROM milk_tanks WHERE id = $1 AND organization_id = $2 FOR UPDATE;`,
+      [orig.tank_id, organizationId]
+    );
+    const tank = tRes.rows[0];
+    await assertCenterInOrgAndAuthorized(tx, organizationId, tank.center_id, actor);
+
+    const qtyMilli = toMilli(orig.quantity);
+    const currMilli = toMilli(tank.current_quantity);
+    const heldMilli = toMilli(tank.held_quantity);
+    let nextCurrMilli = currMilli;
+    let nextHeldMilli = heldMilli;
+    let revDir: 'IN' | 'OUT' | 'HOLD' | 'RELEASE' = 'OUT';
+
+    if (orig.direction === 'IN') {
+      if (currMilli - heldMilli < qtyMilli) {
+        throw new ConflictError('Cannot reverse receipt/inflow because portion of stock has already been consumed or held.', 'REVERSAL_WOULD_GO_NEGATIVE');
+      }
+      nextCurrMilli = currMilli - qtyMilli;
+      revDir = 'OUT';
+    } else if (orig.direction === 'OUT') {
+      nextCurrMilli = currMilli + qtyMilli;
+      revDir = 'IN';
+    } else if (orig.direction === 'HOLD') {
+      if (heldMilli < qtyMilli) throw new ConflictError('Cannot reverse HOLD: held balance already released/rejected.', 'INVALID_REVERSAL');
+      nextHeldMilli = heldMilli - qtyMilli;
+      revDir = 'RELEASE';
+    } else if (orig.direction === 'RELEASE') {
+      if (currMilli - heldMilli < qtyMilli) throw new ConflictError('Cannot reverse RELEASE: stock already consumed.', 'REVERSAL_WOULD_GO_NEGATIVE');
+      nextHeldMilli = heldMilli + qtyMilli;
+      revDir = 'HOLD';
+    } else {
+      throw new BadRequestError('Zero-variance audit movement requires no quantity reversal.', 'INVALID_REVERSAL');
+    }
+
+    if (orig.movement_type === 'COLLECTION_RECEIPT' && orig.batch_id) {
+      const bRes = await tx.query(`SELECT * FROM milk_batches WHERE id = $1 FOR UPDATE;`, [orig.batch_id]);
+      if (bRes.rows.length > 0) {
+        const b = bRes.rows[0];
+        if (toMilli(b.available_quantity) < qtyMilli) {
+          throw new ConflictError('Cannot reverse receipt batch after milk has already been dispatched/wasted.', 'REVERSAL_WOULD_GO_NEGATIVE');
+        }
+        await tx.query(
+          `UPDATE milk_batches SET available_quantity = 0, quality_status = 'EXHAUSTED', updated_at = NOW() WHERE id = $1;`,
+          [b.id]
+        );
+      }
+      await tx.query(
+        `DELETE FROM milk_collection_batch_allocations WHERE organization_id = $1 AND movement_id = $2;`,
+        [organizationId, orig.id]
+      );
+    } else if (orig.batch_id) {
+      const bRes = await tx.query(`SELECT * FROM milk_batches WHERE id = $1 FOR UPDATE;`, [orig.batch_id]);
+      if (bRes.rows.length > 0) {
+        const b = bRes.rows[0];
+        const bAvail = toMilli(b.available_quantity);
+        const bInit = toMilli(b.initial_quantity);
+        if (orig.direction === 'OUT') {
+          const restoredAvail = bAvail + qtyMilli > bInit ? bInit : bAvail + qtyMilli;
+          const bDisp = toMilli(b.dispatched_quantity);
+          const bWaste = toMilli(b.wastage_quantity);
+          const bRej = toMilli(b.rejected_quantity);
+          const nextDisp = orig.movement_type === 'WASTAGE_LOSS' || orig.movement_type === 'QUALITY_REJECT'
+            ? bDisp
+            : (bDisp > qtyMilli ? bDisp - qtyMilli : 0n);
+          const nextWaste = orig.movement_type === 'WASTAGE_LOSS'
+            ? (bWaste > qtyMilli ? bWaste - qtyMilli : 0n)
+            : bWaste;
+          const nextRej = orig.movement_type === 'QUALITY_REJECT'
+            ? (bRej > qtyMilli ? bRej - qtyMilli : 0n)
+            : bRej;
+          await tx.query(
+            `UPDATE milk_batches
+             SET available_quantity = $1,
+                 dispatched_quantity = $2,
+                 wastage_quantity = $3,
+                 rejected_quantity = $4,
+                 quality_status = CASE WHEN $5 > 0 THEN 'QUALITY_HOLD' ELSE 'CLEARED' END,
+                 updated_at = NOW()
+             WHERE id = $6;`,
+            [fromMilli(restoredAvail), fromMilli(nextDisp), fromMilli(nextWaste), fromMilli(nextRej), fromMilli(toMilli(b.held_quantity)), b.id]
+          );
+        }
+      }
+    }
+
+    const nextCurrNum = fromMilli(nextCurrMilli);
+    const nextHeldNum = fromMilli(nextHeldMilli);
+    const updTank = await tx.query(
+      `UPDATE milk_tanks SET current_quantity = $1, held_quantity = $2, updated_at = NOW() WHERE id = $3 RETURNING *;`,
+      [nextCurrNum, nextHeldNum, tank.id]
+    );
+
+    const revRes = await tx.query(
+      `INSERT INTO milk_inventory_movements (
+         organization_id, center_id, tank_id, batch_id, movement_type, direction,
+         quantity, measurement_unit, balance_after, unit_cost, total_cost_value, cost_basis_known,
+         source_entity_type, source_entity_id, reversal_of_movement_id, reason, idempotency_key, created_by
+       ) VALUES (
+         $1, $2, $3, $4, 'REVERSAL', $5,
+         $6, $7, $8, $9, $10, $11,
+         'MOVEMENT_REVERSAL', $12, $12, $13, $14, $15
+       ) RETURNING *;`,
+      [
+        organizationId,
+        orig.center_id,
+        orig.tank_id,
+        orig.batch_id,
+        revDir,
+        fromMilli(qtyMilli),
+        orig.measurement_unit,
+        nextCurrNum,
+        orig.unit_cost,
+        orig.total_cost_value,
+        orig.cost_basis_known,
+        orig.id,
+        input.reason.trim(),
+        idempKey,
+        actor.userId,
+      ]
+    );
+
+    await tx.query(
+      `UPDATE milk_inventory_movements SET is_reversed = TRUE, reversed_by_movement_id = $1 WHERE id = $2;`,
+      [revRes.rows[0].id, orig.id]
+    );
+
+    return {
+      reversalMovement: mapMovementRow({ ...revRes.rows[0], tank_code: tank.tank_code, tank_name: tank.tank_name }),
+      tank: mapTankRow(updTank.rows[0]),
+      isReplay: false,
+    };
+  }
+
   public async reverseMovement(
     organizationId: string,
     actor: MilkInventoryActor,
@@ -1306,143 +1514,14 @@ export class MilkInventoryService {
       idempotencyKey?: string;
     }
   ): Promise<{ reversalMovement: MilkMovementDTO; tank: MilkTankDTO }> {
-    assertValidActor(actor);
-    assertUuid(input.movementId, 'movementId');
-    if (!input.reason || input.reason.trim().length < 4) {
-      throw new BadRequestError('Reversal reason (min 4 chars) is required.', 'INVALID_INVENTORY_INPUT');
-    }
-
     const db = await tenantDbManager.getStrictTenantDb(organizationId);
-    const idempKey = (input.idempotencyKey || `REV-${input.movementId}`).trim().slice(0, 128);
-
-    return db.withTransaction(async (tx) => {
-      const mRes = await tx.query(
-        `SELECT * FROM milk_inventory_movements WHERE id = $1 AND organization_id = $2 FOR UPDATE;`,
-        [input.movementId, organizationId]
-      );
-      if (mRes.rows.length === 0) throw new NotFoundError('Movement not found.', 'MOVEMENT_NOT_FOUND');
-      const orig = mRes.rows[0];
-      if (orig.is_reversed || orig.movement_type === 'REVERSAL') {
-        throw new ConflictError('Movement has already been reversed or is itself a reversal.', 'ALREADY_REVERSED');
-      }
-
-      const tRes = await tx.query(
-        `SELECT * FROM milk_tanks WHERE id = $1 AND organization_id = $2 FOR UPDATE;`,
-        [orig.tank_id, organizationId]
-      );
-      const tank = tRes.rows[0];
-      await assertCenterInOrgAndAuthorized(tx, organizationId, tank.center_id, actor);
-
-      const qtyMilli = toMilli(orig.quantity);
-      const currMilli = toMilli(tank.current_quantity);
-      const heldMilli = toMilli(tank.held_quantity);
-      let nextCurrMilli = currMilli;
-      let nextHeldMilli = heldMilli;
-      let revDir: 'IN' | 'OUT' | 'HOLD' | 'RELEASE' = 'OUT';
-
-      if (orig.direction === 'IN') {
-        if (currMilli - heldMilli < qtyMilli) {
-          throw new ConflictError('Cannot reverse receipt/inflow because portion of stock has already been consumed or held.', 'REVERSAL_WOULD_GO_NEGATIVE');
-        }
-        nextCurrMilli = currMilli - qtyMilli;
-        revDir = 'OUT';
-      } else if (orig.direction === 'OUT') {
-        nextCurrMilli = currMilli + qtyMilli;
-        revDir = 'IN';
-      } else if (orig.direction === 'HOLD') {
-        if (heldMilli < qtyMilli) throw new ConflictError('Cannot reverse HOLD: held balance already released/rejected.', 'INVALID_REVERSAL');
-        nextHeldMilli = heldMilli - qtyMilli;
-        revDir = 'RELEASE';
-      } else if (orig.direction === 'RELEASE') {
-        if (currMilli - heldMilli < qtyMilli) throw new ConflictError('Cannot reverse RELEASE: stock already consumed.', 'REVERSAL_WOULD_GO_NEGATIVE');
-        nextHeldMilli = heldMilli + qtyMilli;
-        revDir = 'HOLD';
-      } else {
-        throw new BadRequestError('Zero-variance audit movement requires no quantity reversal.', 'INVALID_REVERSAL');
-      }
-
-      if (orig.movement_type === 'COLLECTION_RECEIPT' && orig.batch_id) {
-        // Check batch has full quantity unconsumed before removing allocation
-        const bRes = await tx.query(`SELECT * FROM milk_batches WHERE id = $1 FOR UPDATE;`, [orig.batch_id]);
-        if (bRes.rows.length > 0) {
-          const b = bRes.rows[0];
-          if (toMilli(b.available_quantity) < qtyMilli) {
-            throw new ConflictError('Cannot reverse receipt batch after milk has already been dispatched/wasted.', 'REVERSAL_WOULD_GO_NEGATIVE');
-          }
-          await tx.query(
-            `UPDATE milk_batches SET available_quantity = 0, quality_status = 'EXHAUSTED', updated_at = NOW() WHERE id = $1;`,
-            [b.id]
-          );
-        }
-        await tx.query(
-          `DELETE FROM milk_collection_batch_allocations WHERE organization_id = $1 AND movement_id = $2;`,
-          [organizationId, orig.id]
-        );
-      } else if (orig.batch_id) {
-        const bRes = await tx.query(`SELECT * FROM milk_batches WHERE id = $1 FOR UPDATE;`, [orig.batch_id]);
-        if (bRes.rows.length > 0) {
-          const b = bRes.rows[0];
-          const bAvail = toMilli(b.available_quantity);
-          if (orig.direction === 'OUT') {
-            await tx.query(
-              `UPDATE milk_batches SET available_quantity = $1, quality_status = 'CLEARED', updated_at = NOW() WHERE id = $2;`,
-              [fromMilli(bAvail + qtyMilli), b.id]
-            );
-          }
-        }
-      }
-
-      const nextCurrNum = fromMilli(nextCurrMilli);
-      const nextHeldNum = fromMilli(nextHeldMilli);
-      const updTank = await tx.query(
-        `UPDATE milk_tanks SET current_quantity = $1, held_quantity = $2, updated_at = NOW() WHERE id = $3 RETURNING *;`,
-        [nextCurrNum, nextHeldNum, tank.id]
-      );
-
-      const revRes = await tx.query(
-        `INSERT INTO milk_inventory_movements (
-           organization_id, center_id, tank_id, batch_id, movement_type, direction,
-           quantity, measurement_unit, balance_after, unit_cost, total_cost_value, cost_basis_known,
-           source_entity_type, source_entity_id, reversal_of_movement_id, reason, idempotency_key, created_by
-         ) VALUES (
-           $1, $2, $3, $4, 'REVERSAL', $5,
-           $6, $7, $8, $9, $10, $11,
-           'MOVEMENT_REVERSAL', $12, $12, $13, $14, $15
-         ) RETURNING *;`,
-        [
-          organizationId,
-          orig.center_id,
-          orig.tank_id,
-          orig.batch_id,
-          revDir,
-          fromMilli(qtyMilli),
-          orig.measurement_unit,
-          nextCurrNum,
-          orig.unit_cost,
-          orig.total_cost_value,
-          orig.cost_basis_known,
-          orig.id,
-          input.reason.trim(),
-          idempKey,
-          actor.userId,
-        ]
-      );
-
-      await tx.query(
-        `UPDATE milk_inventory_movements SET is_reversed = TRUE, reversed_by_movement_id = $1 WHERE id = $2;`,
-        [revRes.rows[0].id, orig.id]
-      );
-
-      return {
-        reversalMovement: mapMovementRow({ ...revRes.rows[0], tank_code: tank.tank_code, tank_name: tank.tank_name }),
-        tank: mapTankRow(updTank.rows[0]),
-      };
-    });
+    const out = await db.withTransaction((tx) => this.reverseMovementInTx(tx, organizationId, actor, input));
+    return { reversalMovement: out.reversalMovement, tank: out.tank };
   }
 
   public async listBatches(
     organizationId: string,
-    filters: { tankId?: string; centerId?: string; qualityStatus?: string; limit?: number } = {}
+    filters: { tankId?: string; centerId?: string; allowedCenterIds?: string[]; qualityStatus?: string; limit?: number } = {}
   ): Promise<MilkBatchDTO[]> {
     const db = await tenantDbManager.getStrictTenantDb(organizationId);
     const params: any[] = [organizationId];
@@ -1452,11 +1531,7 @@ export class MilkInventoryService {
       params.push(filters.tankId);
       where.push(`mb.tank_id = $${params.length}`);
     }
-    if (filters.centerId) {
-      assertUuid(filters.centerId, 'centerId');
-      params.push(filters.centerId);
-      where.push(`mb.center_id = $${params.length}`);
-    }
+    appendInventoryCenterFilter('mb.center_id', filters.centerId, filters.allowedCenterIds, params, where);
     if (filters.qualityStatus) {
       params.push(filters.qualityStatus.trim().toUpperCase());
       where.push(`mb.quality_status = $${params.length}`);
@@ -1477,7 +1552,7 @@ export class MilkInventoryService {
 
   public async listMovements(
     organizationId: string,
-    filters: { tankId?: string; centerId?: string; movementType?: string; limit?: number } = {}
+    filters: { tankId?: string; centerId?: string; allowedCenterIds?: string[]; movementType?: string; limit?: number } = {}
   ): Promise<MilkMovementDTO[]> {
     const db = await tenantDbManager.getStrictTenantDb(organizationId);
     const params: any[] = [organizationId];
@@ -1487,11 +1562,7 @@ export class MilkInventoryService {
       params.push(filters.tankId);
       where.push(`m.tank_id = $${params.length}`);
     }
-    if (filters.centerId) {
-      assertUuid(filters.centerId, 'centerId');
-      params.push(filters.centerId);
-      where.push(`m.center_id = $${params.length}`);
-    }
+    appendInventoryCenterFilter('m.center_id', filters.centerId, filters.allowedCenterIds, params, where);
     if (filters.movementType) {
       params.push(filters.movementType.trim().toUpperCase());
       where.push(`m.movement_type = $${params.length}`);
@@ -1511,15 +1582,11 @@ export class MilkInventoryService {
     return res.rows.map(mapMovementRow);
   }
 
-  public async getReconciliationSummary(organizationId: string, centerId?: string) {
+  public async getReconciliationSummary(organizationId: string, centerId?: string, allowedCenterIds?: string[]) {
     const db = await tenantDbManager.getStrictTenantDb(organizationId);
     const params: any[] = [organizationId];
     const where = ['mt.organization_id = $1'];
-    if (centerId) {
-      assertUuid(centerId, 'centerId');
-      params.push(centerId);
-      where.push(`mt.center_id = $${params.length}`);
-    }
+    appendInventoryCenterFilter('mt.center_id', centerId, allowedCenterIds, params, where);
 
     const tanksRes = await db.query(
       `SELECT mt.*, dc.name AS center_name
@@ -1530,12 +1597,25 @@ export class MilkInventoryService {
       params
     );
 
-    const movRes = await db.query(
-      `SELECT m.tank_id, m.direction, m.movement_type, m.quantity, m.total_cost_value, m.is_reversed
-       FROM milk_inventory_movements m
-       WHERE m.organization_id = $1;`,
-      [organizationId]
-    );
+    const [movRes, batchRes] = await Promise.all([
+      db.query(
+        `SELECT m.tank_id, m.direction, m.movement_type, m.quantity, m.total_cost_value, m.is_reversed
+         FROM milk_inventory_movements m
+         WHERE m.organization_id = $1;`,
+        [organizationId]
+      ),
+      db.query(
+        `SELECT tank_id, available_quantity
+         FROM milk_batches
+         WHERE organization_id = $1;`,
+        [organizationId]
+      ),
+    ]);
+
+    const batchByTank = new Map<string, bigint>();
+    for (const b of batchRes.rows) {
+      batchByTank.set(b.tank_id, (batchByTank.get(b.tank_id) ?? 0n) + toMilli(b.available_quantity));
+    }
 
     const byTank = new Map<
       string,
@@ -1570,12 +1650,17 @@ export class MilkInventoryService {
       };
       const ledgerBookMilli = stats.inflowMilli - stats.outflowMilli;
       const storedCurrMilli = toMilli(t.current_quantity);
+      const batchAvailMilli = batchByTank.get(t.id) ?? 0n;
       const isBalanced = ledgerBookMilli === storedCurrMilli;
+      const isBatchBalanced = batchAvailMilli === storedCurrMilli;
       return {
         ...mapTankRow(t),
         totalInflow: fromMilli(stats.inflowMilli),
         totalOutflow: fromMilli(stats.outflowMilli),
         ledgerExpectedBalance: fromMilli(ledgerBookMilli),
+        batchExpectedBalance: fromMilli(batchAvailMilli),
+        tankBatchDiscrepancy: fromMilli(storedCurrMilli - batchAvailMilli),
+        isBatchReconciled: isBatchBalanced,
         totalWastageQuantity: fromMilli(stats.wastageMilli),
         totalWastageCost: Number(stats.wastageCostPaise) / 100,
         isReconciled: isBalanced,
@@ -1586,6 +1671,7 @@ export class MilkInventoryService {
     return {
       tanks: reconciledTanks,
       allReconciled: reconciledTanks.every((t) => t.isReconciled),
+      allBatchesReconciled: reconciledTanks.every((t) => t.isBatchReconciled),
     };
   }
 }

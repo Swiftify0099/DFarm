@@ -518,7 +518,8 @@ dairySalesRoutes.get(
       if (!organizationId) return;
       const detail = await retailAndBulkMilkSalesService.getRetailSaleDetail(
         organizationId,
-        String(req.params['saleId'])
+        String(req.params['saleId']),
+        buildSalesActor(req)
       );
       res.json({ success: true, data: detail });
     } catch (err) {
@@ -931,7 +932,8 @@ dairySalesRoutes.get(
       if (!organizationId) return;
       const detail = await retailAndBulkMilkSalesService.getBulkDispatchDetail(
         organizationId,
-        String(req.params['dispatchId'])
+        String(req.params['dispatchId']),
+        buildSalesActor(req)
       );
       res.json({ success: true, data: detail });
     } catch (err) {

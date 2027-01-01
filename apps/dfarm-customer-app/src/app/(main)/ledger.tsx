@@ -8,7 +8,6 @@ import {
   Pressable,
   ScrollView,
 } from 'react-native';
-import { useFocusEffect } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
@@ -129,7 +128,7 @@ export default function LedgerScreen() {
       setReqReason('');
       setReqError(null);
       await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['customer-advances'] }),
+        queryClient.invalidateQueries({ queryKey: ['customer-advances', session?.dairyId, session?.customerId] }),
         refetch(),
       ]);
     },
@@ -146,14 +145,6 @@ export default function LedgerScreen() {
       setRefreshing(false);
     }
   }, [refetch, advancesQuery, bonusQuery]);
-
-  useFocusEffect(
-    useCallback(() => {
-      refetch();
-      advancesQuery.refetch();
-      bonusQuery.refetch();
-    }, [refetch])
-  );
 
   const currentBalance = summary?.currentBalance ?? 0;
   const totalCredits = summary?.totalMilkEarnings ?? 0;

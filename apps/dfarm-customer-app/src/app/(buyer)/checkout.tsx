@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
@@ -27,6 +27,7 @@ import {
 import { useAuth } from '../../features/auth/useAuth';
 import {
   buyerApi,
+  type BuyerCheckoutRecord,
   type BuyerCheckoutSellerQuote,
   type BuyerPaymentMethod,
 } from '../../features/buyer/buyerApi';
@@ -34,18 +35,23 @@ import { useBuyerCartStore } from '../../features/buyer/buyerCartStore';
 import { formatPackUnit, formatRupees } from '../../features/buyer/buyerFormat';
 import { getBuyerProductImageSource } from '../../features/buyer/buyerMedia';
 import { createOperationIdempotencyKey } from '../../features/business/queryLifecycle';
+import {
+  buildCheckoutFingerprint,
+  buildCheckoutScopeKey,
+  classifyCheckoutError,
+  isValidPersistedCheckout,
+  reconcilePendingCheckout,
+  usePendingCheckoutStore,
+  type ClassifiedCheckoutError,
+} from '../../features/buyer/checkoutFlow';
 
 function buildIdempotencyKey(): string {
   return createOperationIdempotencyKey('chk');
 }
 
 function getApiErrorMessage(err: any, fallback: string): string {
-  return (
-    err?.response?.data?.error?.message ||
-    err?.response?.data?.message ||
-    err?.message ||
-    fallback
-  );
+  const classified = classifyCheckoutError(err);
+  return classified.message || fallback;
 }
 
 export default function BuyerCheckoutScreen() {
@@ -56,11 +62,29 @@ export default function BuyerCheckoutScreen() {
   const removeItem = useBuyerCartStore((s) => s.removeItem);
   const clearCart = useBuyerCartStore((s) => s.clearCart);
 
+  const scopeKey = useMemo(
+    () => buildCheckoutScopeKey(session?.dairyId, session?.globalCustomerId || session?.customerId),
+    [session?.dairyId, session?.globalCustomerId, session?.customerId]
+  );
+
   const [selectedSlots, setSelectedSlots] = useState<Record<string, string>>({});
   const [paymentMethod, setPaymentMethod] = useState<BuyerPaymentMethod | null>(null);
   const [priceConfirmed, setPriceConfirmed] = useState(false);
-  const [actionError, setActionError] = useState<string | null>(null);
-  const [idempotencyKey, setIdempotencyKey] = useState<string>(() => buildIdempotencyKey());
+  const [actionError, setActionError] = useState<ClassifiedCheckoutError | null>(null);
+  const [isReconciling, setIsReconciling] = useState(false);
+  const [idempotencyKey, setIdempotencyKey] = useState<string>(() => {
+    const existing = usePendingCheckoutStore.getState().loadScope(scopeKey);
+    return existing?.idempotencyKey || buildIdempotencyKey();
+  });
+
+  // Synchronous double-tap lock preventing duplicate requests within the same render frame
+  const isSubmittingRef = useRef(false);
+  const lastFingerprintRef = useRef<string | null>(null);
+
+  const loadPendingScope = usePendingCheckoutStore((s) => s.loadScope);
+  const setPendingAttempt = usePendingCheckoutStore((s) => s.setPendingAttempt);
+  const markAttemptState = usePendingCheckoutStore((s) => s.markAttemptState);
+  const clearPendingAttempt = usePendingCheckoutStore((s) => s.clearPendingAttempt);
 
   const addressesQuery = useQuery({
     queryKey: ['buyerAddresses', session?.dairyId, session?.customerId],
@@ -82,17 +106,151 @@ export default function BuyerCheckoutScreen() {
     [items]
   );
 
-  const inputFingerprint = JSON.stringify({
-    addressId: activeAddress?.id || null,
-    quoteItems,
-    selectedSlots,
-  });
+  const inputFingerprint = useMemo(
+    () =>
+      buildCheckoutFingerprint({
+        addressId: activeAddress?.id || null,
+        items: quoteItems,
+        selectedSlots,
+      }),
+    [activeAddress?.id, quoteItems, selectedSlots]
+  );
+
+  const completePersistedCheckout = useCallback(
+    (created: BuyerCheckoutRecord) => {
+      if (!isValidPersistedCheckout(created)) {
+        setActionError({
+          code: 'INVALID_ORDER_RESPONSE',
+          title: 'Order status unclear',
+          message:
+            'The server returned an incomplete order response. Tap "Check Order Status" before retrying.',
+          canRetrySafely: false,
+          needsReconciliation: true,
+          shouldRefetchQuote: false,
+          requiresReauth: false,
+        });
+        markAttemptState(scopeKey, 'UNCERTAIN');
+        return;
+      }
+
+      setActionError(null);
+      clearPendingAttempt(scopeKey);
+      clearCart();
+      qc.setQueryData(
+        ['buyerOrderSuccess', session?.dairyId, session?.customerId, created.checkout.id, created.checkout.checkoutRef],
+        created
+      );
+      qc.invalidateQueries({ queryKey: ['buyerCheckouts'] });
+      qc.invalidateQueries({ queryKey: ['buyerNotifications'] });
+      qc.invalidateQueries({ queryKey: ['buyerCatalogHome'] });
+      setIdempotencyKey(buildIdempotencyKey());
+      try {
+        router.replace({
+          pathname: '/(buyer)/order-success' as any,
+          params: {
+            checkoutId: created.checkout.id,
+            checkoutRef: created.checkout.checkoutRef,
+          },
+        });
+      } catch {
+        // Order is already persisted; recover cleanly to My Orders
+        router.replace({
+          pathname: '/(buyer)/orders' as any,
+          params: { checkoutRef: created.checkout.checkoutRef },
+        });
+      }
+    },
+    [
+      clearCart,
+      clearPendingAttempt,
+      markAttemptState,
+      qc,
+      router,
+      scopeKey,
+      session?.customerId,
+      session?.dairyId,
+    ]
+  );
+
+  const handleReconcile = useCallback(
+    async (explicitKey?: string): Promise<boolean> => {
+      const pending = loadPendingScope(scopeKey);
+      const keyToCheck = explicitKey || pending?.idempotencyKey || idempotencyKey;
+      if (!keyToCheck || isReconciling) return false;
+      setIsReconciling(true);
+      try {
+        const result = await reconcilePendingCheckout({
+          idempotencyKey: keyToCheck,
+          getByIdempotencyKey: (k) => buyerApi.getCheckoutByIdempotencyKey(k),
+        });
+        if (result.found) {
+          completePersistedCheckout(result.record);
+          return true;
+        }
+        markAttemptState(scopeKey, 'IN_FLIGHT');
+        clearPendingAttempt(scopeKey);
+        setActionError({
+          code: 'NO_ORDER_FOUND',
+          title: 'No order created yet',
+          message: 'No existing order was found for this attempt. You can safely tap Place Order again.',
+          canRetrySafely: true,
+          needsReconciliation: false,
+          shouldRefetchQuote: false,
+          requiresReauth: false,
+        });
+        return false;
+      } catch (err: any) {
+        const classified = classifyCheckoutError(err);
+        setActionError({
+          ...classified,
+          needsReconciliation: true,
+          canRetrySafely: false,
+        });
+        return false;
+      } finally {
+        setIsReconciling(false);
+      }
+    },
+    [
+      clearPendingAttempt,
+      completePersistedCheckout,
+      idempotencyKey,
+      isReconciling,
+      loadPendingScope,
+      markAttemptState,
+      scopeKey,
+    ]
+  );
 
   useEffect(() => {
-    setIdempotencyKey(buildIdempotencyKey());
-    setPriceConfirmed(false);
-    setActionError(null);
-  }, [inputFingerprint]);
+    const pending = loadPendingScope(scopeKey);
+    // Preserve the existing idempotencyKey across remount/background if the cart fingerprint matches
+    // or an attempt outcome is uncertain (never silently mint a second key while uncertain).
+    if (pending && (pending.state === 'UNCERTAIN' || pending.state === 'IN_FLIGHT')) {
+      setIdempotencyKey(pending.idempotencyKey);
+      if (pending.state === 'UNCERTAIN') {
+        setActionError({
+          code: 'PENDING_RECONCILIATION',
+          title: 'Previous order attempt needs verification',
+          message:
+            'Your previous order attempt did not confirm cleanly. Tap "Check Order Status" before placing a new order.',
+          canRetrySafely: false,
+          needsReconciliation: true,
+          shouldRefetchQuote: false,
+          requiresReauth: false,
+        });
+      }
+      lastFingerprintRef.current = inputFingerprint;
+      return;
+    }
+
+    if (lastFingerprintRef.current !== null && lastFingerprintRef.current !== inputFingerprint) {
+      setIdempotencyKey(buildIdempotencyKey());
+      setPriceConfirmed(false);
+      setActionError(null);
+    }
+    lastFingerprintRef.current = inputFingerprint;
+  }, [inputFingerprint, loadPendingScope, scopeKey]);
 
   const quoteQuery = useQuery({
     queryKey: ['buyerCheckoutQuote', session?.dairyId, inputFingerprint],
@@ -123,6 +281,14 @@ export default function BuyerCheckoutScreen() {
     mutationFn: () => {
       if (!activeAddress) throw new Error('Select a delivery address first.');
       if (!paymentMethod) throw new Error('No supported payment method is selected.');
+      if (quoteItems.length === 0) throw new Error('Your cart is empty.');
+      setPendingAttempt({
+        scopeKey,
+        idempotencyKey,
+        fingerprint: inputFingerprint,
+        submittedAt: new Date().toISOString(),
+        state: 'IN_FLIGHT',
+      });
       return buyerApi.placeCheckout({
         idempotencyKey,
         addressId: activeAddress.id,
@@ -133,26 +299,35 @@ export default function BuyerCheckoutScreen() {
       });
     },
     onSuccess: (created) => {
-      setActionError(null);
-      clearCart();
-      qc.invalidateQueries({ queryKey: ['buyerCheckouts'] });
-      qc.invalidateQueries({ queryKey: ['buyerNotifications'] });
-      qc.invalidateQueries({ queryKey: ['buyerCatalogHome'] });
-      setIdempotencyKey(buildIdempotencyKey());
-      router.replace({
-        pathname: '/(buyer)/orders' as any,
-        params: { checkoutRef: created.checkout.checkoutRef },
-      });
+      isSubmittingRef.current = false;
+      completePersistedCheckout(created);
     },
     onError: (err: any) => {
-      setActionError(
-        getApiErrorMessage(err, 'Unable to place order. Please review your cart and try again.')
-      );
-      if (err?.response?.data?.error?.code === 'PRICE_CHANGED_RECONFIRM_REQUIRED') {
+      isSubmittingRef.current = false;
+      const classified = classifyCheckoutError(err);
+      setActionError(classified);
+      if (classified.needsReconciliation) {
+        markAttemptState(scopeKey, 'UNCERTAIN');
+      } else {
+        clearPendingAttempt(scopeKey);
+      }
+      if (classified.shouldRefetchQuote) {
         quoteQuery.refetch();
       }
     },
   });
+
+  const handlePlaceOrder = () => {
+    if (isSubmittingRef.current || placeMutation.isPending || isReconciling) return;
+    if (actionError?.needsReconciliation) {
+      void handleReconcile();
+      return;
+    }
+    if (!canPlace) return;
+    isSubmittingRef.current = true;
+    setActionError(null);
+    placeMutation.mutate();
+  };
 
   const removeUndeliverableSellerItems = (group: BuyerCheckoutSellerQuote) => {
     const productKeys = new Set(
@@ -175,6 +350,7 @@ export default function BuyerCheckoutScreen() {
       quote.availablePaymentMethods.some((m) => m.method === paymentMethod && m.available) &&
       (!quote.hasPriceChanges || priceConfirmed) &&
       !placeMutation.isPending &&
+      !isReconciling &&
       !quoteQuery.isFetching
   );
 
@@ -238,6 +414,25 @@ export default function BuyerCheckoutScreen() {
               style={styles.secondaryCta}
             >
               <Text style={styles.secondaryCtaText}>Browse Products</Text>
+            </Pressable>
+          </View>
+        ) : addressesQuery.isLoading ? (
+          <View style={styles.loadingCard}>
+            <ActivityIndicator size="small" color={BUYER_COLORS.forest} />
+            <Text style={styles.muted}>Loading saved delivery addresses…</Text>
+          </View>
+        ) : !activeAddress ? (
+          <View style={styles.warnCard}>
+            <Text style={styles.warnTitle}>Delivery address required</Text>
+            <Text style={styles.warnDesc}>
+              Add or select a delivery address so DFarm can verify seller delivery coverage and calculate your final total.
+            </Text>
+            <Pressable
+              onPress={() => router.push('/(buyer)/addresses' as any)}
+              style={styles.secondaryCta}
+              accessibilityRole="button"
+            >
+              <Text style={styles.secondaryCtaText}>Add Delivery Address</Text>
             </Pressable>
           </View>
         ) : quoteQuery.isLoading ? (
@@ -486,7 +681,40 @@ export default function BuyerCheckoutScreen() {
               </View>
             </View>
 
-            {actionError ? <Text style={styles.actionErr}>{actionError}</Text> : null}
+            {actionError ? (
+              <View style={styles.errorCard}>
+                <Text style={styles.errorTitle}>{actionError.title}</Text>
+                <Text style={styles.errorText}>{actionError.message}</Text>
+                {actionError.needsReconciliation ? (
+                  <Pressable
+                    disabled={isReconciling}
+                    onPress={() => void handleReconcile()}
+                    style={styles.retryBtn}
+                    accessibilityRole="button"
+                  >
+                    <Text style={styles.retryBtnText}>
+                      {isReconciling ? 'Checking Order Status…' : 'Check Order Status'}
+                    </Text>
+                  </Pressable>
+                ) : actionError.requiresReauth ? (
+                  <Pressable
+                    onPress={() => router.replace('/(auth)/unified-login' as any)}
+                    style={styles.retryBtn}
+                    accessibilityRole="button"
+                  >
+                    <Text style={styles.retryBtnText}>Sign In Again</Text>
+                  </Pressable>
+                ) : actionError.shouldRefetchQuote ? (
+                  <Pressable
+                    onPress={() => quoteQuery.refetch()}
+                    style={styles.retryBtn}
+                    accessibilityRole="button"
+                  >
+                    <Text style={styles.retryBtnText}>Refresh Quote</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            ) : null}
           </>
         ) : null}
       </ScrollView>
@@ -494,21 +722,44 @@ export default function BuyerCheckoutScreen() {
       {quote ? (
         <View style={styles.bottomBar}>
           <Pressable
-            disabled={!canPlace}
-            onPress={() => placeMutation.mutate()}
-            style={[styles.placeBtn, !canPlace && styles.placeBtnDisabled]}
+            disabled={
+              placeMutation.isPending ||
+              isReconciling ||
+              (!actionError?.needsReconciliation && !canPlace)
+            }
+            onPress={handlePlaceOrder}
+            style={[
+              styles.placeBtn,
+              (placeMutation.isPending ||
+                isReconciling ||
+                (!actionError?.needsReconciliation && !canPlace)) &&
+                styles.placeBtnDisabled,
+            ]}
             accessibilityRole="button"
-            accessibilityLabel="Place Order"
+            accessibilityLabel={
+              actionError?.needsReconciliation ? 'Check Order Status' : 'Place Order'
+            }
           >
-            <Text style={styles.placeBtnText}>
-              {placeMutation.isPending
-                ? 'Placing Order…'
-                : !quote.canProceed
-                  ? 'Resolve Issues to Continue'
-                  : paymentMethod
-                    ? `Place Order · ${formatRupees(quote.grandTotal)}`
-                    : 'Select Payment Method'}
-            </Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              {placeMutation.isPending || isReconciling ? (
+                <ActivityIndicator size="small" color="#FFFFFF" />
+              ) : null}
+              <Text style={styles.placeBtnText}>
+                {isReconciling
+                  ? 'Checking Order Status…'
+                  : placeMutation.isPending
+                    ? 'Placing Order…'
+                    : actionError?.needsReconciliation
+                      ? 'Check Order Status'
+                      : !quote.canProceed
+                        ? 'Resolve Issues to Continue'
+                        : quote.hasPriceChanges && !priceConfirmed
+                          ? 'Confirm Updated Price'
+                          : paymentMethod
+                            ? `Place Order · ${formatRupees(quote.grandTotal)}`
+                            : 'Select Payment Method'}
+              </Text>
+            </View>
           </Pressable>
         </View>
       ) : null}

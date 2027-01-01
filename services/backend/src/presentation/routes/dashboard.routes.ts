@@ -164,6 +164,7 @@ const getDashboardData = async (req: Request, res: Response, next: NextFunction)
     const participation = await customerParticipationService.getSummary(tenantDb, {
       organizationId,
       centerId: effectiveCenterId,
+      allowedCenterIds: centerScope.isOrganizationWide ? undefined : centerScope.allowedCenterIds,
       businessDate,
       fromDate: fromDate || undefined,
       toDate: toDate || undefined,
@@ -268,6 +269,176 @@ const getDashboardData = async (req: Request, res: Response, next: NextFunction)
         );
     const totalPayables = Number(payableRes.rows[0]?.total_payables || 0);
 
+    // 6. Read-only Operational Summaries (Milk Inventory, Bulk Dispatch, Retail Sales, Feed Today, Billing/Payments)
+    // Never replace failed operational queries with fake zeros — record null + unavailableSections[].
+    const unavailableSections: string[] = [];
+
+    let milkInventorySummary: Record<string, any> | null = null;
+    try {
+      const invParams: any[] = [organizationId];
+      const invCenterSql = !centerScope.isOrganizationWide
+        ? `AND ${buildSqlInClause('center_id', centerScope.allowedCenterIds, invParams)}`
+        : effectiveCenterId
+          ? (() => { invParams.push(effectiveCenterId); return `AND center_id = $${invParams.length}`; })()
+          : '';
+      const invRes = await tenantDb.query(
+        `SELECT
+           COUNT(*) AS total_tanks,
+           COALESCE(SUM(CASE WHEN measurement_unit = 'LITERS' THEN current_quantity ELSE 0 END), 0) AS liters_on_hand,
+           COALESCE(SUM(CASE WHEN measurement_unit = 'LITERS' THEN held_quantity ELSE 0 END), 0) AS liters_held,
+           COALESCE(SUM(CASE WHEN measurement_unit = 'KG' THEN current_quantity ELSE 0 END), 0) AS kg_on_hand,
+           COALESCE(SUM(CASE WHEN measurement_unit = 'KG' THEN held_quantity ELSE 0 END), 0) AS kg_held
+         FROM milk_tanks
+         WHERE organization_id = $1 AND is_active = TRUE ${invCenterSql};`,
+        invParams
+      );
+      const ir = invRes.rows[0] || {};
+      const litOnHand = Number(ir.liters_on_hand || 0);
+      const litHeld = Number(ir.liters_held || 0);
+      const kgOnHand = Number(ir.kg_on_hand || 0);
+      const kgHeld = Number(ir.kg_held || 0);
+      milkInventorySummary = {
+        activeTanksCount: Number(ir.total_tanks || 0),
+        litersOnHand: litOnHand,
+        litersHeld: litHeld,
+        litersUsable: Math.max(0, Number((litOnHand - litHeld).toFixed(3))),
+        kgOnHand: kgOnHand,
+        kgHeld: kgHeld,
+        kgUsable: Math.max(0, Number((kgOnHand - kgHeld).toFixed(3))),
+      };
+    } catch {
+      unavailableSections.push('milkInventory');
+    }
+
+    let bulkDispatchSummary: Record<string, any> | null = null;
+    try {
+      const bbRes = await tenantDb.query(
+        `SELECT COUNT(*) AS active_buyers FROM bulk_milk_buyers WHERE organization_id = $1 AND is_active = TRUE;`,
+        [organizationId]
+      );
+      const dispParams: any[] = [organizationId];
+      const dispDateSql = fromDate && toDate
+        ? (() => { dispParams.push(fromDate, toDate); return `AND dispatch_date >= $${dispParams.length - 1}::date AND dispatch_date <= $${dispParams.length}::date`; })()
+        : (() => { dispParams.push(businessDate); return `AND dispatch_date = $${dispParams.length}::date`; })();
+      const dispCenterSql = !centerScope.isOrganizationWide
+        ? `AND ${buildSqlInClause('center_id', centerScope.allowedCenterIds, dispParams)}`
+        : effectiveCenterId
+          ? (() => { dispParams.push(effectiveCenterId); return `AND center_id = $${dispParams.length}`; })()
+          : '';
+      const dispRes = await tenantDb.query(
+        `SELECT
+           COUNT(CASE WHEN status <> 'CANCELLED' THEN 1 END) AS dispatch_count,
+           COUNT(CASE WHEN status = 'DISPATCHED' THEN 1 END) AS pending_acceptance_count,
+           COALESCE(SUM(CASE WHEN status <> 'CANCELLED' THEN dispatched_quantity_liters ELSE 0 END), 0) AS dispatched_liters,
+           COALESCE(SUM(CASE WHEN status <> 'CANCELLED' THEN COALESCE(accepted_quantity_liters, 0) ELSE 0 END), 0) AS accepted_liters,
+           COALESCE(SUM(CASE WHEN status <> 'CANCELLED' THEN COALESCE(rejected_quantity_liters, 0) ELSE 0 END), 0) AS rejected_liters,
+           COALESCE(SUM(CASE WHEN status <> 'CANCELLED' THEN COALESCE(shortage_liters, 0) ELSE 0 END), 0) AS shortage_liters
+         FROM bulk_milk_dispatches
+         WHERE organization_id = $1 ${dispDateSql} ${dispCenterSql};`,
+        dispParams
+      );
+      const dr = dispRes.rows[0] || {};
+      bulkDispatchSummary = {
+        activeBulkBuyersCount: Number(bbRes.rows[0]?.active_buyers || 0),
+        dispatchCount: Number(dr.dispatch_count || 0),
+        pendingAcceptanceCount: Number(dr.pending_acceptance_count || 0),
+        dispatchedLiters: Number(dr.dispatched_liters || 0),
+        acceptedLiters: Number(dr.accepted_liters || 0),
+        rejectedLiters: Number(dr.rejected_liters || 0),
+        shortageLiters: Number(dr.shortage_liters || 0),
+      };
+    } catch {
+      unavailableSections.push('bulkDispatch');
+    }
+
+    let retailSalesSummary: Record<string, any> | null = null;
+    try {
+      const retParams: any[] = [organizationId];
+      const retDateSql = fromDate && toDate
+        ? (() => { retParams.push(fromDate, toDate); return `AND business_date >= $${retParams.length - 1}::date AND business_date <= $${retParams.length}::date`; })()
+        : (() => { retParams.push(businessDate); return `AND business_date = $${retParams.length}::date`; })();
+      const retCenterSql = !centerScope.isOrganizationWide
+        ? `AND ${buildSqlInClause('center_id', centerScope.allowedCenterIds, retParams)}`
+        : effectiveCenterId
+          ? (() => { retParams.push(effectiveCenterId); return `AND center_id = $${retParams.length}`; })()
+          : '';
+      const retRes = await tenantDb.query(
+        `SELECT
+           COUNT(CASE WHEN status <> 'CANCELLED' THEN 1 END) AS sales_count,
+           COALESCE(SUM(CASE WHEN status <> 'CANCELLED' THEN quantity_liters ELSE 0 END), 0) AS sold_liters,
+           COALESCE(SUM(CASE WHEN status <> 'CANCELLED' THEN gross_amount ELSE 0 END), 0) AS gross_amount,
+           COALESCE(SUM(CASE WHEN status <> 'CANCELLED' THEN net_amount ELSE 0 END), 0) AS net_amount,
+           COALESCE(SUM(CASE WHEN status <> 'CANCELLED' THEN COALESCE(paid_amount, 0) ELSE 0 END), 0) AS receipts_recorded,
+           COALESCE(SUM(CASE WHEN status <> 'CANCELLED' THEN COALESCE(returned_amount, 0) ELSE 0 END), 0) AS refunded_amount
+         FROM retail_milk_sales
+         WHERE organization_id = $1 ${retDateSql} ${retCenterSql};`,
+        retParams
+      );
+      const rr = retRes.rows[0] || {};
+      const netVal = Number(rr.net_amount || 0);
+      const receipts = Number(rr.receipts_recorded || 0);
+      retailSalesSummary = {
+        salesCount: Number(rr.sales_count || 0),
+        soldLiters: Number(rr.sold_liters || 0),
+        grossInvoiceValue: Number(rr.gross_amount || 0),
+        netInvoiceValue: netVal,
+        actualReceiptsRecorded: receipts,
+        pendingAmount: Math.max(0, Number((netVal - receipts).toFixed(2))),
+        refundedAmount: Number(rr.refunded_amount || 0),
+      };
+    } catch {
+      unavailableSections.push('retailSales');
+    }
+
+    let billingAndPaymentsSummary: Record<string, any> | null = null;
+    try {
+      const billParams: any[] = [organizationId];
+      const billCenterSql = !centerScope.isOrganizationWide
+        ? `AND ${buildSqlInClause('center_id', centerScope.allowedCenterIds, billParams)}`
+        : effectiveCenterId
+          ? (() => { billParams.push(effectiveCenterId); return `AND center_id = $${billParams.length}`; })()
+          : '';
+      const billRes = await tenantDb.query(
+        `SELECT
+           COUNT(*) AS bills_generated,
+           COUNT(CASE WHEN bill_status IN ('DRAFT', 'PENDING_APPROVAL') THEN 1 END) AS bills_awaiting_approval,
+           COALESCE(SUM(COALESCE(remaining_payable, 0)), 0) AS remaining_payable_total
+         FROM monthly_bills
+         WHERE organization_id = $1 AND bill_status <> 'CANCELLED' ${billCenterSql};`,
+        billParams
+      );
+      const batchRes = await tenantDb.query(
+        `SELECT
+           COUNT(CASE WHEN status IN ('DRAFT', 'PENDING_APPROVAL', 'APPROVED') THEN 1 END) AS pending_batches,
+           COUNT(CASE WHEN status IN ('SUBMITTED', 'PROCESSING') THEN 1 END) AS submitted_batches
+         FROM payment_batches
+         WHERE organization_id = $1;`,
+        [organizationId]
+      );
+      const payoutRes = await tenantDb.query(
+        `SELECT
+           COUNT(CASE WHEN status IN ('SETTLED', 'PAID', 'SUCCESS', 'CONFIRMED') THEN 1 END) AS confirmed_settlements,
+           COUNT(CASE WHEN status IN ('FAILED', 'REJECTED', 'BOUNCED') THEN 1 END) AS failed_settlements
+         FROM customer_payouts
+         WHERE organization_id = $1;`,
+        [organizationId]
+      );
+      const br = billRes.rows[0] || {};
+      const btr = batchRes.rows[0] || {};
+      const pr = payoutRes.rows[0] || {};
+      billingAndPaymentsSummary = {
+        billsGeneratedCount: Number(br.bills_generated || 0),
+        billsAwaitingApprovalCount: Number(br.bills_awaiting_approval || 0),
+        pendingPaymentBatchesCount: Number(btr.pending_batches || 0),
+        submittedToBankBatchesCount: Number(btr.submitted_batches || 0),
+        confirmedSettlementsCount: Number(pr.confirmed_settlements || 0),
+        failedSettlementsCount: Number(pr.failed_settlements || 0),
+        remainingPayableTotal: Number(br.remaining_payable_total || 0),
+      };
+    } catch {
+      unavailableSections.push('billingAndPayments');
+    }
+
     const totalLiters = Number(mStats.total_liters) || 0;
     const cowLiters = Number(mStats.cow_liters) || 0;
     const buffaloLiters = Number(mStats.buffalo_liters) || 0;
@@ -320,6 +491,11 @@ const getDashboardData = async (req: Request, res: Response, next: NextFunction)
           totalProducts: feedProductCount,
           lowStockItemCount: feedAlertCount,
         },
+        milkInventory: milkInventorySummary,
+        bulkDispatch: bulkDispatchSummary,
+        retailSales: retailSalesSummary,
+        billingAndPayments: billingAndPaymentsSummary,
+        unavailableSections,
         // Flattened legacy aliases for backward compatibility
         activeFarmersCount: activeCustomers,
         activeCustomersCount: activeCustomers,

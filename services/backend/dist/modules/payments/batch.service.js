@@ -4,7 +4,7 @@
 // ==============================================================================
 import crypto from 'node:crypto';
 import { BadRequestError, NotFoundError, ConflictError, ForbiddenError, AppError, } from '../../shared/errors/app-error.js';
-import { UserRole, NotificationEventType } from '@dfarm/shared-types';
+import { UserRole, NotificationEventType, fromPaise, toPaiseHalfUp } from '@dfarm/shared-types';
 import { payoutService } from './payout.service.js';
 import { BankFileService } from './serializers/BankFileService.js';
 import { SettlementCalculationService } from './settlement-calculation.service.js';
@@ -80,6 +80,8 @@ export class BatchService {
                 const periodEnd = params.billingPeriodEnd || undefined;
                 let calculationResult = null;
                 let eligibleBeneficiaries = [];
+                const excludedFarmers = [];
+                let totalBatchPaise = 0;
                 let totalBatchAmount = 0.0;
                 const initialStatus = params.initialStatus || (periodStart && periodEnd ? 'CALCULATED' : 'DRAFT');
                 if (periodStart && periodEnd) {
@@ -92,27 +94,77 @@ export class BatchService {
                         excludeUnverifiedBankDetails: params.excludeUnverifiedBankDetails,
                     }, auth, client);
                     eligibleBeneficiaries = calculationResult.farmers.filter((f) => {
-                        if (f.netPayableAmount <= 0)
+                        if (f.netPayableAmount <= 0) {
+                            excludedFarmers.push({
+                                customerId: f.customerId,
+                                farmerCode: f.farmerCode,
+                                fullName: f.fullName,
+                                closingBalance: f.closingBalance,
+                                netPayableAmount: f.netPayableAmount,
+                                reason: f.closingBalance < 0
+                                    ? `Negative balance carry-forward (₹${Math.abs(f.closingBalance).toFixed(2)} due to dairy)`
+                                    : f.pendingReservedAmount > 0
+                                        ? `Balance ₹${f.grossNetPayableAmount.toFixed(2)} is already reserved by pending payout(s)`
+                                        : 'Zero net payable balance',
+                            });
                             return false;
-                        if (f.hasMalformedCiphertext)
+                        }
+                        if (f.hasMalformedCiphertext) {
+                            excludedFarmers.push({
+                                customerId: f.customerId,
+                                farmerCode: f.farmerCode,
+                                fullName: f.fullName,
+                                closingBalance: f.closingBalance,
+                                netPayableAmount: f.netPayableAmount,
+                                reason: 'Malformed beneficiary bank account ciphertext',
+                            });
                             return false;
-                        if (params.excludeUnverifiedBankDetails && !f.isBankValid)
+                        }
+                        if (params.excludeUnverifiedBankDetails && !f.isBankValid) {
+                            excludedFarmers.push({
+                                customerId: f.customerId,
+                                farmerCode: f.farmerCode,
+                                fullName: f.fullName,
+                                closingBalance: f.closingBalance,
+                                netPayableAmount: f.netPayableAmount,
+                                reason: `Unverified/invalid bank details: ${(f.bankValidationErrors || []).join('; ')}`,
+                            });
                             return false;
+                        }
                         return true;
                     });
                     if (eligibleBeneficiaries.length === 0) {
                         throw new BadRequestError('No eligible farmers with net payable balance found for selected settlement period', 'NO_ELIGIBLE_CUSTOMERS');
                     }
-                    totalBatchAmount = eligibleBeneficiaries.reduce((sum, f) => sum + f.netPayableAmount, 0);
-                    totalBatchAmount = Math.round((totalBatchAmount + Number.EPSILON) * 100) / 100;
+                    totalBatchPaise = eligibleBeneficiaries.reduce((sum, f) => sum + toPaiseHalfUp(Number(f.netPayableAmount || 0)), 0);
+                    totalBatchAmount = fromPaise(totalBatchPaise);
                 }
                 else {
+                    // Validate explicit customerIds ownership strictly before querying eligible positive balances
+                    if (params.customerIds && params.customerIds.length > 0) {
+                        const uniqueReqIds = Array.from(new Set(params.customerIds.map((id) => String(id).trim()).filter(Boolean)));
+                        const checkRes = await client.query(`SELECT id, organization_id, primary_center_id, farmer_code, full_name, is_deleted
+               FROM customers WHERE id = ANY($1::uuid[]);`, [uniqueReqIds]);
+                        const byId = new Map(checkRes.rows.map((r) => [String(r.id), r]));
+                        for (const reqId of uniqueReqIds) {
+                            const row = byId.get(reqId);
+                            if (!row || row.is_deleted) {
+                                throw new BadRequestError(`Customer '${reqId}' was not found or is deleted.`, 'CUSTOMER_NOT_FOUND');
+                            }
+                            if (row.organization_id !== organizationId) {
+                                throw new ForbiddenError(`Customer '${reqId}' belongs to another dairy organization.`, 'CROSS_TENANT_ACCESS_DENIED');
+                            }
+                            if (params.centerId && row.primary_center_id !== params.centerId) {
+                                throw new ForbiddenError(`Customer '${row.farmer_code || reqId}' belongs to center '${row.primary_center_id}', not '${params.centerId}'.`, 'CROSS_CENTER_ACCESS_DENIED');
+                            }
+                        }
+                    }
                     let customersQuery = `
             SELECT c.id, c.primary_center_id, c.full_name, c.farmer_code, c.bank_name,
                    c.bank_account_number, c.bank_account_mask, c.bank_ifsc_code, cla.current_balance
             FROM customers c
             JOIN customer_ledger_accounts cla ON cla.customer_id = c.id
-            WHERE c.organization_id = $1 AND c.is_deleted = FALSE AND cla.current_balance > 0.00
+            WHERE c.organization_id = $1 AND c.is_deleted = FALSE
           `;
                     const queryArgs = [organizationId];
                     if (params.centerId) {
@@ -130,11 +182,28 @@ export class BatchService {
                     }
                     customersQuery += ` ORDER BY c.farmer_code ASC`;
                     const eligibleRes = await client.query(customersQuery, queryArgs);
-                    if (eligibleRes.rows.length === 0) {
+                    const positiveRows = eligibleRes.rows.filter((r) => {
+                        const balPaise = toPaiseHalfUp(Number(r.current_balance || 0));
+                        if (balPaise <= 0) {
+                            excludedFarmers.push({
+                                customerId: r.id,
+                                farmerCode: r.farmer_code,
+                                fullName: r.full_name,
+                                closingBalance: fromPaise(balPaise),
+                                netPayableAmount: 0,
+                                reason: balPaise < 0
+                                    ? `Negative balance carry-forward (₹${fromPaise(Math.abs(balPaise)).toFixed(2)} due to dairy)`
+                                    : 'Zero payable balance',
+                            });
+                            return false;
+                        }
+                        return true;
+                    });
+                    if (positiveRows.length === 0) {
                         throw new BadRequestError('No eligible customers with payable balance found for batch creation', 'NO_ELIGIBLE_CUSTOMERS');
                     }
                     const legacyTracker = createLegacyPlaintextTracker('BatchService.createBatch');
-                    eligibleBeneficiaries = eligibleRes.rows.map((r) => {
+                    eligibleBeneficiaries = positiveRows.map((r) => {
                         if (hasEncryptedEnvelopeMarker(r.bank_account_number)) {
                             decryptStoredBankAccountFailClosed(r.bank_account_number, {
                                 contextName: `Farmer ${r.farmer_code}`,
@@ -147,6 +216,7 @@ export class BatchService {
                             allowDecryptFallback: true,
                             tracker: legacyTracker,
                         });
+                        const bal = fromPaise(toPaiseHalfUp(Number(r.current_balance || 0)));
                         return {
                             customerId: r.id,
                             farmerCode: r.farmer_code,
@@ -155,8 +225,8 @@ export class BatchService {
                             bankName: r.bank_name,
                             bankAccountNumberMask: bankMask,
                             bankIfsc: r.bank_ifsc_code,
-                            netPayableAmount: Number(r.current_balance),
-                            grossMilkAmount: Number(r.current_balance),
+                            netPayableAmount: bal,
+                            grossMilkAmount: bal,
                             openingBalance: 0,
                             deductionsAmount: 0,
                             adjustmentsCredit: 0,
@@ -168,8 +238,8 @@ export class BatchService {
                         };
                     });
                     legacyTracker.flushSummary(organizationId);
-                    totalBatchAmount = eligibleBeneficiaries.reduce((sum, f) => sum + f.netPayableAmount, 0);
-                    totalBatchAmount = Math.round((totalBatchAmount + Number.EPSILON) * 100) / 100;
+                    totalBatchPaise = eligibleBeneficiaries.reduce((sum, f) => sum + toPaiseHalfUp(Number(f.netPayableAmount || 0)), 0);
+                    totalBatchAmount = fromPaise(totalBatchPaise);
                 }
                 const snapshotHash = calculationResult?.calculationSnapshotHash ||
                     crypto
@@ -208,23 +278,74 @@ export class BatchService {
                 const batchItems = [];
                 const snapshotItems = [];
                 for (const cust of eligibleBeneficiaries) {
-                    const payableAmount = cust.netPayableAmount;
+                    const payableAmountPaise = toPaiseHalfUp(Number(cust.netPayableAmount || 0));
+                    const payableAmount = fromPaise(payableAmountPaise);
                     const payoutId = crypto.randomUUID();
                     const mask = cust.bankAccountNumberMask;
                     const payoutIdempotency = `BATCH-ITEM-${batchId}-${cust.customerId}`;
                     const refNumber = `REF-${batchNumber}-${cust.farmerCode}`;
+                    // Deterministically allocate payout to open monthly_bills oldest-due-first
+                    // (lock monthly_bills without LEFT JOIN ... FOR UPDATE for strict PG17 + pg-mem compatibility)
+                    const openBillsRes = await client.query(`SELECT id, billing_period_id, net_payable_amount,
+                    COALESCE(amount_paid, 0.00) AS amount_paid,
+                    COALESCE(remaining_payable, net_payable_amount) AS remaining_payable,
+                    created_at
+             FROM monthly_bills
+             WHERE organization_id = $1
+               AND customer_id = $2
+               AND bill_status <> 'CANCELLED'
+             ORDER BY created_at ASC, id ASC
+             FOR UPDATE;`, [organizationId, cust.customerId]);
+                    const periodEndById = new Map();
+                    if (openBillsRes.rows.length > 0) {
+                        const pIds = Array.from(new Set(openBillsRes.rows.map((r) => String(r.billing_period_id || '')).filter(Boolean)));
+                        if (pIds.length > 0) {
+                            const pPh = pIds.map((_, i) => `$${i + 1}`).join(', ');
+                            const pRes = await client.query(`SELECT id, end_date FROM billing_periods WHERE id IN (${pPh});`, pIds);
+                            for (const pr of pRes.rows) {
+                                periodEndById.set(String(pr.id), formatDateOnly(pr.end_date) || '9999-12-31');
+                            }
+                        }
+                    }
+                    const sortedOpenBills = openBillsRes.rows
+                        .map((b) => ({
+                        id: String(b.id),
+                        endDate: periodEndById.get(String(b.billing_period_id || '')) || '9999-12-31',
+                        createdAt: b.created_at instanceof Date ? b.created_at.toISOString() : String(b.created_at || ''),
+                        remainingPaise: Math.max(0, Math.min(toPaiseHalfUp(Number(b.remaining_payable ?? b.net_payable_amount ?? 0)), toPaiseHalfUp(Number(b.net_payable_amount || 0)) - toPaiseHalfUp(Number(b.amount_paid || 0)))),
+                    }))
+                        .filter((b) => b.remainingPaise > 0)
+                        .sort((a, b) => {
+                        if (a.endDate !== b.endDate)
+                            return a.endDate < b.endDate ? -1 : 1;
+                        if (a.createdAt !== b.createdAt)
+                            return a.createdAt < b.createdAt ? -1 : 1;
+                        return a.id < b.id ? -1 : 1;
+                    });
+                    let allocBudgetPaise = payableAmountPaise;
+                    const billAllocations = [];
+                    for (const ob of sortedOpenBills) {
+                        if (allocBudgetPaise <= 0)
+                            break;
+                        const allocPaise = Math.min(allocBudgetPaise, ob.remainingPaise);
+                        if (allocPaise > 0) {
+                            billAllocations.push({ billId: ob.id, amount: fromPaise(allocPaise) });
+                            allocBudgetPaise -= allocPaise;
+                        }
+                    }
+                    const linkedBillId = billAllocations.length === 1 ? billAllocations[0].billId : null;
                     await client.query(`INSERT INTO customer_payouts (
               id, organization_id, center_id, customer_id, batch_id, direction,
               amount, currency, payment_method, status, reference_number,
               source_transaction_type, source_transaction_id, idempotency_key,
-              bank_account_mask, bank_ifsc, recipient_name, created_by,
-              created_at, updated_at
+              bank_account_mask, bank_ifsc, recipient_name, linked_bill_id, bill_allocations,
+              created_by, created_at, updated_at
             ) VALUES (
               $1, $2, $3, $4, $5, 'DAIRY_PAYS_CUSTOMER',
               $6, 'INR', $7, 'DRAFT', $8,
               'BATCH_DISBURSEMENT', $9, $10,
-              $11, $12, $13, $14,
-              NOW(), NOW()
+              $11, $12, $13, $14, $15::jsonb,
+              $16, NOW(), NOW()
             );`, [
                         payoutId,
                         organizationId,
@@ -239,8 +360,16 @@ export class BatchService {
                         mask,
                         cust.bankIfsc,
                         cust.fullName,
+                        linkedBillId,
+                        billAllocations.length > 0 ? JSON.stringify(billAllocations) : null,
                         auth.userId,
                     ]);
+                    for (const alloc of billAllocations) {
+                        await client.query(`INSERT INTO payment_bill_allocations (
+                organization_id, payout_id, bill_id, allocated_amount, created_at
+              ) VALUES ($1, $2, $3, $4, NOW())
+              ON CONFLICT (payout_id, bill_id) DO UPDATE SET allocated_amount = EXCLUDED.allocated_amount;`, [organizationId, payoutId, alloc.billId, alloc.amount]);
+                    }
                     const itemId = crypto.randomUUID();
                     await client.query(`INSERT INTO payment_batch_items (
               id, batch_id, payout_id, customer_id, amount, currency,
@@ -270,7 +399,7 @@ export class BatchService {
                         cust.deductionsAmount,
                         payableAmount,
                         cust.remainingBalance,
-                        JSON.stringify(cust),
+                        JSON.stringify({ ...cust, billAllocations, linkedBillId }),
                     ]);
                     batchItems.push({
                         itemId,
@@ -285,6 +414,8 @@ export class BatchService {
                         grossPayable: cust.grossMilkAmount,
                         deductions: cust.deductionsAmount,
                         remainingBalance: cust.remainingBalance,
+                        linkedBillId,
+                        billAllocations,
                     });
                     snapshotItems.push({
                         batchItemId: itemId,
@@ -303,6 +434,7 @@ export class BatchService {
                     currency: 'INR',
                     calculationSnapshotHash: snapshotHash,
                     beneficiaries: batchItems,
+                    excludedFarmers,
                     isIdempotentReplay: false,
                     createdAt: new Date().toISOString(),
                 };
@@ -615,9 +747,11 @@ export class BatchService {
             const processedItems = [];
             for (let idx = 0; idx < results.length; idx++) {
                 const itemResult = results[idx];
-                const itemRes = await client.query(`SELECT bi.*, cp.center_id, cp.currency, cp.payment_method, cp.bank_account_mask
+                const itemRes = await client.query(`SELECT bi.*, cp.center_id, cp.currency, cp.payment_method, cp.bank_account_mask,
+                  c.farmer_code
            FROM payment_batch_items bi
            JOIN customer_payouts cp ON cp.id = bi.payout_id
+           LEFT JOIN customers c ON c.id = bi.customer_id
            WHERE bi.id = $1 AND bi.batch_id = $2 AND cp.organization_id = $3
            FOR UPDATE OF bi, cp;`, [itemResult.itemId, batchId, organizationId]);
                 if (itemRes.rows.length === 0) {
@@ -630,7 +764,7 @@ export class BatchService {
                     if (itemResult.status === 'SETTLED') {
                         const utr = itemResult.beneficiaryReference ||
                             item.beneficiary_reference ||
-                            `BATCH-UTR-${batch.batch_number}`;
+                            `BATCH-UTR-${batch.batch_number}-${item.farmer_code || String(item.id).slice(0, 8)}`;
                         const settledAt = new Date();
                         const settlement = await payoutService.confirmPayoutInTransaction(client, item.payout_id, auth, organizationId, utr, settledAt);
                         await client.query(`UPDATE payment_batch_items

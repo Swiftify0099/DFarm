@@ -7,6 +7,7 @@ export interface ParticipationQueryClient {
 export interface ParticipationFilterOptions {
     organizationId: string;
     centerId?: string | null;
+    allowedCenterIds?: string[];
     businessDate?: string;
     fromDate?: string;
     toDate?: string;

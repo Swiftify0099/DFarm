@@ -482,6 +482,18 @@ export interface DairyBill {
   totalMilkVolumeLiters: number
   totalMilkAmount: number
   totalFeedDeduction: number
+  openingBalance?: number
+  closingBalance?: number
+  feedPurchasesDebit?: number
+  feedRepaymentCredits?: number
+  feedReturnCredits?: number
+  feedNetDebit?: number
+  advanceInstallmentDebit?: number
+  advancesDebit?: number
+  settledPayoutsAmount?: number
+  pendingPayoutReservations?: number
+  amountDueToDairy?: number
+  isNegativeBalance?: boolean
   otherAdjustments: number
   netPayableAmount: number
   amountPaid: number
@@ -977,11 +989,21 @@ export interface FarmerSettlementPreviewItem {
   grossMilkAmount: number
   milkQuantityLiters: number
   collectionCount: number
+  feedPurchaseDebits?: number
+  feedRepaymentCredits?: number
+  feedReturnCredits?: number
+  feedNetDebit?: number
+  advanceInstallmentDebits?: number
+  legacyAdvanceDebits?: number
   deductionsAmount: number
   adjustmentsCredit: number
   adjustmentsDebit: number
   alreadyPaidAmount: number
   pendingReservedAmount: number
+  closingBalance?: number
+  grossNetPayableAmount?: number
+  amountDueToDairy?: number
+  isNegativeBalance?: boolean
   netPayableAmount: number
   remainingBalance: number
 }

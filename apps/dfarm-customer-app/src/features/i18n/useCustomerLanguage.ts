@@ -4667,6 +4667,76 @@ const MESSAGES: Record<string, { en: string; mr: string; kn: string }> = {
   },
   memberDate7dShort: { en: '7 Days', mr: '७ दिवस', kn: '7 ದಿನ' },
   memberDate30dShort: { en: '30 Days', mr: '३० दिवस', kn: '30 ದಿನ' },
+  onbFaceSkipBtn: {
+    en: 'Skip for Now',
+    mr: 'आत्ता वगळा (नंतर नोंदवा)',
+    kn: 'ಈಗ ಬಿಟ್ಟುಬಿಡಿ (ನಂತರ ಸೇರಿಸಿ)',
+  },
+  onbFaceSkipHint: {
+    en: 'Face enrollment is optional. You can complete registration now and enroll later from Profile.',
+    mr: 'चेहरा नोंदणी ऐच्छिक आहे. तुम्ही आता नोंदणी पूर्ण करून नंतर प्रोफाइलमधून चेहरा नोंदवू शकता.',
+    kn: 'ಮುಖ ನೋಂದಣಿ ಐಚ್ಛಿಕವಾಗಿದೆ. ನೀವು ಈಗ ನೋಂದಣಿ ಪೂರ್ಣಗೊಳಿಸಿ ನಂತರ ಪ್ರೊಫೈಲ್‌ನಿಂದ ಸೇರಿಸಬಹುದು.',
+  },
+  onbFaceSkipSubmittingBtn: {
+    en: 'Submitting Registration...',
+    mr: 'नोंदणी पाठवत आहे...',
+    kn: 'ನೋಂದಣಿ ಸಲ್ಲಿಸಲಾಗುತ್ತಿದೆ...',
+  },
+  onbPendingBioSkippedVal: {
+    en: 'Skipped (Optional — enroll from Profile)',
+    mr: 'वगळले (ऐच्छिक — प्रोफाइलमधून नोंदवा)',
+    kn: 'ಬಿಟ್ಟುಬಿಡಲಾಗಿದೆ (ಐಚ್ಛಿಕ — ಪ್ರೊಫೈಲ್‌ನಿಂದ ಸೇರಿಸಿ)',
+  },
+  farmerHomeLatestBillTitle: {
+    en: 'Latest Bill Status',
+    mr: 'नवीनतम बिल स्थिती',
+    kn: 'ಇತ್ತೀಚಿನ ಬಿಲ್ ಸ್ಥಿತಿ',
+  },
+  farmerHomeNoBillsShort: {
+    en: 'No bill generated yet',
+    mr: 'अद्याप कोणतेही बिल तयार नाही',
+    kn: 'ಇನ್ನೂ ಯಾವುದೇ ಬಿಲ್ ರಚನೆಯಾಗಿಲ್ಲ',
+  },
+  commonLoadingText: {
+    en: 'Loading...',
+    mr: 'लोड होत आहे...',
+    kn: 'ಲೋಡ್ ಆಗುತ್ತಿದೆ...',
+  },
+  commonLoadErrorMsg: {
+    en: 'Could not load data from server. Please retry.',
+    mr: 'सर्व्हरवरून माहिती मिळू शकली नाही. कृपया पुन्हा प्रयत्न करा.',
+    kn: 'ಸರ್ವರ್‌ನಿಂದ ಡೇಟಾ ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.',
+  },
+  farmerBillsOpeningBal: {
+    en: 'Opening Balance',
+    mr: 'प्रारंभिक शिल्लक',
+    kn: 'ಆರಂಭಿಕ ಶಿಲ್ಕು',
+  },
+  farmerBillsClosingBal: {
+    en: 'Closing Balance',
+    mr: 'अखेरची शिल्लक',
+    kn: 'ಅಂತಿಮ ಶಿಲ್ಕು',
+  },
+  farmerBillsFeedRepayCredit: {
+    en: 'Feed Repayments (Credit)',
+    mr: 'पशुखाद्य परतफेड (जमा)',
+    kn: 'ಪಶು ಆಹಾರ ಮರುಪಾವತಿ (ಜಮಾ)',
+  },
+  farmerBillsFeedReturnCredit: {
+    en: 'Feed Returns (Credit)',
+    mr: 'पशुखाद्य परत (जमा)',
+    kn: 'ಪಶು ಆಹಾರ ವಾಪಸ್ (ಜಮಾ)',
+  },
+  farmerBillsAdvanceInstallment: {
+    en: 'Advance Installment Due',
+    mr: 'उचल हप्ता वजावट',
+    kn: 'ಮುಂಗಡ ಕಂತು ಕಡಿತ',
+  },
+  farmerBillsPriorPayouts: {
+    en: 'Previous Settled Payouts',
+    mr: 'मागील पूर्ण पेमेंट्स',
+    kn: 'ಹಿಂದಿನ ಪಾವತಿಸಿದ ಮೊತ್ತ',
+  },
 };
 
 export type TranslationKey = keyof typeof MESSAGES;

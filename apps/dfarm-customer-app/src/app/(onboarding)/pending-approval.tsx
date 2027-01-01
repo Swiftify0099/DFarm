@@ -36,7 +36,9 @@ export default function PendingApprovalScreen() {
     farmerName?: string;
     customerId?: string;
     mobileNumber?: string;
+    faceSkipped?: string;
   }>();
+  const faceSkipped = params.faceSkipped === 'true';
 
   const { status, isCheckingStatus, refetchStatus } = useRegistration({ enableStatusPolling: true });
 
@@ -270,7 +272,9 @@ export default function PendingApprovalScreen() {
                 <View style={styles.divider} />
                 <View style={styles.detailRow}>
                   <Text style={styles.detailLabel}>{t('onbPendingBioStatusLabel')}</Text>
-                  <Text style={styles.detailValue}>{t('onbPendingBioStatusVal')}</Text>
+                  <Text style={styles.detailValue}>
+                    {faceSkipped ? t('onbPendingBioSkippedVal') : t('onbPendingBioStatusVal')}
+                  </Text>
                 </View>
                 <View style={styles.divider} />
                 <View style={styles.detailRow}>

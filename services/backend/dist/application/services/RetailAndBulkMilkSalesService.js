@@ -19,6 +19,16 @@ function assertValidUuid(value, label, errorCode = 'INVALID_SALE') {
     }
     return value;
 }
+async function resolveDairyTimezoneInTx(tx, organizationId) {
+    try {
+        const res = await tx.query(`SELECT timezone FROM organizations WHERE id = $1 LIMIT 1;`, [organizationId]);
+        const tz = String(res.rows[0]?.timezone || '').trim();
+        return tz || DEFAULT_DAIRY_TIMEZONE;
+    }
+    catch {
+        return DEFAULT_DAIRY_TIMEZONE;
+    }
+}
 function appendCenterScopeFilter(columnExpr, centerId, centerIds, params, where, errorCode) {
     if (centerId) {
         assertValidUuid(centerId, 'centerId', errorCode);
@@ -481,7 +491,7 @@ export class RetailAndBulkMilkSalesService {
        LIMIT ${limit};`, params);
         return res.rows.map((r) => mapRetailSaleRow(r));
     }
-    async getRetailSaleDetail(organizationId, saleId) {
+    async getRetailSaleDetail(organizationId, saleId, actorInput) {
         assertValidUuid(saleId, 'saleId', 'INVALID_SALE');
         const db = await tenantDbManager.getStrictTenantDb(organizationId);
         const res = await db.query(`SELECT rms.*, dc.name AS center_name
@@ -491,6 +501,9 @@ export class RetailAndBulkMilkSalesService {
        LIMIT 1;`, [saleId, organizationId]);
         if (res.rows.length === 0) {
             throw new NotFoundError('Retail milk sale not found.', 'RETAIL_SALE_NOT_FOUND');
+        }
+        if (actorInput) {
+            await this.assertSalesActorInTx(db, organizationId, actorInput, res.rows[0].center_id, 'view retail milk sale');
         }
         const [itemsRes, payRes, retRes] = await Promise.all([
             db.query(`SELECT * FROM retail_milk_sale_items WHERE sale_id = $1 AND organization_id = $2 ORDER BY line_number ASC;`, [saleId, organizationId]),
@@ -860,10 +873,11 @@ export class RetailAndBulkMilkSalesService {
         const effectiveBlendedRate = resolvedItems.length === 1
             ? onlyItem.ratePerLiter
             : roundHalfUp(grossAmount / totalQty, 2);
-        const businessDate = input.businessDate || formatDateInTimeZone(new Date(), DEFAULT_DAIRY_TIMEZONE);
+        const dairyTz = await resolveDairyTimezoneInTx(tx, organizationId);
+        const businessDate = input.businessDate || formatDateInTimeZone(new Date(), dairyTz);
         const resolvedShift = input.shift ||
             (new Intl.DateTimeFormat('en-US', {
-                timeZone: DEFAULT_DAIRY_TIMEZONE,
+                timeZone: dairyTz,
                 hour: '2-digit',
                 hour12: false,
             }).format(new Date()) < '14'
@@ -1009,6 +1023,19 @@ export class RetailAndBulkMilkSalesService {
                 batchId: invOutcome.batchId,
                 movementId: invOutcome.movement.id,
             };
+        }
+        else {
+            const activeTankRes = await tx.query(`SELECT COUNT(*) AS cnt FROM milk_tanks WHERE organization_id = $1 AND center_id = $2 AND is_active = TRUE AND measurement_unit = 'LITERS';`, [organizationId, centerId]);
+            const activeTankCount = Number(activeTankRes.rows[0]?.cnt ?? 0);
+            if (activeTankCount > 0) {
+                const bypassReason = input.stockBypassReason?.trim() || '';
+                if (bypassReason.length < 5) {
+                    throw new BadRequestError('Active milk tanks are configured at this center. Select a sourceTankId or provide stockBypassReason (min 5 chars) for direct counter sale.', 'SOURCE_TANK_REQUIRED');
+                }
+                await tx.query(`INSERT INTO audit_logs (
+            organization_id, center_id, user_id, action, entity_type, entity_id, new_values
+          ) VALUES ($1, $2, $3, 'RETAIL_SALE_STOCK_BYPASS', 'RETAIL_MILK_SALE', $4, $5::jsonb);`, [organizationId, centerId, verifiedActor.userId, saleId, JSON.stringify({ saleCode, qty: totalQty, stockBypassReason: bypassReason })]);
+            }
         }
         const saleRes = await tx.query(`INSERT INTO retail_milk_sales (
         id, sale_code, invoice_number, receipt_number,
@@ -1209,7 +1236,8 @@ export class RetailAndBulkMilkSalesService {
             if (payPaise > remainingPaise) {
                 throw new ConflictError(`Payment ₹${fromPaiseBigInt(payPaise).toFixed(2)} exceeds remaining balance ₹${fromPaiseBigInt(remainingPaise).toFixed(2)}.`, 'INVALID_SALE');
             }
-            const paymentDate = input.paymentDate || formatDateInTimeZone(new Date(), DEFAULT_DAIRY_TIMEZONE);
+            const payTz = await resolveDairyTimezoneInTx(tx, organizationId);
+            const paymentDate = input.paymentDate || formatDateInTimeZone(new Date(), payTz);
             const receiptNumber = `RCP-${paymentDate.replace(/-/g, '')}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
             const payAmt = fromPaiseBigInt(payPaise);
             const cashRes = await tx.query(`INSERT INTO dairy_cash_bank_entries (
@@ -1412,7 +1440,8 @@ export class RetailAndBulkMilkSalesService {
             let paidPaiseAfter = paidPaiseBefore;
             let ledgerTxnId = null;
             let cashEntryId = null;
-            const returnNumber = `RET-${formatDateInTimeZone(new Date(), DEFAULT_DAIRY_TIMEZONE).replace(/-/g, '')}-${crypto
+            const retTz = await resolveDairyTimezoneInTx(tx, organizationId);
+            const returnNumber = `RET-${formatDateInTimeZone(new Date(), retTz).replace(/-/g, '')}-${crypto
                 .randomBytes(2)
                 .toString('hex')
                 .toUpperCase()}`;
@@ -1661,6 +1690,17 @@ export class RetailAndBulkMilkSalesService {
          VALUES ($1, $2, 'MILK_SALES_REVENUE', 'DEBIT', $3),
                 ($1, $4, 'CUSTOMER_PAYABLE', 'CREDIT', $3);`, [revTxnId, sale.center_id, revAmt, acct.id]);
         }
+        // Restore tank/batch stock if this retail sale deducted milk inventory
+        if (sale.source_movement_id) {
+            const movCheck = await tx.query(`SELECT is_reversed FROM milk_inventory_movements WHERE id = $1 AND organization_id = $2 LIMIT 1;`, [sale.source_movement_id, organizationId]);
+            if (movCheck.rows.length > 0 && !movCheck.rows[0].is_reversed) {
+                await milkInventoryService.reverseMovementInTx(tx, organizationId, verifiedActor, {
+                    movementId: sale.source_movement_id,
+                    reason: `Retail sale cancelled (${sale.sale_code}): ${input.reason}`,
+                    idempotencyKey: `REV-RMS-${saleId}`,
+                });
+            }
+        }
         const upd = await tx.query(`UPDATE retail_milk_sales
        SET net_amount = 0.00,
            paid_amount = 0.00,
@@ -1841,8 +1881,25 @@ export class RetailAndBulkMilkSalesService {
         const db = await tenantDbManager.getStrictTenantDb(organizationId);
         return db.withTransaction(async (tx) => {
             const verifiedActor = await this.assertSalesActorInTx(tx, organizationId, actorInput, null, 'create bulk milk buyer');
-            const code = input.buyerCode?.trim().toUpperCase() ||
-                `BUY-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+            const trimmedName = input.name.trim();
+            const explicitCode = input.buyerCode?.trim().toUpperCase() || null;
+            const trimmedPhone = input.phoneNumber?.trim() || null;
+            if (explicitCode) {
+                const dupCode = await tx.query(`SELECT * FROM bulk_milk_buyers WHERE organization_id = $1 AND UPPER(buyer_code) = $2 LIMIT 1;`, [organizationId, explicitCode]);
+                if (dupCode.rows.length > 0) {
+                    throw new ConflictError(`Bulk buyer code '${explicitCode}' already exists in this dairy.`, 'DUPLICATE_BULK_BUYER');
+                }
+            }
+            const dupMatch = await tx.query(`SELECT * FROM bulk_milk_buyers
+         WHERE organization_id = $1
+           AND LOWER(name) = LOWER($2)
+           AND buyer_type = $3
+           AND COALESCE(phone_number, '') = COALESCE($4, '')
+         LIMIT 1;`, [organizationId, trimmedName, input.buyerType, trimmedPhone]);
+            if (dupMatch.rows.length > 0) {
+                throw new ConflictError(`Bulk buyer '${trimmedName}' with matching type and phone already exists.`, 'DUPLICATE_BULK_BUYER');
+            }
+            const code = explicitCode || `BUY-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
             const res = await tx.query(`INSERT INTO bulk_milk_buyers (
           organization_id, buyer_code, name, buyer_type, contact_person,
           phone_number, email, address, gst_number,
@@ -2076,7 +2133,7 @@ export class RetailAndBulkMilkSalesService {
             outstandingReceivableAmount: fromPaiseBigInt(outstandingPaise),
         };
     }
-    async getBulkDispatchDetail(organizationId, dispatchId) {
+    async getBulkDispatchDetail(organizationId, dispatchId, actorInput) {
         assertValidUuid(dispatchId, 'dispatchId', 'INVALID_DISPATCH');
         const db = await tenantDbManager.getStrictTenantDb(organizationId);
         const res = await db.query(`SELECT bmd.*, bb.name AS buyer_name, bb.buyer_type, bb.buyer_code, bb.address AS buyer_address,
@@ -2088,6 +2145,9 @@ export class RetailAndBulkMilkSalesService {
        LIMIT 1;`, [dispatchId, organizationId]);
         if (res.rows.length === 0) {
             throw new NotFoundError('Bulk milk dispatch challan not found.', 'BULK_DISPATCH_NOT_FOUND');
+        }
+        if (actorInput) {
+            await this.assertSalesActorInTx(db, organizationId, actorInput, res.rows[0].center_id, 'view bulk milk dispatch');
         }
         const [settlements, history] = await Promise.all([
             db.query(`SELECT * FROM bulk_dispatch_settlements
@@ -2151,7 +2211,8 @@ export class RetailAndBulkMilkSalesService {
             if (!buyer.is_active) {
                 throw new BadRequestError('Cannot dispatch milk to a deactivated bulk buyer.', 'INVALID_DISPATCH');
             }
-            const dispatchDate = input.dispatchDate || formatDateInTimeZone(new Date(), DEFAULT_DAIRY_TIMEZONE);
+            const dispTz = await resolveDairyTimezoneInTx(tx, organizationId);
+            const dispatchDate = input.dispatchDate || formatDateInTimeZone(new Date(), dispTz);
             let resolvedRate = input.ratePerLiter ? roundHalfUp(Number(input.ratePerLiter), 2) : 0;
             let rateMode = input.dispatchRateMode || 'MANUAL';
             let agreementId = input.agreementId || null;
@@ -2233,6 +2294,19 @@ export class RetailAndBulkMilkSalesService {
                     batchId: invOutcome.batchId,
                     movementId: invOutcome.movement.id,
                 };
+            }
+            else if (initialStatus === 'DISPATCHED') {
+                const activeTankRes = await tx.query(`SELECT COUNT(*) AS cnt FROM milk_tanks WHERE organization_id = $1 AND center_id = $2 AND is_active = TRUE AND measurement_unit = 'LITERS';`, [organizationId, centerId]);
+                const activeTankCount = Number(activeTankRes.rows[0]?.cnt ?? 0);
+                if (activeTankCount > 0) {
+                    const bypassReason = input.stockBypassReason?.trim() || '';
+                    if (bypassReason.length < 5) {
+                        throw new BadRequestError('Active milk tanks are configured at this center. Select a sourceTankId or provide stockBypassReason (min 5 chars) for direct tanker dispatch.', 'SOURCE_TANK_REQUIRED');
+                    }
+                    await tx.query(`INSERT INTO audit_logs (
+              organization_id, center_id, user_id, action, entity_type, entity_id, new_values
+            ) VALUES ($1, $2, $3, 'BULK_DISPATCH_STOCK_BYPASS', 'BULK_MILK_DISPATCH', $4, $5::jsonb);`, [organizationId, centerId, verifiedActor.userId, dispatchId, JSON.stringify({ challanNumber, qty, stockBypassReason: bypassReason })]);
+                }
             }
             // Strict Phase 2A Rule: Pre-acceptance accepted_value and net_receivable_amount are ALWAYS 0.00!
             const ins = await tx.query(`INSERT INTO bulk_milk_dispatches (
@@ -2374,21 +2448,25 @@ export class RetailAndBulkMilkSalesService {
                 throw new BadRequestError('Accepted and rejected quantities must be non-negative.', 'INVALID_DISPATCH');
             }
             let shortage;
+            const dispatchedMlCheck = toMilliLiters(dispatched);
+            const acceptedMlCheck = toMilliLiters(accepted);
+            const rejectedMlCheck = toMilliLiters(rejected);
             if (input.shortageLiters !== undefined) {
                 shortage = roundHalfUp(Number(input.shortageLiters), 3);
                 if (!Number.isFinite(shortage) || shortage < 0) {
                     throw new BadRequestError('Shortage quantity must be non-negative.', 'INVALID_DISPATCH');
                 }
-                if (Math.abs(dispatched - accepted - rejected - shortage) > 0.001) {
+                const shortageMlCheck = toMilliLiters(shortage);
+                if (dispatchedMlCheck !== acceptedMlCheck + rejectedMlCheck + shortageMlCheck) {
                     throw new BadRequestError(`Quantity conservation violated: dispatched (${dispatched}) != accepted (${accepted}) + rejected (${rejected}) + shortage (${shortage}).`, 'INVALID_DISPATCH');
                 }
             }
             else {
-                const rawShortage = dispatched - accepted - rejected;
-                if (rawShortage < -0.001) {
+                const rawShortageMl = dispatchedMlCheck - acceptedMlCheck - rejectedMlCheck;
+                if (rawShortageMl < 0n) {
                     throw new BadRequestError(`Accepted (${accepted} L) + Rejected (${rejected} L) cannot exceed dispatched quantity (${dispatched} L).`, 'INVALID_DISPATCH');
                 }
-                shortage = roundHalfUp(Math.max(0, rawShortage), 3);
+                shortage = fromMilliLiters(rawShortageMl);
             }
             const rate = Number(d.rate_per_liter);
             const acceptedValue = multiplyDecimalHalfUp(accepted, rate, 2);
@@ -2516,7 +2594,8 @@ export class RetailAndBulkMilkSalesService {
             if (amountPaise > remainingPaise) {
                 throw new ConflictError(`Settlement ₹${fromPaiseBigInt(amountPaise).toFixed(2)} exceeds remaining receivable ₹${fromPaiseBigInt(remainingPaise).toFixed(2)}.`, 'SETTLEMENT_EXCEEDS_RECEIVABLE');
             }
-            const settlementDate = input.settlementDate || formatDateInTimeZone(new Date(), DEFAULT_DAIRY_TIMEZONE);
+            const setTz = await resolveDairyTimezoneInTx(tx, organizationId);
+            const settlementDate = input.settlementDate || formatDateInTimeZone(new Date(), setTz);
             const receiptNumber = `BSR-${settlementDate.replace(/-/g, '')}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
             const amount = fromPaiseBigInt(amountPaise);
             const cashRes = await tx.query(`INSERT INTO dairy_cash_bank_entries (
@@ -2612,6 +2691,17 @@ export class RetailAndBulkMilkSalesService {
             const activeSettles = await tx.query(`SELECT id FROM bulk_dispatch_settlements WHERE dispatch_id = $1 AND organization_id = $2 AND status = 'POSTED' LIMIT 1;`, [dispatchId, organizationId]);
             if (activeSettles.rows.length > 0) {
                 throw new ConflictError('Cannot cancel dispatch while posted settlement entries remain active.', 'INVALID_DISPATCH');
+            }
+            // Restore tank/batch stock if this dispatch deducted milk inventory
+            if (d.source_movement_id) {
+                const movCheck = await tx.query(`SELECT is_reversed FROM milk_inventory_movements WHERE id = $1 AND organization_id = $2 LIMIT 1;`, [d.source_movement_id, organizationId]);
+                if (movCheck.rows.length > 0 && !movCheck.rows[0].is_reversed) {
+                    await milkInventoryService.reverseMovementInTx(tx, organizationId, verifiedActor, {
+                        movementId: d.source_movement_id,
+                        reason: `Bulk dispatch cancelled (${d.challan_number}): ${input.reason}`,
+                        idempotencyKey: `REV-BMD-${dispatchId}`,
+                    });
+                }
             }
             const upd = await tx.query(`UPDATE bulk_milk_dispatches
          SET status = 'CANCELLED',

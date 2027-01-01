@@ -3,6 +3,8 @@ import { Router } from 'express';
 import { authenticate } from '../middleware/authenticate.js';
 import { requirePermission } from '../middleware/authorize.js';
 import { createStrictTenantMiddleware } from '../../modules/shared/strict-tenant-context.js';
+import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
+import { resolveStaffCenterScope } from '../middleware/centerScope.js';
 import { milkInventoryService, } from '../../application/services/MilkInventoryService.js';
 export const milkInventoryRoutes = Router();
 milkInventoryRoutes.use(authenticate);
@@ -19,11 +21,28 @@ function toActor(req) {
 function resolveOrgId(req) {
     return String(req.auth?.organizationId || req.user?.organizationId || '');
 }
+async function resolveInventoryReadScope(req, organizationId) {
+    const db = await tenantDbManager.getStrictTenantDb(organizationId);
+    const requestedCenterId = req.query['centerId']?.trim() || undefined;
+    const requestedAll = String(req.query['allCenters'] || '').toLowerCase() === 'true' ||
+        String(req.query['scope'] || '').toUpperCase() === 'ALL';
+    return resolveStaffCenterScope(req, {
+        organizationId,
+        db,
+        requestedCenterId,
+        requestedAll,
+        allowSuperAdmin: false,
+        requiredOrgPermissions: ['dispatch:read', 'dispatch:manage', 'sales:retail', 'sales:read', 'reports:dairy_read', 'collections:intake', 'billing:manage'],
+        requiredCenterPermissions: ['dispatch:read', 'dispatch:manage', 'sales:retail', 'sales:read', 'reports:dairy_read', 'collections:intake', 'billing:manage'],
+    });
+}
 milkInventoryRoutes.get('/tanks', requirePermission('dispatch:read', 'dispatch:manage', 'sales:retail', 'sales:read', 'reports:dairy_read', 'collections:intake'), async (req, res, next) => {
     try {
         const organizationId = resolveOrgId(req);
+        const scope = await resolveInventoryReadScope(req, organizationId);
         const tanks = await milkInventoryService.listTanks(organizationId, {
-            centerId: req.query['centerId'],
+            centerId: scope.effectiveCenterId ?? undefined,
+            allowedCenterIds: scope.isOrganizationWide ? undefined : scope.allowedCenterIds,
             unit: req.query['unit'],
             includeInactive: req.query['includeInactive'] === 'true',
         });
@@ -163,9 +182,12 @@ milkInventoryRoutes.post('/movements/:movementId/reverse', requirePermission('di
 });
 milkInventoryRoutes.get('/batches', requirePermission('dispatch:read', 'dispatch:manage', 'sales:retail', 'sales:read', 'reports:dairy_read'), async (req, res, next) => {
     try {
-        const batches = await milkInventoryService.listBatches(resolveOrgId(req), {
+        const organizationId = resolveOrgId(req);
+        const scope = await resolveInventoryReadScope(req, organizationId);
+        const batches = await milkInventoryService.listBatches(organizationId, {
             tankId: req.query['tankId'],
-            centerId: req.query['centerId'],
+            centerId: scope.effectiveCenterId ?? undefined,
+            allowedCenterIds: scope.isOrganizationWide ? undefined : scope.allowedCenterIds,
             qualityStatus: req.query['qualityStatus'],
             limit: req.query['limit'] ? Number(req.query['limit']) : undefined,
         });
@@ -177,9 +199,12 @@ milkInventoryRoutes.get('/batches', requirePermission('dispatch:read', 'dispatch
 });
 milkInventoryRoutes.get('/movements', requirePermission('dispatch:read', 'dispatch:manage', 'sales:retail', 'sales:read', 'reports:dairy_read'), async (req, res, next) => {
     try {
-        const movements = await milkInventoryService.listMovements(resolveOrgId(req), {
+        const organizationId = resolveOrgId(req);
+        const scope = await resolveInventoryReadScope(req, organizationId);
+        const movements = await milkInventoryService.listMovements(organizationId, {
             tankId: req.query['tankId'],
-            centerId: req.query['centerId'],
+            centerId: scope.effectiveCenterId ?? undefined,
+            allowedCenterIds: scope.isOrganizationWide ? undefined : scope.allowedCenterIds,
             movementType: req.query['movementType'],
             limit: req.query['limit'] ? Number(req.query['limit']) : undefined,
         });
@@ -191,7 +216,9 @@ milkInventoryRoutes.get('/movements', requirePermission('dispatch:read', 'dispat
 });
 milkInventoryRoutes.get('/reconciliation', requirePermission('dispatch:read', 'dispatch:manage', 'reports:dairy_read', 'billing:manage'), async (req, res, next) => {
     try {
-        const summary = await milkInventoryService.getReconciliationSummary(resolveOrgId(req), req.query['centerId']);
+        const organizationId = resolveOrgId(req);
+        const scope = await resolveInventoryReadScope(req, organizationId);
+        const summary = await milkInventoryService.getReconciliationSummary(organizationId, scope.effectiveCenterId ?? undefined, scope.isOrganizationWide ? undefined : scope.allowedCenterIds);
         res.json({ success: true, data: summary });
     }
     catch (err) {

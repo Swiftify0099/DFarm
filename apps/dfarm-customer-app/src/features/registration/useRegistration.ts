@@ -24,6 +24,7 @@ export interface CustomerRegistrationStatusInfo {
 
 export type CustomerRegistrationSubmission = CustomerRegistrationRequest & {
   idempotencyKey?: string;
+  skipFaceEnrollment?: boolean;
 };
 
 export function useRegistration(options?: { enableStatusPolling?: boolean }) {
@@ -33,7 +34,7 @@ export function useRegistration(options?: { enableStatusPolling?: boolean }) {
       data: CustomerRegistrationSubmission
     ): Promise<RegistrationResponse> => {
       const phone = data.mobileNumber || (await secureStorage.getPhoneNumber()) || undefined;
-      const { idempotencyKey, ...registrationData } = data;
+      const { idempotencyKey, skipFaceEnrollment, ...registrationData } = data;
       const payload = {
         ...registrationData,
         mobileNumber: phone,
@@ -52,11 +53,17 @@ export function useRegistration(options?: { enableStatusPolling?: boolean }) {
           : undefined
       );
       const result = response.data;
-      if (!result?.success || !result?.customerUuid || result.partialSuccess || result.biometricEnrolled === false) {
+      const requiresBiometrics = !skipFaceEnrollment && Boolean(data.faceTemplate);
+      if (
+        !result?.success ||
+        !result?.customerUuid ||
+        result.partialSuccess ||
+        (requiresBiometrics && result.biometricEnrolled === false)
+      ) {
         const err: any = new Error(
           result?.biometricError?.message ||
             result?.warning ||
-            'Backend did not confirm complete customer and biometric enrollment.'
+            'Backend did not confirm complete customer registration.'
         );
         err.code = result?.biometricError?.code || result?.code || 'BIOMETRIC_ENROLLMENT_INCOMPLETE';
         throw err;

@@ -9,6 +9,12 @@ import {
 } from '../../modules/payments/tenant-payment-context.js';
 import { realtimePublisher } from '../../infrastructure/realtime/RealtimeEventPublisher.js';
 import { advanceService } from '../../application/services/AdvanceService.js';
+import {
+  CanonicalFarmerAccountingService,
+  validateStrictBillingPeriodDates,
+  resolveDairyTimezone,
+} from '../../modules/billing/canonical-accounting.service.js';
+import { fromPaise, toPaiseHalfUp } from '@dfarm/shared-types';
 import { buildPdfReportBuffer } from '../../application/services/reporting/ReportPdfGenerator.js';
 import {
   formatReportCurrency,
@@ -21,7 +27,6 @@ import {
 
 const router = Router();
 const getBillsUseCase = new GetCustomerBillsUseCase();
-const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 function resolveBillOrgId(
   req: Request,
@@ -109,21 +114,33 @@ router.get('/', authenticate, authorizePermission('bills:view_own', 'billing:rea
         mb.last_payment_reference,
         mb.customer_id,
         mb.organization_id,
+        mb.opening_balance,
         mb.total_milk_weight,
         mb.gross_milk_amount,
         mb.feed_purchases_debit,
+        COALESCE(mb.feed_repayment_credits, 0.00) AS feed_repayment_credits,
+        COALESCE(mb.feed_return_credits, 0.00) AS feed_return_credits,
+        mb.advances_debit,
+        COALESCE(mb.advance_installment_debit, 0.00) AS advance_installment_debit,
+        mb.deductions_debit,
+        mb.bonus_credits_amount,
         mb.other_credits_amount,
         mb.other_debits_amount,
+        mb.total_credits,
         mb.total_debits,
         mb.settled_payouts_amount,
+        COALESCE(mb.pending_payout_reservations, 0.00) AS pending_payout_reservations,
         mb.closing_balance,
         mb.net_payable_amount,
+        COALESCE(mb.amount_due_to_dairy, GREATEST(0.00, -mb.closing_balance)) AS amount_due_to_dairy,
+        mb.is_negative_balance,
         mb.generated_at,
         mb.generated_by,
         mb.created_at,
         bp.period_name,
         bp.start_date,
         bp.end_date,
+        bp.cycle_type,
         c.farmer_code,
         c.full_name
       FROM monthly_bills mb
@@ -158,18 +175,32 @@ router.get('/', authenticate, authorizePermission('bills:view_own', 'billing:rea
       const periodStart = toIsoDateOnly(b.start_date) ?? '';
       const periodEnd = toIsoDateOnly(b.end_date) ?? '';
       const totalMilkWeight = Number(b.total_milk_weight ?? 0);
-      const grossMilkAmount = Number(b.gross_milk_amount ?? 0);
-      const feedPurchasesDebit = Number(b.feed_purchases_debit ?? 0);
-      const netPayableAmount = Number(b.net_payable_amount ?? 0);
-      const amountPaid = b.amount_paid != null ? Number(b.amount_paid) : 0;
-      const remainingPayable = b.remaining_payable != null
-        ? Number(b.remaining_payable)
-        : Math.max(0, netPayableAmount - amountPaid);
+      const openingBalancePaise = toPaiseHalfUp(Number(b.opening_balance ?? 0));
+      const grossMilkPaise = toPaiseHalfUp(Number(b.gross_milk_amount ?? 0));
+      const feedPurchasesPaise = toPaiseHalfUp(Number(b.feed_purchases_debit ?? 0));
+      const feedRepaymentPaise = toPaiseHalfUp(Number(b.feed_repayment_credits ?? 0));
+      const feedReturnPaise = toPaiseHalfUp(Number(b.feed_return_credits ?? 0));
+      const feedNetDebitPaise = feedPurchasesPaise - feedRepaymentPaise - feedReturnPaise;
+      const advanceInstallmentPaise = toPaiseHalfUp(Number(b.advance_installment_debit ?? 0));
+      const netPayablePaise = toPaiseHalfUp(Number(b.net_payable_amount ?? 0));
+      const closingBalancePaise = toPaiseHalfUp(Number(b.closing_balance ?? 0));
+      const amountDueToDairyPaise = toPaiseHalfUp(
+        Number(b.amount_due_to_dairy ?? Math.max(0, -Number(b.closing_balance ?? 0)))
+      );
+      const amountPaidPaise = b.amount_paid != null ? toPaiseHalfUp(Number(b.amount_paid)) : 0;
+      const remainingPayablePaise = b.remaining_payable != null
+        ? toPaiseHalfUp(Number(b.remaining_payable))
+        : Math.max(0, netPayablePaise - amountPaidPaise);
+      const netPayableAmount = fromPaise(netPayablePaise);
+      const amountPaid = fromPaise(amountPaidPaise);
+      const remainingPayable = fromPaise(remainingPayablePaise);
       const paymentStatus = String(
-        b.payment_status ?? (netPayableAmount <= 0 ? 'PAID' : amountPaid >= netPayableAmount ? 'PAID' : amountPaid > 0 ? 'PARTIALLY_PAID' : 'UNPAID')
+        b.payment_status ?? (netPayablePaise <= 0 ? 'PAID' : amountPaidPaise >= netPayablePaise ? 'PAID' : amountPaidPaise > 0 ? 'PARTIALLY_PAID' : 'UNPAID')
       );
       const billStatus = String(b.bill_status ?? 'GENERATED');
-      const otherAdjustments = Number(b.other_credits_amount ?? 0) - Number(b.other_debits_amount ?? 0);
+      const otherAdjustments = fromPaise(
+        toPaiseHalfUp(Number(b.other_credits_amount ?? 0)) - toPaiseHalfUp(Number(b.other_debits_amount ?? 0))
+      );
 
       return {
         id: b.id,
@@ -183,14 +214,30 @@ router.get('/', authenticate, authorizePermission('bills:view_own', 'billing:rea
         customerName: b.full_name ?? null,
         periodStart,
         periodEnd,
+        cycleType: b.cycle_type ?? null,
         cycleName: b.period_name ?? (periodStart && periodEnd ? `${periodStart} to ${periodEnd}` : 'Settlement Cycle'),
+        openingBalance: fromPaise(openingBalancePaise),
         totalMilkWeight,
-        grossMilkAmount,
-        feedPurchasesDebit,
-        totalDebits: Number(b.total_debits ?? feedPurchasesDebit),
+        grossMilkAmount: fromPaise(grossMilkPaise),
+        feedPurchasesDebit: fromPaise(feedPurchasesPaise),
+        feedRepaymentCredits: fromPaise(feedRepaymentPaise),
+        feedReturnCredits: fromPaise(feedReturnPaise),
+        feedNetDebit: fromPaise(feedNetDebitPaise),
+        advancesDebit: Number(b.advances_debit ?? 0),
+        advanceInstallmentDebit: fromPaise(advanceInstallmentPaise),
+        deductionsDebit: Number(b.deductions_debit ?? 0),
+        bonusCreditsAmount: Number(b.bonus_credits_amount ?? 0),
+        otherCreditsAmount: Number(b.other_credits_amount ?? 0),
+        otherDebitsAmount: Number(b.other_debits_amount ?? 0),
+        totalCredits: Number(b.total_credits ?? 0),
+        totalDebits: Number(b.total_debits ?? fromPaise(feedPurchasesPaise)),
         otherAdjustments,
+        closingBalance: fromPaise(closingBalancePaise),
         netPayableAmount,
+        amountDueToDairy: fromPaise(amountDueToDairyPaise),
+        isNegativeBalance: Boolean(b.is_negative_balance ?? closingBalancePaise < 0),
         settledPayoutsAmount: Number(b.settled_payouts_amount ?? 0),
+        pendingPayoutReservations: Number(b.pending_payout_reservations ?? 0),
         amountPaid,
         remainingPayable,
         outstandingBalance: remainingPayable,
@@ -270,19 +317,38 @@ router.get('/:billId', authenticate, authorizePermission('bills:view_own', 'bill
         periodStart,
         periodEnd,
         cycleName: b.period_name ?? (periodStart && periodEnd ? `${periodStart} to ${periodEnd}` : 'Settlement Cycle'),
+        openingBalance: Number(b.opening_balance ?? 0),
         totalMilkWeight: Number(b.total_milk_weight ?? 0),
         grossMilkAmount: Number(b.gross_milk_amount ?? 0),
         feedPurchasesDebit: Number(b.feed_purchases_debit ?? 0),
-        totalCredits: undefined,
+        feedRepaymentCredits: Number(b.feed_repayment_credits ?? 0),
+        feedReturnCredits: Number(b.feed_return_credits ?? 0),
+        feedNetDebit: fromPaise(
+          toPaiseHalfUp(Number(b.feed_purchases_debit ?? 0)) -
+          toPaiseHalfUp(Number(b.feed_repayment_credits ?? 0)) -
+          toPaiseHalfUp(Number(b.feed_return_credits ?? 0))
+        ),
+        totalCredits: Number(b.total_credits ?? 0),
         bonusCreditsAmount: Number(b.bonus_credits_amount ?? 0),
-        otherDebits: Number(b.advances_debit ?? 0) + Number(b.deductions_debit ?? 0) + Number(b.other_debits_amount ?? 0),
+        otherDebits: fromPaise(
+          toPaiseHalfUp(Number(b.advances_debit ?? 0)) +
+          toPaiseHalfUp(Number(b.advance_installment_debit ?? 0)) +
+          toPaiseHalfUp(Number(b.deductions_debit ?? 0)) +
+          toPaiseHalfUp(Number(b.other_debits_amount ?? 0))
+        ),
         advancesDebit: Number(b.advances_debit ?? 0),
+        advanceInstallmentDebit: Number(b.advance_installment_debit ?? 0),
         deductionsDebit: Number(b.deductions_debit ?? 0),
         otherCreditsAmount: Number(b.other_credits_amount ?? 0),
+        otherDebitsAmount: Number(b.other_debits_amount ?? 0),
         cancellationReason: b.cancellation_reason ?? null,
         totalDebits: Number(b.total_debits ?? 0),
+        closingBalance: Number(b.closing_balance ?? 0),
         netPayableAmount,
+        amountDueToDairy: Number(b.amount_due_to_dairy ?? Math.max(0, -Number(b.closing_balance ?? 0))),
+        isNegativeBalance: Boolean(b.is_negative_balance ?? Number(b.closing_balance ?? 0) < 0),
         settledPayoutsAmount: Number(b.settled_payouts_amount ?? 0),
+        pendingPayoutReservations: Number(b.pending_payout_reservations ?? 0),
         amountPaid,
         remainingPayable,
         paidAt: b.paid_at ? new Date(b.paid_at).toISOString() : null,
@@ -573,18 +639,23 @@ router.post('/generate', authenticate, authorizePermission('billing:manage'), as
       return;
     }
 
-    const effectiveStart = typeof periodStart === 'string' && periodStart.trim() ? periodStart.trim() : '2026-01-01';
-    const effectiveEnd = typeof periodEnd === 'string' && periodEnd.trim() ? periodEnd.trim() : '2026-12-31';
-    if (!ISO_DATE_RE.test(effectiveStart) || !ISO_DATE_RE.test(effectiveEnd) || effectiveStart > effectiveEnd) {
+    let effectiveStart: string;
+    let effectiveEnd: string;
+    try {
+      const validated = validateStrictBillingPeriodDates(periodStart, periodEnd);
+      effectiveStart = validated.periodStart;
+      effectiveEnd = validated.periodEnd;
+    } catch (dateErr: any) {
       res.status(400).json({
         success: false,
-        error: 'Valid YYYY-MM-DD periodStart and periodEnd with periodStart <= periodEnd are required.',
+        code: dateErr?.code || 'INVALID_BILLING_PERIOD_DATES',
+        error: dateErr?.message || 'Valid YYYY-MM-DD periodStart and periodEnd with periodStart <= periodEnd are required.',
       });
       return;
     }
 
     const tenantDb = await getStrictPaymentTenantDb(organizationId);
-    const billNumber = `BILL-${Date.now().toString().slice(-6)}`;
+    const shortBillNonce = Math.random().toString(36).slice(2, 6).toUpperCase();
 
     const outcome = await tenantDb.withTransaction(async (tx) => {
       // Resolve and lock customer inside tenant DB
@@ -608,6 +679,9 @@ router.post('/generate', authenticate, authorizePermission('billing:manage'), as
       if (!centerId) {
         return { ok: false, errorStatus: 400, error: 'Customer centerId could not be resolved' } as const;
       }
+
+      const cleanFarmerCode = String(customer.farmer_code || resolvedTenantCustomerId.slice(0, 8)).replace(/[^A-Za-z0-9]/g, '');
+      const billNumber = `BILL-${effectiveStart.replace(/-/g, '')}-${cleanFarmerCode}-${shortBillNonce}`;
 
       const allowedCycle = ['DAILY', 'TEN_DAY', 'FIFTEEN_DAY', 'CALENDAR_MONTH', 'CUSTOM_PERIOD'].includes(String(_cycleType || '').toUpperCase())
         ? String(_cycleType).toUpperCase()
@@ -650,70 +724,18 @@ router.post('/generate', authenticate, authorizePermission('billing:manage'), as
         } as const;
       }
 
-      // Sum non-reversed, non-cancelled collections for this customer inside tenant DB
-      const collRes = await tx.query(
-        `SELECT
-           COALESCE(SUM(net_weight), 0) AS total_weight,
-           COALESCE(SUM(total_amount), 0) AS total_amount,
-           COUNT(*)::int AS total_count,
-           COALESCE(SUM(CASE WHEN milk_category = 'COW' THEN net_weight ELSE 0 END), 0) AS cow_weight,
-           COALESCE(SUM(CASE WHEN milk_category = 'COW' THEN total_amount ELSE 0 END), 0) AS cow_amount,
-           COUNT(*) FILTER (WHERE milk_category = 'COW')::int AS cow_count,
-           COALESCE(SUM(CASE WHEN milk_category = 'BUFFALO' THEN net_weight ELSE 0 END), 0) AS buffalo_weight,
-           COALESCE(SUM(CASE WHEN milk_category = 'BUFFALO' THEN total_amount ELSE 0 END), 0) AS buffalo_amount,
-           COUNT(*) FILTER (WHERE milk_category = 'BUFFALO')::int AS buffalo_count
-         FROM milk_collections
-         WHERE customer_id = $1
-           AND business_date BETWEEN $2 AND $3
-           AND COALESCE(transaction_status, 'COMPLETED') NOT IN ('REVERSED', 'CANCELLED');`,
-        [resolvedTenantCustomerId, effectiveStart, effectiveEnd]
-      );
-      const collRow = collRes.rows[0] || {};
-      const totalWeight = Number(collRow.total_weight || 0);
-      const grossMilkPaise = Math.round((Number(collRow.total_amount || 0) + Number.EPSILON) * 100);
+      const dairyTimezone = await resolveDairyTimezone(tx, organizationId);
+      const canonical = await CanonicalFarmerAccountingService.calculateForFarmer(tx, {
+        organizationId,
+        customerId: resolvedTenantCustomerId,
+        centerId,
+        periodStart: effectiveStart,
+        periodEnd: effectiveEnd,
+        dairyTimezone,
+        includePendingInstallments: applyAdvanceRecovery !== false,
+      });
 
-      // Opening balance carried from before periodStart
-      const opBalRes = await tx.query(
-        `SELECT COALESCE(SUM(CASE WHEN direction = 'CREDIT' THEN amount ELSE -amount END), 0.00) AS opening_balance
-         FROM ledger_transactions
-         WHERE customer_id = $1
-           AND organization_id = $2
-           AND created_at::date < $3::date;`,
-        [resolvedTenantCustomerId, organizationId, effectiveStart]
-      );
-      const openingBalancePaise = Math.round((Number(opBalRes.rows[0]?.opening_balance || 0) + Number.EPSILON) * 100);
-
-      // Sum period debits, credits & settled payouts from immutable ledger_transactions
-      const ledgerPeriodRes = await tx.query(
-        `SELECT
-           COALESCE(SUM(CASE WHEN transaction_type = 'FEED_PURCHASE_DEBIT' THEN amount ELSE 0 END), 0) AS feed_debits,
-           COALESCE(SUM(CASE WHEN transaction_type IN ('ADVANCE_DEBIT', 'CUSTOMER_ADVANCE_DEBIT') THEN amount ELSE 0 END), 0) AS advance_debits,
-           COALESCE(SUM(CASE WHEN transaction_type IN ('DEDUCTION_DEBIT', 'AUTHORIZED_DEDUCTION_DEBIT', 'RETAIL_MILK_SALE_DEBIT', 'DAIRY_MILK_SALE_DEBIT') THEN amount ELSE 0 END), 0) AS deduction_debits,
-           COALESCE(SUM(CASE WHEN transaction_type IN ('LEDGER_ADJUSTMENT_DEBIT', 'APPROVED_ADJUSTMENT_DEBIT', 'ANNUAL_BONUS_REVERSAL_DEBIT') AND COALESCE(reference_entity, '') <> 'MILK_COLLECTION' THEN amount ELSE 0 END), 0) AS other_debits,
-           COALESCE(SUM(CASE WHEN transaction_type IN ('LEDGER_ADJUSTMENT_CREDIT', 'APPROVED_ADJUSTMENT_CREDIT', 'RETAIL_MILK_RETURN_CREDIT', 'RETAIL_MILK_PAYMENT_CREDIT', 'RETAIL_MILK_SALE_REVERSAL_CREDIT', 'ADVANCE_RECOVERY_CREDIT') AND COALESCE(reference_entity, '') <> 'MILK_COLLECTION' THEN amount ELSE 0 END), 0) AS other_credits,
-           COALESCE(SUM(CASE WHEN transaction_type IN ('CUSTOMER_INCENTIVE_CREDIT', 'ANNUAL_BONUS_CREDIT') THEN amount ELSE 0 END), 0) AS bonus_credits,
-           COALESCE(SUM(CASE WHEN transaction_type IN ('PAYMENT_PAYOUT_DEBIT', 'PAYOUT_SETTLEMENT_DEBIT') THEN amount ELSE 0 END), 0) AS settled_payouts
-         FROM ledger_transactions
-         WHERE customer_id = $1
-           AND organization_id = $2
-           AND created_at::date BETWEEN $3 AND $4;`,
-        [resolvedTenantCustomerId, organizationId, effectiveStart, effectiveEnd]
-      );
-      const lp = ledgerPeriodRes.rows[0] || {};
-      const feedDebitPaise = Math.round((Number(lp.feed_debits || 0) + Number.EPSILON) * 100);
-      const advanceDebitPaise = Math.round((Number(lp.advance_debits || 0) + Number.EPSILON) * 100);
-      const deductionDebitPaise = Math.round((Number(lp.deduction_debits || 0) + Number.EPSILON) * 100);
-      const otherDebitPaise = Math.round((Number(lp.other_debits || 0) + Number.EPSILON) * 100);
-      const bonusCreditsPaise = Math.round((Number(lp.bonus_credits || 0) + Number.EPSILON) * 100);
-      const otherCreditsPaise = Math.round((Number(lp.other_credits || 0) + Number.EPSILON) * 100) + bonusCreditsPaise;
-      const settledPayoutsPaise = Math.round((Number(lp.settled_payouts || 0) + Number.EPSILON) * 100);
-
-      const totalCreditsPaise = grossMilkPaise + otherCreditsPaise;
-      const totalDebitsPaise = feedDebitPaise + advanceDebitPaise + deductionDebitPaise + otherDebitPaise;
-      const closingBalancePaise = openingBalancePaise + totalCreditsPaise - totalDebitsPaise - settledPayoutsPaise;
-      const netPayablePaise = Math.max(0, closingBalancePaise);
-
-      const initialPaymentStatus = netPayablePaise <= 0 ? 'PAID' : 'UNPAID';
+      const initialPaymentStatus = canonical.netPayablePaise <= 0 ? 'PAID' : 'UNPAID';
       const billRes = await tx.query(
         `INSERT INTO monthly_bills (
           billing_period_id, customer_id, center_id, organization_id, bill_number, bill_status,
@@ -723,20 +745,24 @@ router.post('/generate', authenticate, authorizePermission('billing:manage'), as
           total_buffalo_milk_weight, total_buffalo_milk_amount, buffalo_collections_count,
           total_milk_collections_count, total_milk_weight, gross_milk_amount,
           bonus_credits_amount, other_credits_amount, total_credits,
-          feed_purchases_debit, advances_debit, deductions_debit, other_debits_amount, total_debits,
-          settled_payouts_amount, closing_balance, net_payable_amount, is_negative_balance,
+          feed_purchases_debit, feed_repayment_credits, feed_return_credits,
+          advances_debit, advance_installment_debit, deductions_debit, other_debits_amount, total_debits,
+          settled_payouts_amount, pending_payout_reservations,
+          closing_balance, net_payable_amount, amount_due_to_dairy, is_negative_balance,
           generated_at, generated_by
          ) VALUES (
           $1, $2, $3, $4, $5, 'GENERATED',
           $6, 0, $7,
-          $29,
-          $8, $9, $10,
-          $11, $12, $13,
-          $14, $15, $16,
-          $30, $17, $18,
-          $19, $20, $21, $22, $23,
-          $24, $25, $26, $27,
-          NOW(), $28
+          $8,
+          $9, $10, $11,
+          $12, $13, $14,
+          $15, $16, $17,
+          $18, $19, $20,
+          $21, $22, $23,
+          $24, $25, $26, $27, $28,
+          $29, $30,
+          $31, $32, $33, $34,
+          NOW(), $35
          ) RETURNING id;`,
         [
           billingPeriodId,
@@ -745,85 +771,115 @@ router.post('/generate', authenticate, authorizePermission('billing:manage'), as
           organizationId,
           billNumber,
           initialPaymentStatus,
-          netPayablePaise / 100,
-          Number(collRow.cow_weight || 0),
-          Number(collRow.cow_amount || 0),
-          Number(collRow.cow_count || 0),
-          Number(collRow.buffalo_weight || 0),
-          Number(collRow.buffalo_amount || 0),
-          Number(collRow.buffalo_count || 0),
-          Number(collRow.total_count || 0),
-          totalWeight,
-          grossMilkPaise / 100,
-          otherCreditsPaise / 100,
-          totalCreditsPaise / 100,
-          feedDebitPaise / 100,
-          advanceDebitPaise / 100,
-          deductionDebitPaise / 100,
-          otherDebitPaise / 100,
-          totalDebitsPaise / 100,
-          settledPayoutsPaise / 100,
-          closingBalancePaise / 100,
-          netPayablePaise / 100,
-          closingBalancePaise < 0,
+          canonical.netPayable,
+          canonical.openingBalance,
+          canonical.cowWeight,
+          canonical.cowAmount,
+          canonical.cowCount,
+          canonical.buffaloWeight,
+          canonical.buffaloAmount,
+          canonical.buffaloCount,
+          canonical.collectionCount,
+          canonical.milkQuantity,
+          canonical.milkCollectionCredits,
+          canonical.bonusCredits,
+          canonical.otherCredits,
+          canonical.totalCredits,
+          canonical.feedPurchaseDebits,
+          canonical.feedRepaymentCredits,
+          canonical.feedReturnCredits,
+          canonical.legacyAdvanceDebits,
+          canonical.advanceInstallmentDebits,
+          canonical.otherAuthorizedDebits,
+          canonical.otherDebits,
+          canonical.totalDebits,
+          canonical.settledPayouts,
+          canonical.pendingPayoutReservations,
+          canonical.closingBalance,
+          canonical.netPayable,
+          canonical.amountDueToDairy,
+          canonical.isNegativeBalance,
           req.user?.userId || null,
-          openingBalancePaise / 100,
-          bonusCreditsPaise / 100,
         ]
       );
       const createdBillId = billRes.rows[0].id as string;
 
-      // Recover active MONTHLY_BILL_DEDUCTION advances tracked for this farmer (without double-debiting ledger)
+      // Mark any unbilled customer_deductions rows applied to this bill
+      for (const dedId of canonical.unbilledDeductionIds) {
+        await tx.query(
+          `UPDATE customer_deductions SET is_applied_to_bill = TRUE, applied_bill_id = $1 WHERE id = $2;`,
+          [createdBillId, dedId]
+        );
+      }
+
+      const actorCtx = {
+        userId: req.user!.userId,
+        role: req.user!.role,
+        actorType: req.user!.actorType,
+        centerId: req.user!.centerId,
+        centerIds: req.user!.centerIds,
+      };
+
+      // A. Recover scheduled due INSTALLMENT_SCHEDULE advance installments (already included in canonical totalDebits & netPayable!)
+      const postedInstallmentItems: Array<{ refId: string; date: string; amount: number; desc: string }> = [];
+      if (applyAdvanceRecovery !== false) {
+        for (const inst of canonical.pendingDueInstallments) {
+          const recOut = await advanceService.recoverInstallmentForBillInTransaction(
+            tx,
+            organizationId,
+            inst.id,
+            actorCtx,
+            {
+              billId: createdBillId,
+              billNumber,
+              businessDate: inst.dueDate,
+              idempotencyKey: `BILL-INST-REC-${createdBillId}-${inst.id}`,
+            }
+          );
+          postedInstallmentItems.push({
+            refId: recOut.ledgerTransactionId,
+            date: inst.dueDate,
+            amount: recOut.amount,
+            desc: `Advance installment #${inst.installmentNumber} (${inst.advanceNumber || inst.advanceId.slice(0, 8)})`,
+          });
+        }
+      }
+
+      // B. Backward-compatible recovery tracker for LEGACY_FULL_PRINCIPAL_DEBIT MONTHLY_BILL_DEDUCTION advances
+      //    (does NOT double-debit CUSTOMER_PAYABLE — principal was already debited at disbursement!)
       if (applyAdvanceRecovery !== false && (advanceRecoveryAmount == null || Number(advanceRecoveryAmount) > 0)) {
-        const activeAdvs = await tx.query(
+        const activeLegacyAdvs = await tx.query(
           `SELECT id, outstanding_amount, recovery_type FROM customer_advances
            WHERE customer_id = $1 AND organization_id = $2
              AND status = 'ACTIVE' AND outstanding_amount > 0
+             AND COALESCE(accounting_mode, 'LEGACY_FULL_PRINCIPAL_DEBIT') = 'LEGACY_FULL_PRINCIPAL_DEBIT'
              AND recovery_type IN ('MONTHLY_BILL_DEDUCTION', 'INSTALLMENTS')
            ORDER BY advance_date ASC FOR UPDATE;`,
           [resolvedTenantCustomerId, organizationId]
         );
-        let budget = advanceRecoveryAmount != null
-          ? Number(advanceRecoveryAmount)
-          : netPayablePaise / 100;
-        for (const adv of activeAdvs.rows) {
-          if (budget <= 0) break;
-          const recoverAmt = Math.min(budget, Number(adv.outstanding_amount || 0));
-          if (recoverAmt > 0) {
-            await advanceService.recoverAdvanceInTransaction(tx, organizationId, adv.id, {
-              userId: req.user!.userId,
-              role: req.user!.role,
-              actorType: req.user!.actorType,
-              centerId: req.user!.centerId,
-              centerIds: req.user!.centerIds,
-            }, {
-              amount: recoverAmt,
+        let budgetPaise = advanceRecoveryAmount != null
+          ? toPaiseHalfUp(Number(advanceRecoveryAmount))
+          : canonical.netPayablePaise;
+        for (const adv of activeLegacyAdvs.rows) {
+          if (budgetPaise <= 0) break;
+          const outPaise = toPaiseHalfUp(Number(adv.outstanding_amount || 0));
+          const recoverPaise = Math.min(budgetPaise, outPaise);
+          if (recoverPaise > 0) {
+            await advanceService.recoverAdvanceInTransaction(tx, organizationId, adv.id, actorCtx, {
+              amount: fromPaise(recoverPaise),
               recoveryMode: 'BILL_DEDUCTION',
               referenceBillId: createdBillId,
               referenceNumber: billNumber,
               notes: `Auto-recovered during bill ${billNumber} (${effectiveStart} to ${effectiveEnd})`,
               idempotencyKey: `BILL-ADV-REC-${createdBillId}-${adv.id}`,
             });
-            budget -= recoverAmt;
+            budgetPaise -= recoverPaise;
           }
         }
       }
 
       // Populate date-wise itemized milk collection statements
-      const milkItemsRes = await tx.query(
-        `SELECT id, business_date, shift_type, milk_category, net_weight,
-                COALESCE(measurement_unit, CASE WHEN pricing_unit = 'PER_LITER' THEN 'LITERS' ELSE 'KG' END) AS measurement_unit,
-                fat_percentage, snf_percentage, applied_rate_per_unit, total_amount
-         FROM milk_collections
-         WHERE customer_id = $1
-           AND business_date BETWEEN $2 AND $3
-           AND COALESCE(transaction_status, 'COMPLETED') NOT IN ('REVERSED', 'CANCELLED')
-         ORDER BY business_date ASC, created_at ASC;`,
-        [resolvedTenantCustomerId, effectiveStart, effectiveEnd]
-      );
-      for (const mc of milkItemsRes.rows) {
-        const unit = mc.measurement_unit === 'LITERS' ? 'LITERS' : 'KG';
-        const itemDate = toIsoDateOnly(mc.business_date) ?? effectiveStart;
+      for (const mc of canonical.milkCollections) {
         await tx.query(
           `INSERT INTO monthly_bill_items (
             bill_id, item_type, reference_id, item_date, shift_type, milk_category,
@@ -837,51 +893,22 @@ router.post('/generate', authenticate, authorizePermission('billing:manage'), as
           [
             createdBillId,
             mc.id,
-            itemDate,
-            mc.shift_type || null,
-            mc.milk_category || null,
-            Number(mc.net_weight ?? 0),
-            unit,
-            mc.fat_percentage != null ? Number(mc.fat_percentage) : null,
-            mc.snf_percentage != null ? Number(mc.snf_percentage) : null,
-            mc.applied_rate_per_unit != null ? Number(mc.applied_rate_per_unit) : null,
-            Number(mc.total_amount ?? 0),
-            `${mc.milk_category || 'Milk'} collection (${itemDate})`,
+            mc.businessDate,
+            mc.shiftType,
+            mc.milkCategory,
+            mc.netWeight,
+            mc.measurementUnit,
+            mc.fatPercentage,
+            mc.snfPercentage,
+            mc.appliedRatePerUnit,
+            mc.amount,
+            `${mc.milkCategory} Milk collection (${mc.businessDate})`,
           ]
         );
       }
 
-      // Populate non-milk ledger debits/credits for complete date-wise itemized accountability
-      const ledgerItemsRes = await tx.query(
-        `SELECT id, transaction_type, amount, description, created_at
-         FROM ledger_transactions
-         WHERE customer_id = $1
-           AND organization_id = $2
-           AND created_at::date BETWEEN $3 AND $4
-           AND COALESCE(reference_entity, '') <> 'MILK_COLLECTION'
-           AND transaction_type IN (
-             'FEED_PURCHASE_DEBIT', 'ADVANCE_DEBIT', 'CUSTOMER_ADVANCE_DEBIT',
-             'DEDUCTION_DEBIT', 'AUTHORIZED_DEDUCTION_DEBIT',
-             'LEDGER_ADJUSTMENT_DEBIT', 'APPROVED_ADJUSTMENT_DEBIT', 'RETAIL_MILK_SALE_DEBIT', 'DAIRY_MILK_SALE_DEBIT',
-             'ANNUAL_BONUS_REVERSAL_DEBIT',
-             'LEDGER_ADJUSTMENT_CREDIT', 'APPROVED_ADJUSTMENT_CREDIT', 'CUSTOMER_INCENTIVE_CREDIT', 'ANNUAL_BONUS_CREDIT',
-             'RETAIL_MILK_RETURN_CREDIT', 'RETAIL_MILK_PAYMENT_CREDIT', 'RETAIL_MILK_SALE_REVERSAL_CREDIT', 'ADVANCE_RECOVERY_CREDIT',
-             'PAYMENT_PAYOUT_DEBIT', 'PAYOUT_SETTLEMENT_DEBIT'
-           )
-         ORDER BY created_at ASC;`,
-        [resolvedTenantCustomerId, organizationId, effectiveStart, effectiveEnd]
-      );
-      for (const lt of ledgerItemsRes.rows) {
-        const txType = String(lt.transaction_type || '');
-        const itemType =
-          txType === 'FEED_PURCHASE_DEBIT' ? 'FEED_PURCHASE' :
-          txType.includes('ADVANCE') ? 'ADVANCE_RECOVERY' :
-          txType.includes('DEDUCTION') || txType.includes('MILK_SALE') ? 'DEDUCTION' :
-          txType.includes('PAYOUT') ? 'SETTLED_PAYMENT' :
-          txType === 'CUSTOMER_INCENTIVE_CREDIT' || txType === 'ANNUAL_BONUS_CREDIT' ? 'INCENTIVE_CREDIT' :
-          'LEDGER_ADJUSTMENT';
-        const direction =
-          txType.endsWith('_CREDIT') ? 'CREDIT' : 'DEBIT';
+      // Populate itemized non-milk ledger items (including FEED_PURCHASE, FEED_REPAYMENT, FEED_RETURN, etc.)
+      for (const lt of canonical.ledgerLineItems) {
         await tx.query(
           `INSERT INTO monthly_bill_items (
             bill_id, item_type, reference_id, item_date, quantity, measurement_unit,
@@ -892,19 +919,34 @@ router.post('/generate', authenticate, authorizePermission('billing:manage'), as
           );`,
           [
             createdBillId,
-            itemType,
+            lt.billItemType,
             lt.id,
-            toIsoDateOnly(lt.created_at) ?? effectiveStart,
-            Number(lt.amount ?? 0),
-            direction,
-            lt.description || itemType,
+            lt.businessDate,
+            lt.amount,
+            lt.direction,
+            lt.description,
           ]
+        );
+      }
+
+      // Populate scheduled advance installment line items posted atomically with this bill
+      for (const instItem of postedInstallmentItems) {
+        await tx.query(
+          `INSERT INTO monthly_bill_items (
+            bill_id, item_type, reference_id, item_date, quantity, measurement_unit,
+            amount, direction, description
+          ) VALUES (
+            $1, 'ADVANCE_RECOVERY', $2, $3, 1, 'COUNT',
+            $4, 'DEBIT', $5
+          );`,
+          [createdBillId, instItem.refId, instItem.date, instItem.amount, instItem.desc]
         );
       }
 
       return {
         ok: true,
         id: createdBillId,
+        billNumber,
         centerId,
         customerCode: (customer.farmer_code as string) || null,
         customerName: customer.full_name as string,
@@ -915,12 +957,31 @@ router.post('/generate', authenticate, authorizePermission('billing:manage'), as
         billStatus: 'GENERATED',
         paymentStatus: initialPaymentStatus,
         amountPaid: 0,
-        remainingPayable: netPayablePaise / 100,
-        totalMilkWeight: totalWeight,
-        grossMilkAmount: grossMilkPaise / 100,
-        feedPurchasesDebit: feedDebitPaise / 100,
-        totalDebits: totalDebitsPaise / 100,
-        netPayableAmount: netPayablePaise / 100,
+        remainingPayable: canonical.netPayable,
+        openingBalance: canonical.openingBalance,
+        totalMilkWeight: canonical.milkQuantity,
+        grossMilkAmount: canonical.milkCollectionCredits,
+        feedPurchasesDebit: canonical.feedPurchaseDebits,
+        feedRepaymentCredits: canonical.feedRepaymentCredits,
+        feedReturnCredits: canonical.feedReturnCredits,
+        feedNetDebit: canonical.feedNetDebit,
+        advancesDebit: canonical.legacyAdvanceDebits,
+        advanceInstallmentDebit: canonical.advanceInstallmentDebits,
+        bonusCreditsAmount: canonical.bonusCredits,
+        otherCreditsAmount: canonical.otherCredits,
+        otherDebitsAmount: canonical.otherDebits,
+        settledPayoutsAmount: canonical.settledPayouts,
+        pendingPayoutReservations: canonical.pendingPayoutReservations,
+        totalCredits: canonical.totalCredits,
+        totalDebits: canonical.totalDebits,
+        closingBalance: canonical.closingBalance,
+        netPayableAmount: canonical.netPayable,
+        amountDueToDairy: canonical.amountDueToDairy,
+        isNegativeBalance: canonical.isNegativeBalance,
+        reconciliationErrors: canonical.reconciliationErrors,
+        warnings: canonical.warnings,
+        sourceCollectionIds: canonical.sourceCollectionIds,
+        sourceLedgerTransactionIds: canonical.sourceLedgerTransactionIds,
       } as const;
     });
 
@@ -942,7 +1003,7 @@ router.post('/generate', authenticate, authorizePermission('billing:manage'), as
         publishedAt: new Date().toISOString(),
         payload: {
           billId: outcome.id,
-          billNumber,
+          billNumber: outcome.billNumber,
           customerId: outcome.customerId,
           totalMilkWeight: outcome.totalMilkWeight,
           netPayableAmount: outcome.netPayableAmount,
@@ -952,11 +1013,11 @@ router.post('/generate', authenticate, authorizePermission('billing:manage'), as
 
     res.status(201).json({
       success: true,
-      message: `Bill ${billNumber} generated for ${outcome.customerName}`,
+      message: `Bill ${outcome.billNumber} generated for ${outcome.customerName}`,
       data: {
         id: outcome.id,
         dairyId: organizationId,
-        billNumber,
+        billNumber: outcome.billNumber,
         billStatus: outcome.billStatus,
         paymentStatus: outcome.paymentStatus,
         status: outcome.paymentStatus === 'PAID' ? 'PAID' : outcome.billStatus,
@@ -966,13 +1027,32 @@ router.post('/generate', authenticate, authorizePermission('billing:manage'), as
         periodStart: outcome.periodStart,
         periodEnd: outcome.periodEnd,
         cycleName: outcome.cycleName,
+        openingBalance: outcome.openingBalance,
         totalMilkWeight: outcome.totalMilkWeight,
         grossMilkAmount: outcome.grossMilkAmount,
         feedPurchasesDebit: outcome.feedPurchasesDebit,
+        feedRepaymentCredits: outcome.feedRepaymentCredits,
+        feedReturnCredits: outcome.feedReturnCredits,
+        feedNetDebit: outcome.feedNetDebit,
+        advancesDebit: outcome.advancesDebit,
+        advanceInstallmentDebit: outcome.advanceInstallmentDebit,
+        bonusCreditsAmount: outcome.bonusCreditsAmount,
+        otherCreditsAmount: outcome.otherCreditsAmount,
+        otherDebitsAmount: outcome.otherDebitsAmount,
+        settledPayoutsAmount: outcome.settledPayoutsAmount,
+        pendingPayoutReservations: outcome.pendingPayoutReservations,
+        totalCredits: outcome.totalCredits,
         totalDebits: outcome.totalDebits,
+        closingBalance: outcome.closingBalance,
         netPayableAmount: outcome.netPayableAmount,
+        amountDueToDairy: outcome.amountDueToDairy,
+        isNegativeBalance: outcome.isNegativeBalance,
         amountPaid: outcome.amountPaid,
         remainingPayable: outcome.remainingPayable,
+        reconciliationErrors: outcome.reconciliationErrors,
+        warnings: outcome.warnings,
+        sourceCollectionIds: outcome.sourceCollectionIds,
+        sourceLedgerTransactionIds: outcome.sourceLedgerTransactionIds,
         generatedAt: new Date().toISOString(),
       },
     });

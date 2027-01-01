@@ -1,7 +1,11 @@
 import { describe, it, before } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import { formatDateInTimeZone, DEFAULT_DAIRY_TIMEZONE } from '@dfarm/shared-types';
 import { api as http, seedIsolatedDairyTenant, seedApprovedFarmer, tokenService } from './test-harness.mjs';
+
+const TODAY_IST = formatDateInTimeZone(new Date(), DEFAULT_DAIRY_TIMEZONE);
+const PNL_TO_DATE = TODAY_IST > '2026-12-31' ? TODAY_IST : '2026-12-31';
 
 async function api(method, path, { token, headers = {}, body } = {}) {
   const m = method.toLowerCase();
@@ -485,7 +489,7 @@ describe('D3 — Milk Tank/Batch Inventory, Feed Adjustments & Complete P&L Reco
     assert.equal(feedRecon.body.data.allReconciled, true);
 
     // 2. P&L before expenses or payroll must honestly report PARTIAL
-    const partialPnl = await api('get', '/api/v1/reports/profit-loss?fromDate=2026-03-01&toDate=2026-12-31', {
+    const partialPnl = await api('get', `/api/v1/reports/profit-loss?fromDate=2026-03-01&toDate=${PNL_TO_DATE}`, {
       token: ownerA.token,
     });
     assert.equal(partialPnl.status, 200);
@@ -559,7 +563,7 @@ describe('D3 — Milk Tank/Batch Inventory, Feed Adjustments & Complete P&L Reco
     await api('post', `/api/v1/payroll/${runId}/finalize`, { token: ownerA.token, body: { notes: 'Finalized for P&L' } });
 
     // 4. Complete P&L Verification
-    const completePnl = await api('get', '/api/v1/reports/profit-loss?fromDate=2026-03-01&toDate=2026-12-31', {
+    const completePnl = await api('get', `/api/v1/reports/profit-loss?fromDate=2026-03-01&toDate=${PNL_TO_DATE}`, {
       token: ownerA.token,
     });
     assert.equal(completePnl.status, 200);

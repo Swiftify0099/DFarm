@@ -1,1 +1,1 @@
-{"version":3,"file":"buyer-orders.routes.d.ts","sourceRoot":"","sources":["../../../src/presentation/routes/buyer-orders.routes.ts"],"names":[],"mappings":"AAcA,QAAA,MAAM,MAAM,4CAAW,CAAC;AA+QxB,eAAO,MAAM,iBAAiB,4CAAS,CAAC;AACxC,eAAe,MAAM,CAAC"}
+{"version":3,"file":"buyer-orders.routes.d.ts","sourceRoot":"","sources":["../../../src/presentation/routes/buyer-orders.routes.ts"],"names":[],"mappings":"AAcA,QAAA,MAAM,MAAM,4CAAW,CAAC;AA+TxB,eAAO,MAAM,iBAAiB,4CAAS,CAAC;AACxC,eAAe,MAAM,CAAC"}

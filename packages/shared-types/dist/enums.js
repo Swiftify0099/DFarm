@@ -120,9 +120,12 @@ export var LedgerTransactionType;
     LedgerTransactionType["LEDGER_ADJUSTMENT_CREDIT"] = "LEDGER_ADJUSTMENT_CREDIT";
     LedgerTransactionType["OPENING_BALANCE_CREDIT"] = "OPENING_BALANCE_CREDIT";
     LedgerTransactionType["ADVANCE_RECOVERY_CREDIT"] = "ADVANCE_RECOVERY_CREDIT";
+    LedgerTransactionType["FEED_REPAYMENT_CREDIT"] = "FEED_REPAYMENT_CREDIT";
+    LedgerTransactionType["FEED_RETURN_CREDIT"] = "FEED_RETURN_CREDIT";
     // Debits
     LedgerTransactionType["CUSTOMER_ADVANCE_DEBIT"] = "CUSTOMER_ADVANCE_DEBIT";
     LedgerTransactionType["ADVANCE_DEBIT"] = "ADVANCE_DEBIT";
+    LedgerTransactionType["ADVANCE_INSTALLMENT_DEBIT"] = "ADVANCE_INSTALLMENT_DEBIT";
     LedgerTransactionType["FEED_PURCHASE_DEBIT"] = "FEED_PURCHASE_DEBIT";
     LedgerTransactionType["AUTHORIZED_DEDUCTION_DEBIT"] = "AUTHORIZED_DEDUCTION_DEBIT";
     LedgerTransactionType["DEDUCTION_DEBIT"] = "DEDUCTION_DEBIT";
@@ -333,6 +336,7 @@ export var SalaryPaymentStatus;
 // Phase 13: Billing Enums
 export var BillingCycleType;
 (function (BillingCycleType) {
+    BillingCycleType["DAILY"] = "DAILY";
     BillingCycleType["CALENDAR_MONTH"] = "CALENDAR_MONTH";
     BillingCycleType["TEN_DAY"] = "TEN_DAY";
     BillingCycleType["FIFTEEN_DAY"] = "FIFTEEN_DAY";
@@ -364,12 +368,26 @@ export var BillItemType;
 (function (BillItemType) {
     BillItemType["MILK_COLLECTION"] = "MILK_COLLECTION";
     BillItemType["FEED_PURCHASE"] = "FEED_PURCHASE";
+    BillItemType["FEED_REPAYMENT"] = "FEED_REPAYMENT";
+    BillItemType["FEED_RETURN"] = "FEED_RETURN";
     BillItemType["ADVANCE_RECOVERY"] = "ADVANCE_RECOVERY";
     BillItemType["DEDUCTION"] = "DEDUCTION";
     BillItemType["SETTLED_PAYMENT"] = "SETTLED_PAYMENT";
     BillItemType["INCENTIVE_CREDIT"] = "INCENTIVE_CREDIT";
     BillItemType["LEDGER_ADJUSTMENT"] = "LEDGER_ADJUSTMENT";
 })(BillItemType || (BillItemType = {}));
+export var AdvanceAccountingMode;
+(function (AdvanceAccountingMode) {
+    AdvanceAccountingMode["LEGACY_FULL_PRINCIPAL_DEBIT"] = "LEGACY_FULL_PRINCIPAL_DEBIT";
+    AdvanceAccountingMode["INSTALLMENT_SCHEDULE"] = "INSTALLMENT_SCHEDULE";
+})(AdvanceAccountingMode || (AdvanceAccountingMode = {}));
+export var AdvanceInstallmentStatus;
+(function (AdvanceInstallmentStatus) {
+    AdvanceInstallmentStatus["DUE"] = "DUE";
+    AdvanceInstallmentStatus["RECOVERED"] = "RECOVERED";
+    AdvanceInstallmentStatus["REVERSED"] = "REVERSED";
+    AdvanceInstallmentStatus["WAIVED"] = "WAIVED";
+})(AdvanceInstallmentStatus || (AdvanceInstallmentStatus = {}));
 // Phase 15: Payment Enums
 export var PaymentDirection;
 (function (PaymentDirection) {

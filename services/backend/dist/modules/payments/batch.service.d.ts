@@ -40,6 +40,7 @@ export declare class BatchService {
         currency?: undefined;
         calculationSnapshotHash?: undefined;
         beneficiaries?: undefined;
+        excludedFarmers?: undefined;
         createdAt?: undefined;
     } | {
         batchId: `${string}-${string}-${string}-${string}-${string}`;
@@ -50,6 +51,14 @@ export declare class BatchService {
         currency: string;
         calculationSnapshotHash: any;
         beneficiaries: any[];
+        excludedFarmers: {
+            customerId: string;
+            farmerCode: string;
+            fullName: string;
+            closingBalance: number;
+            netPayableAmount: number;
+            reason: string;
+        }[];
         isIdempotentReplay: boolean;
         createdAt: string;
     }>;

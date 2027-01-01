@@ -101,6 +101,7 @@ export function normalizeLedgerEntry(raw: any): CustomerLedgerEntry {
     raw.type === 'MILK_CREDIT' ||
     raw.direction === 'CREDIT' ||
     raw.transactionType === 'MILK_COLLECTION' ||
+    raw.transactionType === 'MILK_COLLECTION_CREDIT' ||
     Number(raw.creditAmount) > 0;
   const amount = Math.abs(Number(raw.amount ?? 0));
   const creditAmount = Number(raw.creditAmount ?? (isCredit ? amount : 0));
@@ -139,20 +140,38 @@ export function normalizeLedgerEntry(raw: any): CustomerLedgerEntry {
   } else if (
     rawTxnType === 'ADVANCE_DEBIT' ||
     rawTxnType === 'CUSTOMER_ADVANCE_DEBIT' ||
+    rawTxnType === 'ADVANCE_INSTALLMENT_DEBIT' ||
     sourceRef === 'CUSTOMER_ADVANCE' ||
+    sourceRef === 'ADVANCE_INSTALLMENT' ||
     raw.type === 'CASH_ADVANCE_DEBIT'
   ) {
     type = 'CASH_ADVANCE_DEBIT';
   } else if (
     sourceRef === 'MANUAL_ADJUSTMENT' ||
     sourceRef === 'CUSTOMER_DEDUCTION' ||
+    sourceRef === 'ADVANCE_RECOVERY' ||
+    sourceRef === 'OPENING_BALANCE' ||
     rawTxnType.includes('ADJUSTMENT') ||
     rawTxnType.includes('DEDUCTION') ||
     rawTxnType === 'COLLECTION_REVERSAL_DEBIT' ||
+    rawTxnType === 'ADVANCE_RECOVERY_CREDIT' ||
+    rawTxnType === 'ADVANCE_RECOVERY_REVERSAL_DEBIT' ||
+    rawTxnType === 'PAYOUT_REVERSAL_CREDIT' ||
+    rawTxnType === 'BILL_REVERSAL_CREDIT' ||
+    rawTxnType === 'BILL_REVERSAL_DEBIT' ||
+    rawTxnType === 'OPENING_BALANCE_CREDIT' ||
+    rawTxnType === 'OPENING_BALANCE_DEBIT' ||
+    rawTxnType === 'CUSTOMER_INCENTIVE_CREDIT' ||
+    rawTxnType === 'ANNUAL_BONUS_CREDIT' ||
+    rawTxnType === 'ANNUAL_BONUS_REVERSAL_DEBIT' ||
+    rawTxnType === 'RETAIL_MILK_RETURN_CREDIT' ||
+    rawTxnType === 'RETAIL_MILK_PAYMENT_CREDIT' ||
+    rawTxnType === 'RETAIL_MILK_SALE_REVERSAL_CREDIT' ||
+    rawTxnType === 'CUSTOMER_RECEIPT_CREDIT' ||
     raw.type === 'ADJUSTMENT'
   ) {
     type = 'ADJUSTMENT';
-  } else if (rawTxnType === 'MILK_COLLECTION' || rawTxnType === 'MILK_COLLECTION_CREDIT' || isCredit) {
+  } else if (rawTxnType === 'MILK_COLLECTION' || rawTxnType === 'MILK_COLLECTION_CREDIT' || raw.type === 'MILK_CREDIT') {
     type = 'MILK_CREDIT';
   } else if (
     rawTxnType === 'FEED_PURCHASE' ||
@@ -198,27 +217,70 @@ export function normalizeLedgerEntry(raw: any): CustomerLedgerEntry {
 export function normalizeBillStatement(raw: any): BillStatement {
   if (!raw) return raw;
 
+  const openingBalance = Number(raw.openingBalance ?? raw.opening_balance ?? 0);
   const grossMilkAmount = Number(
     raw.grossMilkAmount ?? raw.grossAmount ?? raw.gross_milk_amount ?? 0
   );
+  const feedPurchasesDebit = Number(
+    raw.feedPurchasesDebit ?? raw.feed_purchases_debit ?? raw.feedDeductions ?? 0
+  );
+  const feedRepaymentCredits = Number(
+    raw.feedRepaymentCredits ?? raw.feed_repayment_credits ?? 0
+  );
+  const feedReturnCredits = Number(
+    raw.feedReturnCredits ?? raw.feed_return_credits ?? 0
+  );
+  const feedNetDebit = Number(
+    raw.feedNetDebit ??
+      raw.feed_net_debit ??
+      Math.round((feedPurchasesDebit - feedRepaymentCredits - feedReturnCredits) * 100) / 100
+  );
   const feedDeductions = Number(
-    raw.feedDeductions ?? raw.feed_purchases_debit ?? 0
+    raw.feedNetDebit ??
+      raw.feed_net_debit ??
+      (raw.feedRepaymentCredits !== undefined || raw.feedReturnCredits !== undefined
+        ? feedNetDebit
+        : raw.feedDeductions ?? raw.feed_purchases_debit ?? 0)
+  );
+  const advanceInstallmentDebit = Number(
+    raw.advanceInstallmentDebit ?? raw.advance_installment_debit ?? 0
   );
   const otherDeductions = Number(
     raw.otherDeductions ??
       raw.other_debits_amount ??
-      (raw.advances_debit !== undefined || raw.deductions_debit !== undefined
-        ? Number(raw.advances_debit ?? 0) + Number(raw.deductions_debit ?? 0)
+      (raw.advances_debit !== undefined ||
+      raw.advance_installment_debit !== undefined ||
+      raw.deductions_debit !== undefined
+        ? Number(raw.advances_debit ?? 0) +
+          Number(raw.advance_installment_debit ?? 0) +
+          Number(raw.deductions_debit ?? 0)
         : raw.feedDeductions === undefined &&
           raw.feed_purchases_debit === undefined &&
           raw.deductionsAmount !== undefined
         ? raw.deductionsAmount
         : 0)
   );
+  const settledPayoutsAmount = Number(
+    raw.settledPayoutsAmount ?? raw.settled_payouts_amount ?? 0
+  );
+  const pendingPayoutReservations = Number(
+    raw.pendingPayoutReservations ?? raw.pending_payout_reservations ?? 0
+  );
+  const closingBalance = Number(
+    raw.closingBalance ??
+      raw.closing_balance ??
+      (openingBalance + grossMilkAmount - feedDeductions - otherDeductions - settledPayoutsAmount)
+  );
   const netPayableAmount = Number(
     raw.netPayableAmount ??
       raw.net_payable_amount ??
-      grossMilkAmount - feedDeductions - otherDeductions
+      Math.max(0, closingBalance)
+  );
+  const amountDueToDairy = Number(
+    raw.amountDueToDairy ?? raw.amount_due_to_dairy ?? Math.max(0, -closingBalance)
+  );
+  const isNegativeBalance = Boolean(
+    raw.isNegativeBalance ?? raw.is_negative_balance ?? closingBalance < 0
   );
   const amountPaid = Number(raw.amountPaid ?? raw.amount_paid ?? 0);
   const remainingPayable = Number(
@@ -285,6 +347,12 @@ export function normalizeBillStatement(raw: any): BillStatement {
         measurementUnit: String(it.measurementUnit || it.measurement_unit || 'KG'),
         fatPercentage: it.fatPercentage != null ? Number(it.fatPercentage) : null,
         snfPercentage: it.snfPercentage != null ? Number(it.snfPercentage) : null,
+        clrDensity:
+          it.clrDensity != null
+            ? Number(it.clrDensity)
+            : it.clr_density != null
+            ? Number(it.clr_density)
+            : null,
         ratePerUnit: it.ratePerUnit != null ? Number(it.ratePerUnit) : null,
         amount: Number(it.amount ?? 0),
         direction: String(it.direction || 'CREDIT').toUpperCase() === 'DEBIT' ? ('DEBIT' as const) : ('CREDIT' as const),
@@ -300,11 +368,22 @@ export function normalizeBillStatement(raw: any): BillStatement {
     cycleStartDate,
     cycleEndDate,
     cycleLabel: String(raw.cycleLabel || `Cycle (${cycleStartDate} - ${cycleEndDate})`),
+    openingBalance,
     totalLiters,
     grossMilkAmount,
+    feedPurchasesDebit,
+    feedRepaymentCredits,
+    feedReturnCredits,
+    feedNetDebit,
     feedDeductions,
+    advanceInstallmentDebit,
     otherDeductions,
+    settledPayoutsAmount,
+    pendingPayoutReservations,
+    closingBalance,
     netPayableAmount,
+    amountDueToDairy,
+    isNegativeBalance,
     amountPaid,
     remainingPayable,
     billStatus,

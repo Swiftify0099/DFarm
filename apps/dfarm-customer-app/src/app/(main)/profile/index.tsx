@@ -68,7 +68,7 @@ export default function ProfileScreen() {
   });
 
   const ticketDetailQuery = useQuery({
-    queryKey: ['customer-support-ticket', selectedTicket?.id],
+    queryKey: ['customer-support-ticket', session?.dairyId, session?.customerId, selectedTicket?.id],
     queryFn: () => customerOperationsService.getSupportTicketDetail(selectedTicket!.id),
     enabled: Boolean(selectedTicket?.id),
   });
@@ -107,7 +107,7 @@ export default function ProfileScreen() {
     },
     onSuccess: async () => {
       setReplyText('');
-      await queryClient.invalidateQueries({ queryKey: ['customer-support-ticket', selectedTicket?.id] });
+      await queryClient.invalidateQueries({ queryKey: ['customer-support-ticket', session?.dairyId, session?.customerId, selectedTicket?.id] });
     },
   });
 

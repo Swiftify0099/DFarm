@@ -173,26 +173,48 @@ export class BuyerPaymentService {
     }
 
     if (params.outcome === 'CAPTURED') {
-      await db.query(
-        `UPDATE buyer_payment_transactions SET status = 'PAID', provider_payment_ref = $1, verified_at = NOW(), updated_at = NOW() WHERE id = $2;`,
-        [params.providerPaymentRef || null, tx.id]
-      );
-      await db.query(
-        `UPDATE buyer_payment_allocations SET allocation_status = 'PAID', updated_at = NOW() WHERE payment_transaction_id = $1;`,
-        [tx.id]
-      );
-      await db.query(
-        `UPDATE buyer_checkouts SET payment_status = 'PAID', checkout_status = 'PLACED', updated_at = NOW() WHERE id = $1;`,
-        [checkout.id]
-      );
-      await db.query(
-        `UPDATE buyer_seller_orders
-         SET payment_status = 'PAID',
-             order_status = CASE WHEN order_status = 'PENDING_PAYMENT' THEN 'PLACED' ELSE order_status END,
-             updated_at = NOW()
-         WHERE checkout_id = $1;`,
-        [checkout.id]
-      );
+      // Guard against regressing already finalized states & commit inventory reservations atomically
+      // so the expired-reservation scheduler can NEVER release stock for a PAID order.
+      await db.withTransaction(async (client: any) => {
+        await client.query(
+          `UPDATE buyer_payment_transactions
+           SET status = 'PAID', provider_payment_ref = $1, verified_at = NOW(), updated_at = NOW()
+           WHERE id = $2;`,
+          [params.providerPaymentRef || null, tx.id]
+        );
+        await client.query(
+          `UPDATE buyer_payment_allocations
+           SET allocation_status = 'PAID', updated_at = NOW()
+           WHERE payment_transaction_id = $1;`,
+          [tx.id]
+        );
+        await client.query(
+          `UPDATE buyer_checkouts
+           SET payment_status = 'PAID', checkout_status = 'PLACED', updated_at = NOW()
+           WHERE id = $1;`,
+          [checkout.id]
+        );
+        const ordRes = await client.query(
+          `UPDATE buyer_seller_orders
+           SET payment_status = 'PAID',
+               order_status = CASE WHEN order_status = 'PENDING_PAYMENT' THEN 'PLACED' ELSE order_status END,
+               updated_at = NOW()
+           WHERE checkout_id = $1
+           RETURNING id;`,
+          [checkout.id]
+        );
+        for (const ord of ordRes.rows) {
+          await client.query(
+            `UPDATE buyer_inventory_reservations
+             SET status = 'COMMITTED',
+                 committed_at = COALESCE(committed_at, NOW()),
+                 expires_at = NULL,
+                 updated_at = NOW()
+             WHERE seller_order_id = $1 AND status = 'RESERVED';`,
+            [ord.id]
+          );
+        }
+      });
       await buyerNotificationService.emit({
         dedupeKey: `pay-paid:${tx.id}`,
         recipientType: 'BUYER',
@@ -202,14 +224,32 @@ export class BuyerPaymentService {
         message: `Payment verified for checkout ${checkout.checkout_ref}.`,
       });
     } else {
-      await db.query(
-        `UPDATE buyer_payment_transactions SET status = 'FAILED', updated_at = NOW() WHERE id = $1;`,
-        [tx.id]
-      );
-      await db.query(
-        `UPDATE buyer_checkouts SET payment_status = 'FAILED', checkout_status = 'PAYMENT_FAILED', updated_at = NOW() WHERE id = $1;`,
-        [checkout.id]
-      );
+      // Never overwrite an already PAID transaction/checkout with a delayed FAILED webhook
+      if (String(tx.status).toUpperCase() === 'PAID' || String(checkout.payment_status).toUpperCase() === 'PAID') {
+        await db.query(
+          `UPDATE buyer_webhook_events SET processing_status = 'IGNORED_AFTER_PAID' WHERE provider = $1 AND event_id = $2;`,
+          [providerKey, params.eventId]
+        );
+        return { duplicate: false, status: 'IGNORED_AFTER_PAID', checkoutId: checkout.id };
+      }
+      await db.withTransaction(async (client: any) => {
+        await client.query(
+          `UPDATE buyer_payment_transactions SET status = 'FAILED', updated_at = NOW() WHERE id = $1 AND status <> 'PAID';`,
+          [tx.id]
+        );
+        await client.query(
+          `UPDATE buyer_payment_allocations SET allocation_status = 'FAILED', updated_at = NOW() WHERE payment_transaction_id = $1 AND allocation_status <> 'PAID';`,
+          [tx.id]
+        );
+        await client.query(
+          `UPDATE buyer_checkouts SET payment_status = 'FAILED', checkout_status = 'PAYMENT_FAILED', updated_at = NOW() WHERE id = $1 AND payment_status <> 'PAID';`,
+          [checkout.id]
+        );
+        await client.query(
+          `UPDATE buyer_seller_orders SET payment_status = 'FAILED', updated_at = NOW() WHERE checkout_id = $1 AND payment_status <> 'PAID';`,
+          [checkout.id]
+        );
+      });
       await buyerNotificationService.emit({
         dedupeKey: `pay-failed:${tx.id}`,
         recipientType: 'BUYER',
