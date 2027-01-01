@@ -96,6 +96,8 @@ export const MIGRATION_MANIFEST = [
     { version: '086', filename: '086_buyer_orders_payments_subscriptions.sql', target: MigrationTarget.CONTROL_PLANE, description: 'Additive control-plane Buyer checkout, multi-seller orders, delivery policies, atomic reservations, payment transactions/allocations, webhook replay guard, refunds, subscriptions, and notification outbox with service_role-only RLS' },
     { version: '087', filename: '087_central_store_category_images.sql', target: MigrationTarget.CONTROL_PLANE, description: 'Additive control-plane category image storage metadata columns on central_store_categories for Super Admin-managed product categories' },
     { version: '088', filename: '088_canonical_billing_and_advance_installments.sql', target: MigrationTarget.TENANT_OPERATIONAL, description: 'Canonical billing breakdown columns, DAILY cycle guard, feed repayment/return bill item types, and customer_advance_installments schedule & advance_receivable_entries double-entry journal' },
+    { version: '089', filename: '089_buyer_stock_compensation_and_movement_idempotency.sql', target: MigrationTarget.CONTROL_PLANE, description: 'Additive control-plane durable buyer_stock_compensation_jobs outbox, append-only compensation audit events, and central_store_stock_movements idempotency_key unique index' },
+    { version: '090', filename: '090_dairy_store_stock_movement_idempotency.sql', target: MigrationTarget.TENANT_OPERATIONAL, description: 'Additive tenant-operational idempotency_key column and org-scoped unique index on dairy_store_stock_movements preventing duplicate stock compensation movements' },
 ];
 export const MIGRATION_FILES = MIGRATION_MANIFEST
     .filter(m => m.target !== MigrationTarget.MANUAL_REVIEW_REQUIRED)

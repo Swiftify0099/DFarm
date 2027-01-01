@@ -115,71 +115,150 @@ export class BuyerPaymentService {
       return { duplicate: true, status: 'DUPLICATE_IGNORED' };
     }
 
+    const newEventRowId = crypto.randomUUID();
     const insEvt = await db.query(
-      `INSERT INTO buyer_webhook_events (provider, event_id, event_type, payload_sha256, processing_status)
-       VALUES ($1, $2, $3, $4, 'RECEIVED')
+      `INSERT INTO buyer_webhook_events (id, provider, event_id, event_type, payload_sha256, processing_status)
+       VALUES ($1, $2, $3, $4, $5, 'RECEIVED')
        ON CONFLICT (provider, event_id) DO NOTHING
        RETURNING id;`,
-      [providerKey, params.eventId, params.eventType, payloadSha]
+      [newEventRowId, providerKey, params.eventId, params.eventType, payloadSha]
     );
-    if (insEvt.rows.length === 0) {
+    // Guard against both PG17 (0 rows on conflict) and pg-mem (returns existing row on DO NOTHING RETURNING)
+    if (insEvt.rows.length === 0 || String(insEvt.rows[0].id) !== newEventRowId) {
       return { duplicate: true, status: 'DUPLICATE_IGNORED' };
     }
 
     const txRes = await db.query(
-      `SELECT * FROM buyer_payment_transactions WHERE provider_order_ref = $1 LIMIT 1;`,
+      `SELECT id, checkout_id, currency, amount FROM buyer_payment_transactions WHERE provider_order_ref = $1 LIMIT 1;`,
       [params.providerOrderRef]
     );
     if (txRes.rows.length === 0) {
       await db.query(
         `UPDATE buyer_webhook_events SET processing_status = 'UNMATCHED' WHERE provider = $1 AND event_id = $2;`,
-        [params.provider.toUpperCase(), params.eventId]
+        [providerKey, params.eventId]
       );
       throw new NotFoundError('Referenced payment transaction not found.', 'PAYMENT_TX_NOT_FOUND');
     }
-    const tx = txRes.rows[0];
+    const txRef = txRes.rows[0];
 
-    if (String(params.currency || '').toUpperCase() !== String(tx.currency || 'INR').toUpperCase()) {
+    if (String(params.currency || '').toUpperCase() !== String(txRef.currency || 'INR').toUpperCase()) {
       throw new BadRequestError('Webhook currency mismatch.', 'PAYMENT_CURRENCY_MISMATCH');
     }
-    if (Math.abs(roundHalfUp(Number(params.amount), 2) - roundHalfUp(Number(tx.amount), 2)) > 0.01) {
+    if (Math.abs(roundHalfUp(Number(params.amount), 2) - roundHalfUp(Number(txRef.amount), 2)) > 0.01) {
       throw new BadRequestError('Webhook amount mismatch.', 'PAYMENT_AMOUNT_MISMATCH');
     }
 
-    const chkRes = await db.query(`SELECT * FROM buyer_checkouts WHERE id = $1 LIMIT 1;`, [tx.checkout_id]);
-    const checkout = chkRes.rows[0];
-    if (!checkout) {
-      throw new NotFoundError('Parent checkout not found.', 'CHECKOUT_NOT_FOUND');
-    }
-
-    // Refuse late payment resurrection on already cancelled / expired checkouts
-    const ordStatusesRes = await db.query(
-      `SELECT order_status FROM buyer_seller_orders WHERE checkout_id = $1;`,
-      [checkout.id]
-    );
-    const allOrdersCancelled =
-      ordStatusesRes.rows.length > 0 &&
-      ordStatusesRes.rows.every((r: any) => r.order_status === 'CANCELLED' || r.order_status === 'REJECTED');
-    if (params.outcome === 'CAPTURED' && (checkout.checkout_status === 'CANCELLED' || allOrdersCancelled)) {
-      await db.query(
-        `UPDATE buyer_webhook_events SET processing_status = 'LATE_AFTER_EXPIRY' WHERE provider = $1 AND event_id = $2;`,
-        [params.provider.toUpperCase(), params.eventId]
+    // Canonical lock order matching expiry & cancellation paths to eliminate R1 payment-vs-expiry races
+    // and prevent deadlocks: buyer_checkouts -> buyer_payment_transactions -> buyer_seller_orders -> buyer_inventory_reservations.
+    const outcome = await db.withTransaction(async (client: any) => {
+      const chkRes = await client.query(
+        `SELECT * FROM buyer_checkouts WHERE id = $1 LIMIT 1 FOR UPDATE;`,
+        [txRef.checkout_id]
       );
-      await db.query(
-        `UPDATE buyer_payment_transactions SET status = 'REFUND_PENDING', provider_payment_ref = $1, updated_at = NOW() WHERE id = $2;`,
-        [params.providerPaymentRef || null, tx.id]
-      );
-      return { duplicate: false, status: 'LATE_PAYMENT_NEEDS_REFUND', checkoutId: checkout.id };
-    }
+      const checkout = chkRes.rows[0];
+      if (!checkout) {
+        throw new NotFoundError('Parent checkout not found.', 'CHECKOUT_NOT_FOUND');
+      }
 
-    if (params.outcome === 'CAPTURED') {
-      // Guard against regressing already finalized states & commit inventory reservations atomically
-      // so the expired-reservation scheduler can NEVER release stock for a PAID order.
-      await db.withTransaction(async (client: any) => {
+      const lockedTxRes = await client.query(
+        `SELECT * FROM buyer_payment_transactions WHERE id = $1 LIMIT 1 FOR UPDATE;`,
+        [txRef.id]
+      );
+      const tx = lockedTxRes.rows[0];
+      if (!tx) {
+        throw new NotFoundError('Referenced payment transaction not found.', 'PAYMENT_TX_NOT_FOUND');
+      }
+
+      const ordRes = await client.query(
+        `SELECT * FROM buyer_seller_orders WHERE checkout_id = $1 ORDER BY id ASC FOR UPDATE;`,
+        [checkout.id]
+      );
+      const orders: any[] = ordRes.rows;
+
+      const allReservations: any[] = [];
+      for (const ord of orders) {
+        const resvRes = await client.query(
+          `SELECT * FROM buyer_inventory_reservations WHERE seller_order_id = $1 ORDER BY id ASC FOR UPDATE;`,
+          [ord.id]
+        );
+        for (const r of resvRes.rows) {
+          allReservations.push(r);
+        }
+      }
+
+      const allOrdersCancelled =
+        orders.length > 0 &&
+        orders.every((r: any) => r.order_status === 'CANCELLED' || r.order_status === 'REJECTED');
+      const anyOrderCancelled =
+        orders.some((r: any) => r.order_status === 'CANCELLED' || r.order_status === 'REJECTED');
+      const hasReleasedReservation = allReservations.some(
+        (r: any) => r.status === 'RELEASED' || r.status === 'EXPIRED'
+      );
+
+      if (params.outcome === 'CAPTURED') {
+        const txStatus = String(tx.status).toUpperCase();
+        if (txStatus === 'PAID') {
+          await client.query(
+            `UPDATE buyer_webhook_events SET processing_status = 'ALREADY_PAID' WHERE provider = $1 AND event_id = $2;`,
+            [providerKey, params.eventId]
+          );
+          return {
+            status: 'ALREADY_PAID' as const,
+            checkoutId: String(checkout.id),
+            checkoutRef: String(checkout.checkout_ref),
+            buyerMembershipId: String(checkout.buyer_membership_id),
+            txId: String(tx.id),
+            notify: false,
+          };
+        }
+        if (txStatus === 'REFUND_PENDING' || txStatus === 'REFUNDED') {
+          await client.query(
+            `UPDATE buyer_webhook_events SET processing_status = 'LATE_AFTER_EXPIRY' WHERE provider = $1 AND event_id = $2;`,
+            [providerKey, params.eventId]
+          );
+          return {
+            status: 'LATE_PAYMENT_NEEDS_REFUND' as const,
+            checkoutId: String(checkout.id),
+            checkoutRef: String(checkout.checkout_ref),
+            buyerMembershipId: String(checkout.buyer_membership_id),
+            txId: String(tx.id),
+            notify: false,
+          };
+        }
+
+        // Refuse to confirm paid order if checkout/order was cancelled/rejected OR any stock reservation
+        // was already released/expired — NEVER allow a PAID order with released stock!
+        if (
+          checkout.checkout_status === 'CANCELLED' ||
+          allOrdersCancelled ||
+          anyOrderCancelled ||
+          hasReleasedReservation
+        ) {
+          await client.query(
+            `UPDATE buyer_webhook_events SET processing_status = 'LATE_AFTER_EXPIRY' WHERE provider = $1 AND event_id = $2;`,
+            [providerKey, params.eventId]
+          );
+          await client.query(
+            `UPDATE buyer_payment_transactions
+             SET status = 'REFUND_PENDING', provider_payment_ref = $1, updated_at = NOW()
+             WHERE id = $2 AND status NOT IN ('PAID', 'REFUNDED');`,
+            [params.providerPaymentRef || null, tx.id]
+          );
+          return {
+            status: 'LATE_PAYMENT_NEEDS_REFUND' as const,
+            checkoutId: String(checkout.id),
+            checkoutRef: String(checkout.checkout_ref),
+            buyerMembershipId: String(checkout.buyer_membership_id),
+            txId: String(tx.id),
+            notify: true,
+          };
+        }
+
+        // Atomically commit payment + order + RESERVED inventory reservations under the row locks.
         await client.query(
           `UPDATE buyer_payment_transactions
            SET status = 'PAID', provider_payment_ref = $1, verified_at = NOW(), updated_at = NOW()
-           WHERE id = $2;`,
+           WHERE id = $2 AND status NOT IN ('PAID', 'REFUND_PENDING', 'REFUNDED');`,
           [params.providerPaymentRef || null, tx.id]
         );
         await client.query(
@@ -191,19 +270,18 @@ export class BuyerPaymentService {
         await client.query(
           `UPDATE buyer_checkouts
            SET payment_status = 'PAID', checkout_status = 'PLACED', updated_at = NOW()
-           WHERE id = $1;`,
+           WHERE id = $1 AND checkout_status <> 'CANCELLED';`,
           [checkout.id]
         );
-        const ordRes = await client.query(
+        await client.query(
           `UPDATE buyer_seller_orders
            SET payment_status = 'PAID',
                order_status = CASE WHEN order_status = 'PENDING_PAYMENT' THEN 'PLACED' ELSE order_status END,
                updated_at = NOW()
-           WHERE checkout_id = $1
-           RETURNING id;`,
+           WHERE checkout_id = $1 AND order_status NOT IN ('CANCELLED', 'REJECTED');`,
           [checkout.id]
         );
-        for (const ord of ordRes.rows) {
+        for (const ord of orders) {
           await client.query(
             `UPDATE buyer_inventory_reservations
              SET status = 'COMMITTED',
@@ -213,58 +291,143 @@ export class BuyerPaymentService {
              WHERE seller_order_id = $1 AND status = 'RESERVED';`,
             [ord.id]
           );
+          // Defense-in-depth invariant check inside the open transaction: zero RESERVED/RELEASED/EXPIRED left!
+          const verifyResv = await client.query(
+            `SELECT id, status FROM buyer_inventory_reservations WHERE seller_order_id = $1;`,
+            [ord.id]
+          );
+          const badResv = verifyResv.rows.find((r: any) => String(r.status).toUpperCase() !== 'COMMITTED');
+          if (badResv) {
+            throw new ConflictError(
+              `Reservation ${badResv.id} is in invalid state '${badResv.status}' after payment capture commit.`,
+              'RESERVATION_STATE_INVARIANT_VIOLATED'
+            );
+          }
         }
-      });
-      await buyerNotificationService.emit({
-        dedupeKey: `pay-paid:${tx.id}`,
-        recipientType: 'BUYER',
-        recipientBuyerMembershipId: checkout.buyer_membership_id,
-        eventType: 'PAYMENT_CONFIRMED',
-        title: 'Payment confirmed',
-        message: `Payment verified for checkout ${checkout.checkout_ref}.`,
-      });
-    } else {
-      // Never overwrite an already PAID transaction/checkout with a delayed FAILED webhook
-      if (String(tx.status).toUpperCase() === 'PAID' || String(checkout.payment_status).toUpperCase() === 'PAID') {
-        await db.query(
+        await client.query(
+          `UPDATE buyer_webhook_events SET processing_status = 'PROCESSED' WHERE provider = $1 AND event_id = $2;`,
+          [providerKey, params.eventId]
+        );
+        return {
+          status: 'CAPTURED' as const,
+          checkoutId: String(checkout.id),
+          checkoutRef: String(checkout.checkout_ref),
+          buyerMembershipId: String(checkout.buyer_membership_id),
+          txId: String(tx.id),
+          notify: true,
+        };
+      }
+
+      // FAILED outcome: never overwrite PAID or REFUND_PENDING/CANCELLED states
+      const hasPaidOrder = orders.some((o: any) => String(o.payment_status).toUpperCase() === 'PAID');
+      if (
+        String(tx.status).toUpperCase() === 'PAID' ||
+        String(checkout.payment_status).toUpperCase() === 'PAID' ||
+        hasPaidOrder
+      ) {
+        await client.query(
           `UPDATE buyer_webhook_events SET processing_status = 'IGNORED_AFTER_PAID' WHERE provider = $1 AND event_id = $2;`,
           [providerKey, params.eventId]
         );
-        return { duplicate: false, status: 'IGNORED_AFTER_PAID', checkoutId: checkout.id };
+        return {
+          status: 'IGNORED_AFTER_PAID' as const,
+          checkoutId: String(checkout.id),
+          checkoutRef: String(checkout.checkout_ref),
+          buyerMembershipId: String(checkout.buyer_membership_id),
+          txId: String(tx.id),
+          notify: false,
+        };
       }
-      await db.withTransaction(async (client: any) => {
+      if (
+        checkout.checkout_status === 'CANCELLED' ||
+        allOrdersCancelled ||
+        String(tx.status).toUpperCase() === 'REFUND_PENDING'
+      ) {
         await client.query(
-          `UPDATE buyer_payment_transactions SET status = 'FAILED', updated_at = NOW() WHERE id = $1 AND status <> 'PAID';`,
-          [tx.id]
+          `UPDATE buyer_webhook_events SET processing_status = 'IGNORED_AFTER_CANCEL' WHERE provider = $1 AND event_id = $2;`,
+          [providerKey, params.eventId]
         );
-        await client.query(
-          `UPDATE buyer_payment_allocations SET allocation_status = 'FAILED', updated_at = NOW() WHERE payment_transaction_id = $1 AND allocation_status <> 'PAID';`,
-          [tx.id]
-        );
-        await client.query(
-          `UPDATE buyer_checkouts SET payment_status = 'FAILED', checkout_status = 'PAYMENT_FAILED', updated_at = NOW() WHERE id = $1 AND payment_status <> 'PAID';`,
-          [checkout.id]
-        );
-        await client.query(
-          `UPDATE buyer_seller_orders SET payment_status = 'FAILED', updated_at = NOW() WHERE checkout_id = $1 AND payment_status <> 'PAID';`,
-          [checkout.id]
-        );
-      });
-      await buyerNotificationService.emit({
-        dedupeKey: `pay-failed:${tx.id}`,
-        recipientType: 'BUYER',
-        recipientBuyerMembershipId: checkout.buyer_membership_id,
-        eventType: 'PAYMENT_FAILED',
-        title: 'Payment failed',
-        message: `Payment failed for checkout ${checkout.checkout_ref}.`,
-      });
+        return {
+          status: 'IGNORED_AFTER_CANCEL' as const,
+          checkoutId: String(checkout.id),
+          checkoutRef: String(checkout.checkout_ref),
+          buyerMembershipId: String(checkout.buyer_membership_id),
+          txId: String(tx.id),
+          notify: false,
+        };
+      }
+
+      await client.query(
+        `UPDATE buyer_payment_transactions
+         SET status = 'FAILED', updated_at = NOW()
+         WHERE id = $1 AND status NOT IN ('PAID', 'REFUND_PENDING', 'REFUNDED');`,
+        [tx.id]
+      );
+      await client.query(
+        `UPDATE buyer_payment_allocations
+         SET allocation_status = 'FAILED', updated_at = NOW()
+         WHERE payment_transaction_id = $1 AND allocation_status <> 'PAID';`,
+        [tx.id]
+      );
+      await client.query(
+        `UPDATE buyer_checkouts
+         SET payment_status = 'FAILED', checkout_status = 'PAYMENT_FAILED', updated_at = NOW()
+         WHERE id = $1 AND payment_status <> 'PAID' AND checkout_status <> 'CANCELLED';`,
+        [checkout.id]
+      );
+      await client.query(
+        `UPDATE buyer_seller_orders
+         SET payment_status = 'FAILED', updated_at = NOW()
+         WHERE checkout_id = $1 AND payment_status <> 'PAID' AND order_status NOT IN ('CANCELLED', 'REJECTED');`,
+        [checkout.id]
+      );
+      await client.query(
+        `UPDATE buyer_webhook_events SET processing_status = 'PROCESSED' WHERE provider = $1 AND event_id = $2;`,
+        [providerKey, params.eventId]
+      );
+      return {
+        status: 'FAILED' as const,
+        checkoutId: String(checkout.id),
+        checkoutRef: String(checkout.checkout_ref),
+        buyerMembershipId: String(checkout.buyer_membership_id),
+        txId: String(tx.id),
+        notify: true,
+      };
+    });
+
+    if (outcome.notify) {
+      if (outcome.status === 'CAPTURED') {
+        await buyerNotificationService.emit({
+          dedupeKey: `pay-paid:${outcome.txId}`,
+          recipientType: 'BUYER',
+          recipientBuyerMembershipId: outcome.buyerMembershipId,
+          eventType: 'PAYMENT_CONFIRMED',
+          title: 'Payment confirmed',
+          message: `Payment verified for checkout ${outcome.checkoutRef}.`,
+        });
+      } else if (outcome.status === 'FAILED') {
+        await buyerNotificationService.emit({
+          dedupeKey: `pay-failed:${outcome.txId}`,
+          recipientType: 'BUYER',
+          recipientBuyerMembershipId: outcome.buyerMembershipId,
+          eventType: 'PAYMENT_FAILED',
+          title: 'Payment failed',
+          message: `Payment failed for checkout ${outcome.checkoutRef}.`,
+        });
+      } else if (outcome.status === 'LATE_PAYMENT_NEEDS_REFUND') {
+        await buyerNotificationService.emit({
+          dedupeKey: `pay-late-refund:${outcome.txId}`,
+          recipientType: 'PLATFORM_ADMIN',
+          recipientOrgId: null,
+          eventType: 'LATE_PAYMENT_NEEDS_REFUND',
+          title: 'Late payment requires refund',
+          message: `Captured payment arrived after checkout ${outcome.checkoutRef} was cancelled or its reservation expired.`,
+          payload: { checkoutId: outcome.checkoutId, txId: outcome.txId },
+        });
+      }
     }
 
-    await db.query(
-      `UPDATE buyer_webhook_events SET processing_status = 'PROCESSED' WHERE provider = $1 AND event_id = $2;`,
-      [params.provider.toUpperCase(), params.eventId]
-    );
-    return { duplicate: false, status: params.outcome, checkoutId: checkout.id };
+    return { duplicate: false, status: outcome.status, checkoutId: outcome.checkoutId };
   }
 
   /**

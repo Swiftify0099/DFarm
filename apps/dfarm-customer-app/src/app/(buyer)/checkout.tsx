@@ -187,6 +187,21 @@ export default function BuyerCheckoutScreen() {
           completePersistedCheckout(result.record);
           return true;
         }
+        if (result.routeUnavailable) {
+          markAttemptState(scopeKey, 'UNCERTAIN');
+          setActionError({
+            code: 'RECONCILIATION_ROUTE_UNAVAILABLE',
+            title: 'Order status check unavailable',
+            message:
+              'Automatic order status verification is unavailable on this server right now. Check My Orders first to see if your order was placed; if not, you can safely retry using the same order key.',
+            canRetrySafely: true,
+            needsReconciliation: true,
+            reconciliationUnavailable: true,
+            shouldRefetchQuote: false,
+            requiresReauth: false,
+          });
+          return false;
+        }
         markAttemptState(scopeKey, 'IN_FLIGHT');
         clearPendingAttempt(scopeKey);
         setActionError({
@@ -317,8 +332,20 @@ export default function BuyerCheckoutScreen() {
     },
   });
 
+  const handleRetrySameKey = () => {
+    if (isSubmittingRef.current || placeMutation.isPending || isReconciling) return;
+    if (!canPlace) return;
+    isSubmittingRef.current = true;
+    setActionError(null);
+    placeMutation.mutate();
+  };
+
   const handlePlaceOrder = () => {
     if (isSubmittingRef.current || placeMutation.isPending || isReconciling) return;
+    if (actionError?.reconciliationUnavailable) {
+      router.push('/(buyer)/orders' as any);
+      return;
+    }
     if (actionError?.needsReconciliation) {
       void handleReconcile();
       return;
@@ -685,7 +712,41 @@ export default function BuyerCheckoutScreen() {
               <View style={styles.errorCard}>
                 <Text style={styles.errorTitle}>{actionError.title}</Text>
                 <Text style={styles.errorText}>{actionError.message}</Text>
-                {actionError.needsReconciliation ? (
+                {actionError.reconciliationUnavailable ? (
+                  <View style={styles.recoveryActionsRow}>
+                    <Pressable
+                      onPress={() => router.push('/(buyer)/orders' as any)}
+                      style={styles.retryBtn}
+                      accessibilityRole="button"
+                    >
+                      <Text style={styles.retryBtnText}>View My Orders</Text>
+                    </Pressable>
+                    <Pressable
+                      disabled={isReconciling}
+                      onPress={() => void handleReconcile()}
+                      style={styles.recoveryOutlineBtn}
+                      accessibilityRole="button"
+                    >
+                      <Text style={styles.recoveryOutlineBtnText}>
+                        {isReconciling ? 'Checking…' : 'Check Status Again'}
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      disabled={!canPlace || placeMutation.isPending || isReconciling}
+                      onPress={handleRetrySameKey}
+                      style={[
+                        styles.recoveryOutlineBtn,
+                        (!canPlace || placeMutation.isPending || isReconciling) &&
+                          styles.recoveryOutlineBtnDisabled,
+                      ]}
+                      accessibilityRole="button"
+                    >
+                      <Text style={styles.recoveryOutlineBtnText}>
+                        Retry With Same Key
+                      </Text>
+                    </Pressable>
+                  </View>
+                ) : actionError.needsReconciliation ? (
                   <Pressable
                     disabled={isReconciling}
                     onPress={() => void handleReconcile()}
@@ -737,7 +798,11 @@ export default function BuyerCheckoutScreen() {
             ]}
             accessibilityRole="button"
             accessibilityLabel={
-              actionError?.needsReconciliation ? 'Check Order Status' : 'Place Order'
+              actionError?.reconciliationUnavailable
+                ? 'View My Orders'
+                : actionError?.needsReconciliation
+                  ? 'Check Order Status'
+                  : 'Place Order'
             }
           >
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
@@ -749,8 +814,10 @@ export default function BuyerCheckoutScreen() {
                   ? 'Checking Order Status…'
                   : placeMutation.isPending
                     ? 'Placing Order…'
-                    : actionError?.needsReconciliation
-                      ? 'Check Order Status'
+                    : actionError?.reconciliationUnavailable
+                      ? 'View My Orders'
+                      : actionError?.needsReconciliation
+                        ? 'Check Order Status'
                       : !quote.canProceed
                         ? 'Resolve Issues to Continue'
                         : quote.hasPriceChanges && !priceConfirmed
@@ -1001,6 +1068,30 @@ const styles = StyleSheet.create({
   },
   retryBtnText: {
     color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  recoveryActionsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 4,
+  },
+  recoveryOutlineBtn: {
+    alignSelf: 'flex-start',
+    marginTop: 4,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: BUYER_COLORS.forest,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: BUYER_RADIUS.pill,
+  },
+  recoveryOutlineBtnDisabled: {
+    opacity: 0.5,
+  },
+  recoveryOutlineBtnText: {
+    color: BUYER_COLORS.forest,
     fontSize: 12,
     fontWeight: '700',
   },

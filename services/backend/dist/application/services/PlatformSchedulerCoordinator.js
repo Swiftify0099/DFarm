@@ -7,17 +7,20 @@ import { accountDeletionService } from './AccountDeletionService.js';
 import { supportHelpdeskService } from './SupportHelpdeskService.js';
 import { buyerSubscriptionService } from './BuyerSubscriptionService.js';
 import { buyerOrderService } from './BuyerOrderService.js';
+import { buyerStockCompensationService } from './BuyerStockCompensationService.js';
 const DEFAULT_DELETION_INTERVAL_MS = 15 * 60_000;
 const DEFAULT_RETRY_INTERVAL_MS = 60_000;
 const DEFAULT_DAIRY_OPS_INTERVAL_MS = 5 * 60_000;
 const DEFAULT_BUYER_SUBS_INTERVAL_MS = 15 * 60_000;
 const DEFAULT_BUYER_EXPIRY_INTERVAL_MS = 5 * 60_000;
+const DEFAULT_BUYER_COMP_INTERVAL_MS = 60_000;
 export class PlatformSchedulerCoordinator {
     deletionTimer = null;
     retryTimer = null;
     opsTimer = null;
     buyerSubsTimer = null;
     buyerExpiryTimer = null;
+    buyerCompTimer = null;
     activePromises = new Map();
     statuses = new Map([
         [
@@ -80,6 +83,18 @@ export class PlatformSchedulerCoordinator {
                 lastSummary: null,
             },
         ],
+        [
+            'buyerStockCompensations',
+            {
+                jobName: 'buyerStockCompensations',
+                lockMode: 'LOCAL_SINGLE_FLIGHT',
+                lastRunAt: null,
+                lastSuccessAt: null,
+                lastError: null,
+                failureCount: 0,
+                lastSummary: null,
+            },
+        ],
     ]);
     start(options) {
         if (process.env['NODE_ENV'] === 'test') {
@@ -130,6 +145,15 @@ export class PlatformSchedulerCoordinator {
             }, interval);
             this.buyerExpiryTimer.unref?.();
         }
+        if (!this.buyerCompTimer) {
+            const interval = options?.buyerCompIntervalMs ?? DEFAULT_BUYER_COMP_INTERVAL_MS;
+            this.buyerCompTimer = setInterval(() => {
+                void this.runBuyerStockCompensationSweepOnce().catch((err) => {
+                    logger.warn({ err }, 'Scheduled buyer stock compensation recovery sweep failed');
+                });
+            }, interval);
+            this.buyerCompTimer.unref?.();
+        }
         logger.info('PlatformSchedulerCoordinator background jobs started');
     }
     stop() {
@@ -152,6 +176,10 @@ export class PlatformSchedulerCoordinator {
         if (this.buyerExpiryTimer) {
             clearInterval(this.buyerExpiryTimer);
             this.buyerExpiryTimer = null;
+        }
+        if (this.buyerCompTimer) {
+            clearInterval(this.buyerCompTimer);
+            this.buyerCompTimer = null;
         }
     }
     getHealthSnapshot() {
@@ -280,6 +308,9 @@ export class PlatformSchedulerCoordinator {
     }
     async runBuyerExpiredReservationsSweepOnce() {
         return this.runWithDistributedLock('buyerExpiredReservations', 770105, () => buyerOrderService.releaseExpiredReservationsOnce());
+    }
+    async runBuyerStockCompensationSweepOnce(options) {
+        return this.runWithDistributedLock('buyerStockCompensations', 770106, () => buyerStockCompensationService.reconcilePendingJobs(options));
     }
 }
 export const platformSchedulerCoordinator = new PlatformSchedulerCoordinator();

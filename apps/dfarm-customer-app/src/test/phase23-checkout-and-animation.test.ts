@@ -34,6 +34,7 @@ import {
   isConfirmedOrderForCelebration,
   isFailedPaymentCheckout,
   isPendingPaymentCheckout,
+  isReconciliationRouteUnavailableError,
   isValidPersistedCheckout,
   reconcilePendingCheckout,
   usePendingCheckoutStore,
@@ -264,6 +265,49 @@ describe('Phase 23: Customer App Checkout Flow, Idempotency Recovery & Confetti 
       getByIdempotencyKey: async () => null,
     });
     expect(missing.found).toBe(false);
+    if (!missing.found) {
+      expect(missing.routeUnavailable).toBeUndefined();
+    }
+
+    // Older backend without GET /buyer/checkouts/by-idempotency/:key returns 404 NOT_FOUND
+    const routeMissingErr = {
+      statusCode: 404,
+      backendCode: 'NOT_FOUND',
+      message: 'Route GET /api/v1/buyer/checkouts/by-idempotency/CHK-abc-123 was not found on this server',
+    };
+    expect(isReconciliationRouteUnavailableError(routeMissingErr)).toBe(true);
+    expect(
+      isReconciliationRouteUnavailableError({
+        statusCode: 404,
+        backendCode: 'CHECKOUT_NOT_FOUND',
+        message: 'Checkout not found.',
+      })
+    ).toBe(false);
+    expect(
+      isReconciliationRouteUnavailableError({
+        statusCode: 500,
+        backendCode: 'SERVER_INTERNAL_ERROR',
+        message: 'Internal error',
+      })
+    ).toBe(false);
+
+    const unavailable = await reconcilePendingCheckout({
+      idempotencyKey: 'CHK-abc-123',
+      getByIdempotencyKey: async () => {
+        throw routeMissingErr;
+      },
+    });
+    expect(unavailable).toEqual({ found: false, routeUnavailable: true });
+
+    // Non-404 errors must still propagate so callers do not treat failures as "no order found"
+    await expect(
+      reconcilePendingCheckout({
+        idempotencyKey: 'CHK-abc-123',
+        getByIdempotencyKey: async () => {
+          throw { statusCode: 500, message: 'Server error' };
+        },
+      })
+    ).rejects.toMatchObject({ statusCode: 500 });
 
     const store = usePendingCheckoutStore.getState();
     const scope = buildCheckoutScopeKey('dairy-1', 'buyer-1');
@@ -310,6 +354,9 @@ describe('Phase 23: Customer App Checkout Flow, Idempotency Recovery & Confetti 
     expect(checkoutSrc).toContain('isSubmittingRef.current');
     expect(checkoutSrc).toContain('isValidPersistedCheckout(created)');
     expect(checkoutSrc).toContain('reconcilePendingCheckout');
+    expect(checkoutSrc).toContain('reconciliationUnavailable');
+    expect(checkoutSrc).toContain('View My Orders');
+    expect(checkoutSrc).toContain('Retry With Same Key');
     expect(checkoutSrc).toContain('/(buyer)/order-success');
     expect(checkoutSrc).toContain('Delivery address required');
     // Cart must only clear inside completePersistedCheckout (never inside onError)

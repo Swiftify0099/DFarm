@@ -7,9 +7,12 @@ export declare function registerPgMemSqlFunctions(db: any): void;
 export declare class PostgresDatabase {
     private static instance;
     readonly pool: pg.Pool;
+    private memDbInstance;
     private memDbAdapter;
+    private memDbMutexTail;
     private isPostgresConnected;
     private closePromise;
+    private acquireMemDbMutex;
     private constructor();
     private logCentralTargetDiagnostics;
     static getInstance(): PostgresDatabase;
@@ -32,6 +35,7 @@ export declare class PostgresDatabase {
      */
     private getOrCreateTestMemDb;
     private normalizePgMemSql;
+    private executePgMemSavepointSql;
     private wrapPgMemPool;
     query<T extends pg.QueryResultRow = any>(text: string, params?: any[]): Promise<pg.QueryResult<T>>;
     getClient(): Promise<any>;

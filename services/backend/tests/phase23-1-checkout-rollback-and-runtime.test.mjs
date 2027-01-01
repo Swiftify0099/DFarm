@@ -425,7 +425,8 @@ describe('Phase 23.1 — Exhaustive Checkout Rollback Paths, Transaction Boundar
         dairyBefore.movements.filter((m) => m.type === 'STOCK_IN').length + 1
       );
 
-      // DFARM_STORE MUST NEVER emit a STOCK_IN compensation movement (relies solely on transaction ROLLBACK)
+      // DFARM_STORE MUST NEVER emit a STOCK_IN compensation movement (relies solely on transaction ROLLBACK),
+      // and with Phase 23.2 R6 fixed, pg-mem backup.restore() MUST genuinely roll back DFARM_STORE stock & movements.
       const centralAfter = await getCentralStockAndMovements(centralProd.id);
       assert.equal(
         centralAfter.movements.filter((m) => m.type === 'STOCK_IN').length,
@@ -435,6 +436,12 @@ describe('Phase 23.1 — Exhaustive Checkout Rollback Paths, Transaction Boundar
       if (centralAfter.stock !== centralBefore.stock) {
         pgMemRollbackGapObserved.push({ targetSql, before: centralBefore.stock, after: centralAfter.stock });
       }
+      assert.equal(centralAfter.stock, centralBefore.stock, `DFARM_STORE stock did not roll back at ${targetSql}`);
+      assert.equal(
+        centralAfter.movements.length,
+        centralBefore.movements.length,
+        `DFARM_STORE STOCK_OUT movement leaked after rollback at ${targetSql}`
+      );
     }
 
     // Confirm no post-commit notifications fired for any failed checkout
@@ -443,10 +450,11 @@ describe('Phase 23.1 — Exhaustive Checkout Rollback Paths, Transaction Boundar
     );
     assert.equal(totalNotifsAfter, notifBefore);
 
-    // Document observed pg-mem PostgresPool.withTransaction ROLLBACK limitation explicitly:
-    assert.ok(
-      pgMemRollbackGapObserved.length === failTargets.length,
-      `Expected pg-mem ROLLBACK no-op observation on all ${failTargets.length} cases; got ${JSON.stringify(pgMemRollbackGapObserved)}`
+    // Phase 23.2 R6 verified on pg-mem (note: real PostgreSQL 17 rollback remains separate / BLOCKED without PG17)
+    assert.equal(
+      pgMemRollbackGapObserved.length,
+      0,
+      `Expected zero pg-mem rollback gaps after R6 fix; got ${JSON.stringify(pgMemRollbackGapObserved)}`
     );
   });
 
@@ -974,8 +982,9 @@ describe('Phase 23.1 — Exhaustive Checkout Rollback Paths, Transaction Boundar
         return res;
       };
 
+      let sweepResult;
       try {
-        await buyerOrderService.releaseExpiredReservationsOnce();
+        sweepResult = await buyerOrderService.releaseExpiredReservationsOnce();
       } finally {
         controlDb.query = origQuery;
       }
@@ -989,12 +998,14 @@ describe('Phase 23.1 — Exhaustive Checkout Rollback Paths, Transaction Boundar
       ).rows[0];
       const stockAfter = (await getDairyStockAndMovements(dairy, prod.id)).stock;
 
-      // Confirmed latent bug: order is PLACED + PAID, yet releaseOrderReservationsIdempotent claimed COMMITTED -> RELEASED
-      // and restored stock from 4 -> 5! (Fix in follow-up: restrict expiry sweep to status = 'RESERVED' only.)
+      // Phase 23.2 R1 FIXED: paid order & COMMITTED reservation remain protected; stock stays 4!
+      assert.equal(sweepResult.expiredOrders, 0);
+      assert.ok(sweepResult.skippedOrders >= 1);
       assert.equal(ordAfter.order_status, 'PLACED');
       assert.equal(ordAfter.payment_status, 'PAID');
-      assert.equal(resvAfter.status, 'RELEASED');
-      assert.equal(stockAfter, 5);
+      assert.equal(resvAfter.status, 'COMMITTED');
+      assert.equal(resvAfter.expires_at, null);
+      assert.equal(stockAfter, 4);
     } finally {
       if (prevProv === undefined) delete process.env.BUYER_PAYMENT_PROVIDER;
       else process.env.BUYER_PAYMENT_PROVIDER = prevProv;
@@ -1076,11 +1087,41 @@ describe('Phase 23.1 — Exhaustive Checkout Rollback Paths, Transaction Boundar
 
     assert.equal(controlTxFailed, true);
     assert.equal(compCallAttempted, true);
-    // Because compensateRestoreStock swallowed SIMULATED_TENANT_DB_DOWN_DURING_COMPENSATION,
-    // stock drifted 5 -> 3 with ZERO checkout row and ZERO STOCK_IN movement!
-    const after = await getDairyStockAndMovements(dairy, prod.id);
-    assert.equal(after.stock, 3);
-    assert.equal(after.movements.filter((m) => m.type === 'STOCK_OUT').length, 1);
-    assert.equal(after.movements.filter((m) => m.type === 'STOCK_IN').length, 0);
+
+    // Phase 23.2 R2 FIXED: compensateRestoreStock persists a durable PENDING compensation job
+    // instead of silently swallowing the tenant DB failure!
+    const duringOutage = await getDairyStockAndMovements(dairy, prod.id);
+    assert.equal(duringOutage.stock, 3);
+    assert.equal(duringOutage.movements.filter((m) => m.type === 'STOCK_OUT').length, 1);
+    assert.equal(duringOutage.movements.filter((m) => m.type === 'STOCK_IN').length, 0);
+
+    const jobRes = await controlDb.query(
+      `SELECT * FROM buyer_stock_compensation_jobs WHERE organization_id = $1 AND product_id = $2;`,
+      [dairy.orgId, prod.id]
+    );
+    assert.equal(jobRes.rows.length, 1);
+    assert.equal(jobRes.rows[0].status, 'PENDING');
+    assert.equal(Number(jobRes.rows[0].attempt_count), 1);
+    assert.equal(jobRes.rows[0].last_error_class, 'CONNECTION_UNAVAILABLE');
+
+    const { buyerStockCompensationService } = await import('../dist/application/services/BuyerStockCompensationService.js');
+    const recovery = await buyerStockCompensationService.reconcilePendingJobs({
+      organizationId: dairy.orgId,
+      ignoreBackoff: true,
+    });
+    assert.equal(recovery.completed, 1);
+
+    const afterRecovery = await getDairyStockAndMovements(dairy, prod.id);
+    assert.equal(afterRecovery.stock, 5);
+    assert.equal(afterRecovery.movements.filter((m) => m.type === 'STOCK_OUT').length, 1);
+    assert.equal(afterRecovery.movements.filter((m) => m.type === 'STOCK_IN').length, 1);
+
+    // Repeated recovery is strictly idempotent
+    const repeatRecovery = await buyerStockCompensationService.reconcilePendingJobs({
+      organizationId: dairy.orgId,
+      ignoreBackoff: true,
+    });
+    assert.equal(repeatRecovery.attempted, 0);
+    assert.equal((await getDairyStockAndMovements(dairy, prod.id)).stock, 5);
   });
 });

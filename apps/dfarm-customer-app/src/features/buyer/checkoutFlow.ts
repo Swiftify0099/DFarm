@@ -17,6 +17,7 @@ export interface ClassifiedCheckoutError {
   message: string;
   canRetrySafely: boolean;
   needsReconciliation: boolean;
+  reconciliationUnavailable?: boolean;
   shouldRefetchQuote: boolean;
   requiresReauth: boolean;
 }
@@ -381,20 +382,57 @@ export function classifyCheckoutError(err: any): ClassifiedCheckoutError {
 }
 
 /**
+ * Detects a missing backend route (HTTP 404 NOT_FOUND from the server's not-found handler,
+ * e.g. when the app runs against an older backend deployment without GET /by-idempotency/:key).
+ * Distinguishes route absence from legitimate domain/auth/server errors.
+ */
+export function isReconciliationRouteUnavailableError(err: any): boolean {
+  const status = Number(err?.statusCode ?? err?.response?.status ?? 0);
+  if (status !== 404) return false;
+  const code = String(
+    err?.backendCode ||
+      err?.response?.data?.error?.code ||
+      err?.response?.data?.code ||
+      err?.code ||
+      ''
+  ).toUpperCase();
+  const rawMessage = String(
+    err?.response?.data?.error?.message ||
+      err?.response?.data?.message ||
+      err?.message ||
+      ''
+  );
+  if (code === 'NOT_FOUND' || code === 'FACE_ROUTE_NOT_FOUND') {
+    return true;
+  }
+  return /^Route\s+GET\s+.*by-idempotency/i.test(rawMessage);
+}
+
+/**
  * Reconciles an uncertain checkout attempt by looking up the exact idempotencyKey
  * on the backend before allowing any new order submission.
  */
 export async function reconcilePendingCheckout(params: {
   idempotencyKey: string;
   getByIdempotencyKey: (key: string) => Promise<BuyerCheckoutRecord | null>;
-}): Promise<{ found: true; record: BuyerCheckoutRecord } | { found: false }> {
+}): Promise<
+  | { found: true; record: BuyerCheckoutRecord }
+  | { found: false; routeUnavailable?: true }
+> {
   const cleanKey = String(params.idempotencyKey || '').trim();
   if (cleanKey.length < 4) return { found: false };
-  const record = await params.getByIdempotencyKey(cleanKey);
-  if (isValidPersistedCheckout(record)) {
-    return { found: true, record };
+  try {
+    const record = await params.getByIdempotencyKey(cleanKey);
+    if (isValidPersistedCheckout(record)) {
+      return { found: true, record };
+    }
+    return { found: false };
+  } catch (err: any) {
+    if (isReconciliationRouteUnavailableError(err)) {
+      return { found: false, routeUnavailable: true };
+    }
+    throw err;
   }
-  return { found: false };
 }
 
 interface PendingCheckoutStoreState {

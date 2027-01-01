@@ -7,6 +7,7 @@ import { accountDeletionService } from './AccountDeletionService.js';
 import { supportHelpdeskService } from './SupportHelpdeskService.js';
 import { buyerSubscriptionService } from './BuyerSubscriptionService.js';
 import { buyerOrderService } from './BuyerOrderService.js';
+import { buyerStockCompensationService } from './BuyerStockCompensationService.js';
 
 export interface ScheduledJobRunStatus {
   jobName: string;
@@ -34,6 +35,7 @@ const DEFAULT_RETRY_INTERVAL_MS = 60_000;
 const DEFAULT_DAIRY_OPS_INTERVAL_MS = 5 * 60_000;
 const DEFAULT_BUYER_SUBS_INTERVAL_MS = 15 * 60_000;
 const DEFAULT_BUYER_EXPIRY_INTERVAL_MS = 5 * 60_000;
+const DEFAULT_BUYER_COMP_INTERVAL_MS = 60_000;
 
 export class PlatformSchedulerCoordinator {
   private deletionTimer: NodeJS.Timeout | null = null;
@@ -41,6 +43,7 @@ export class PlatformSchedulerCoordinator {
   private opsTimer: NodeJS.Timeout | null = null;
   private buyerSubsTimer: NodeJS.Timeout | null = null;
   private buyerExpiryTimer: NodeJS.Timeout | null = null;
+  private buyerCompTimer: NodeJS.Timeout | null = null;
 
   private readonly activePromises = new Map<string, Promise<unknown>>();
   private readonly statuses = new Map<string, ScheduledJobRunStatus>([
@@ -104,6 +107,18 @@ export class PlatformSchedulerCoordinator {
         lastSummary: null,
       },
     ],
+    [
+      'buyerStockCompensations',
+      {
+        jobName: 'buyerStockCompensations',
+        lockMode: 'LOCAL_SINGLE_FLIGHT',
+        lastRunAt: null,
+        lastSuccessAt: null,
+        lastError: null,
+        failureCount: 0,
+        lastSummary: null,
+      },
+    ],
   ]);
 
   public start(options?: {
@@ -112,6 +127,7 @@ export class PlatformSchedulerCoordinator {
     opsIntervalMs?: number;
     buyerSubsIntervalMs?: number;
     buyerExpiryIntervalMs?: number;
+    buyerCompIntervalMs?: number;
   }): void {
     if (process.env['NODE_ENV'] === 'test') {
       return;
@@ -167,6 +183,16 @@ export class PlatformSchedulerCoordinator {
       this.buyerExpiryTimer.unref?.();
     }
 
+    if (!this.buyerCompTimer) {
+      const interval = options?.buyerCompIntervalMs ?? DEFAULT_BUYER_COMP_INTERVAL_MS;
+      this.buyerCompTimer = setInterval(() => {
+        void this.runBuyerStockCompensationSweepOnce().catch((err) => {
+          logger.warn({ err }, 'Scheduled buyer stock compensation recovery sweep failed');
+        });
+      }, interval);
+      this.buyerCompTimer.unref?.();
+    }
+
     logger.info('PlatformSchedulerCoordinator background jobs started');
   }
 
@@ -190,6 +216,10 @@ export class PlatformSchedulerCoordinator {
     if (this.buyerExpiryTimer) {
       clearInterval(this.buyerExpiryTimer);
       this.buyerExpiryTimer = null;
+    }
+    if (this.buyerCompTimer) {
+      clearInterval(this.buyerCompTimer);
+      this.buyerCompTimer = null;
     }
   }
 
@@ -359,6 +389,12 @@ export class PlatformSchedulerCoordinator {
   public async runBuyerExpiredReservationsSweepOnce() {
     return this.runWithDistributedLock('buyerExpiredReservations', 770105, () =>
       buyerOrderService.releaseExpiredReservationsOnce()
+    );
+  }
+
+  public async runBuyerStockCompensationSweepOnce(options?: { limit?: number; ignoreBackoff?: boolean }) {
+    return this.runWithDistributedLock('buyerStockCompensations', 770106, () =>
+      buyerStockCompensationService.reconcilePendingJobs(options)
     );
   }
 }

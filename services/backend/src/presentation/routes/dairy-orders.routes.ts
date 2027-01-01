@@ -8,6 +8,7 @@ import { buyerOrderService } from '../../application/services/BuyerOrderService.
 import { buyerDeliveryPolicyService } from '../../application/services/BuyerDeliveryPolicyService.js';
 import { buyerPaymentService } from '../../application/services/BuyerPaymentService.js';
 import { buyerNotificationService } from '../../application/services/BuyerNotificationService.js';
+import { buyerStockCompensationService } from '../../application/services/BuyerStockCompensationService.js';
 import { ForbiddenError } from '../../shared/errors/app-error.js';
 
 const router = Router();
@@ -228,6 +229,25 @@ router.get(
     try {
       const data = await buyerNotificationService.listForDairy(String(req.user!.organizationId));
       res.status(200).json({ success: true, count: data.length, data });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.get(
+  '/stock-compensations',
+  authorizePermission('dairy_orders:read', 'dairy_orders:manage'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const unresolvedOnly = String(req.query.unresolvedOnly || '').toLowerCase() === 'true';
+      const status = req.query.status ? String(req.query.status) : undefined;
+      const data = await buyerStockCompensationService.listCompensationJobs({
+        organizationId: String(req.user!.organizationId),
+        status,
+        unresolvedOnly,
+      });
+      res.status(200).json({ success: true, data });
     } catch (err) {
       next(err);
     }

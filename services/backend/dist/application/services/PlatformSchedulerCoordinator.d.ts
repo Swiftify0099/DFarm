@@ -27,6 +27,7 @@ export declare class PlatformSchedulerCoordinator {
     private opsTimer;
     private buyerSubsTimer;
     private buyerExpiryTimer;
+    private buyerCompTimer;
     private readonly activePromises;
     private readonly statuses;
     start(options?: {
@@ -35,6 +36,7 @@ export declare class PlatformSchedulerCoordinator {
         opsIntervalMs?: number;
         buyerSubsIntervalMs?: number;
         buyerExpiryIntervalMs?: number;
+        buyerCompIntervalMs?: number;
     }): void;
     stop(): void;
     getHealthSnapshot(): Record<string, ScheduledJobRunStatus>;
@@ -57,6 +59,20 @@ export declare class PlatformSchedulerCoordinator {
     }>;
     runBuyerExpiredReservationsSweepOnce(): Promise<{
         expiredOrders: number;
+        skippedOrders: number;
+        compensatedCount: number;
+        pendingCompensationCount: number;
+    }>;
+    runBuyerStockCompensationSweepOnce(options?: {
+        limit?: number;
+        ignoreBackoff?: boolean;
+    }): Promise<{
+        attempted: number;
+        completed: number;
+        reconciledAlreadyApplied: number;
+        pendingRetry: number;
+        permanentFailure: number;
+        skippedLocked: number;
     }>;
 }
 export declare const platformSchedulerCoordinator: PlatformSchedulerCoordinator;

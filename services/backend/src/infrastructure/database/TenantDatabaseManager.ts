@@ -2486,6 +2486,7 @@ export class TenantDatabaseManager {
       '080_ekomilk_calibration_tickets_and_profiles.sql',
       '083_dairy_store_products.sql',
       '088_canonical_billing_and_advance_installments.sql',
+      '090_dairy_store_stock_movement_idempotency.sql',
     ];
 
     const possibleDirs = [

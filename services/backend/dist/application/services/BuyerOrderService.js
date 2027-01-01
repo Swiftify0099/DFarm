@@ -8,6 +8,8 @@ import { buyerCatalogService } from './BuyerCatalogService.js';
 import { buyerDeliveryPolicyService } from './BuyerDeliveryPolicyService.js';
 import { buyerNotificationService } from './BuyerNotificationService.js';
 import { buyerPaymentService } from './BuyerPaymentService.js';
+import { buyerStockCompensationService, fromMilliUnits, toMilliUnits, } from './BuyerStockCompensationService.js';
+import { logger } from '../../shared/logger/index.js';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function getQuoteSecret() {
     return process.env.JWT_SECRET || 'dfarm-buyer-quote-signing-fallback';
@@ -293,57 +295,78 @@ export class BuyerOrderService {
             quotedAt: new Date().toISOString(),
         };
     }
+    /**
+     * Durably stages and executes stock restoration compensation for deductions that
+     * committed independently of a failed transaction (e.g. DAIRY_STORE before a
+     * control-plane failure) or explicit ownership-routed DFARM_STORE compensation.
+     *
+     * NEVER silently swallows errors: every intent is persisted to
+     * buyer_stock_compensation_jobs with a stable unique idempotency key, errors are
+     * classified and logged via logger.error, and transient failures remain PENDING
+     * for controlled scheduler recovery.
+     */
     async compensateRestoreStock(deductions) {
+        const result = {
+            attempted: deductions.length,
+            completed: 0,
+            pending: 0,
+            permanentFailure: 0,
+            jobIds: [],
+        };
         for (const d of deductions) {
+            const idempotencyKey = `chk-rb:${d.attemptId}:${d.productId}`;
+            let jobId = null;
             try {
-                if (d.sourceType === 'DFARM_STORE') {
-                    await db.withTransaction(async (client) => {
-                        const cur = await client.query(`SELECT version, stock_quantity, location_id FROM central_store_products WHERE id = $1 LIMIT 1;`, [d.productId]);
-                        if (cur.rows.length === 0)
-                            return;
-                        const before = roundHalfUp(Number(cur.rows[0].stock_quantity), 3);
-                        const after = roundHalfUp(before + d.quantity, 3);
-                        const ver = Number(cur.rows[0].version);
-                        await client.query(`UPDATE central_store_products
-               SET stock_quantity = $1::numeric,
-                   availability_status = CASE WHEN availability_status = 'OUT_OF_STOCK' THEN 'AVAILABLE' ELSE availability_status END,
-                   version = version + 1,
-                   updated_at = NOW()
-               WHERE id = $2;`, [after, d.productId]);
-                        await client.query(`INSERT INTO central_store_stock_movements (
-                 product_id, location_id, movement_type, delta_quantity,
-                 balance_before, balance_after, previous_version, new_version,
-                 reason, actor_user_id
-               ) VALUES ($1, $2, 'STOCK_IN', $3, $4, $5, $6, $7, $8, NULL);`, [d.productId, cur.rows[0].location_id, d.quantity, before, after, ver, ver + 1, d.reason]);
-                    });
+                // 1. Validate strict ownership routing BEFORE touching any DB
+                if (d.sourceType === 'DAIRY_STORE' && (!d.organizationId || !String(d.organizationId).trim())) {
+                    throw new BadRequestError('DAIRY_STORE compensation requires organizationId.', 'MISSING_DAIRY_ORG_ID');
                 }
-                else if (d.organizationId) {
-                    const tdb = await tenantDbManager.getStrictTenantDb(d.organizationId);
-                    await tdb.withTransaction(async (client) => {
-                        const cur = await client.query(`SELECT version, stock_quantity FROM dairy_store_products WHERE id = $1 AND organization_id = $2 LIMIT 1;`, [d.productId, d.organizationId]);
-                        if (cur.rows.length === 0)
-                            return;
-                        const before = roundHalfUp(Number(cur.rows[0].stock_quantity), 3);
-                        const after = roundHalfUp(before + d.quantity, 3);
-                        const ver = Number(cur.rows[0].version);
-                        await client.query(`UPDATE dairy_store_products
-               SET stock_quantity = $1::numeric,
-                   availability_status = CASE WHEN availability_status = 'OUT_OF_STOCK' THEN 'AVAILABLE' ELSE availability_status END,
-                   version = version + 1,
-                   updated_at = NOW()
-               WHERE id = $2 AND organization_id = $3;`, [after, d.productId, d.organizationId]);
-                        await client.query(`INSERT INTO dairy_store_stock_movements (
-                 organization_id, product_id, movement_type, delta_quantity,
-                 balance_before, balance_after, previous_version, new_version,
-                 reason, actor_user_id
-               ) VALUES ($1, $2, 'STOCK_IN', $3, $4, $5, $6, $7, $8, NULL);`, [d.organizationId, d.productId, d.quantity, before, after, ver, ver + 1, d.reason]);
-                    });
+                if (d.sourceType === 'DFARM_STORE' && d.organizationId !== null) {
+                    throw new BadRequestError('DFARM_STORE compensation must have organizationId = null.', 'UNEXPECTED_CENTRAL_ORG_ID');
+                }
+                // 2. Persist durable compensation intent in control-plane DB (via pool query, safe after tx failure)
+                const staged = await buyerStockCompensationService.stageCompensationIntent({
+                    idempotencyKey,
+                    compensationType: 'CHECKOUT_ROLLBACK',
+                    sourceType: d.sourceType,
+                    organizationId: d.sourceType === 'DFARM_STORE' ? null : d.organizationId,
+                    productId: d.productId,
+                    quantity: d.quantity,
+                    checkoutIdempotencyKey: d.checkoutIdempotencyKey,
+                    reason: d.reason,
+                });
+                jobId = String(staged.job.id);
+                result.jobIds.push(jobId);
+                // 3. Attempt ownership-routed restoration; failures keep job PENDING with error classification + retry backoff
+                const exec = await buyerStockCompensationService.executeCompensationJob(jobId, {
+                    ignoreBackoff: true,
+                });
+                if (exec.status === 'COMPLETED') {
+                    result.completed += 1;
+                }
+                else if (exec.status === 'PERMANENT_FAILURE') {
+                    result.permanentFailure += 1;
+                }
+                else {
+                    result.pending += 1;
                 }
             }
-            catch {
-                // Logged best-effort; control-plane rollback still protects order consistency
+            catch (err) {
+                result.pending += 1;
+                logger.error({
+                    idempotencyKey,
+                    jobId,
+                    sourceType: d.sourceType,
+                    organizationId: d.organizationId,
+                    productId: d.productId,
+                    quantity: d.quantity,
+                    checkoutIdempotencyKey: d.checkoutIdempotencyKey,
+                    errorCode: err?.code || null,
+                    errorMessage: String(err?.message || err).slice(0, 500),
+                }, 'CRITICAL: Failed to stage or invoke durable buyer stock compensation intent');
             }
         }
+        return result;
     }
     /**
      * Atomically places a single Buyer Checkout, splits items into separate seller orders
@@ -412,6 +435,7 @@ export class BuyerOrderService {
         const dairyStoreItems = quote.sellerGroups.flatMap((g) => g.items.filter((item) => item.sourceType === 'DAIRY_STORE'));
         const centralStoreItems = quote.sellerGroups.flatMap((g) => g.items.filter((item) => item.sourceType === 'DFARM_STORE'));
         const dairyDeductions = [];
+        const attemptId = crypto.randomUUID();
         const pendingNotifications = [];
         let createdCheckoutId = null;
         try {
@@ -419,49 +443,56 @@ export class BuyerOrderService {
                 const tdb = await tenantDbManager.getStrictTenantDb(scope.organizationId);
                 await tdb.withTransaction(async (tClient) => {
                     for (const item of dairyStoreItems) {
-                        const cur = await tClient.query(`SELECT version, stock_quantity FROM dairy_store_products WHERE id = $1 AND organization_id = $2 LIMIT 1;`, [item.productId, scope.organizationId]);
+                        const cur = await tClient.query(`SELECT version, stock_quantity FROM dairy_store_products WHERE id = $1 AND organization_id = $2 LIMIT 1 FOR UPDATE;`, [item.productId, scope.organizationId]);
                         if (cur.rows.length === 0) {
                             throw new ConflictError(`Dairy product ${item.name} unavailable.`, 'INSUFFICIENT_STOCK');
                         }
                         const ver = Number(cur.rows[0].version);
-                        const before = roundHalfUp(Number(cur.rows[0].stock_quantity), 3);
-                        const after = roundHalfUp(before - item.quantity, 3);
-                        if (after < 0) {
+                        const qtyMilli = toMilliUnits(item.quantity);
+                        const beforeMilli = toMilliUnits(cur.rows[0].stock_quantity);
+                        const afterMilli = beforeMilli - qtyMilli;
+                        if (afterMilli < 0n) {
                             throw new ConflictError(`Insufficient stock for ${item.name}.`, 'INSUFFICIENT_STOCK');
                         }
+                        const qtyStr = fromMilliUnits(qtyMilli);
+                        const beforeStr = fromMilliUnits(beforeMilli);
+                        const afterStr = fromMilliUnits(afterMilli);
                         const upd = await tClient.query(`UPDATE dairy_store_products
                SET stock_quantity = $1::numeric,
                    availability_status = CASE WHEN $1::numeric <= 0 THEN 'OUT_OF_STOCK' ELSE availability_status END,
                    version = version + 1,
                    updated_at = NOW()
                WHERE id = $2 AND organization_id = $3 AND version = $4 AND stock_quantity >= $5::numeric
-               RETURNING id, version;`, [after, item.productId, scope.organizationId, ver, item.quantity]);
+               RETURNING id, version;`, [afterStr, item.productId, scope.organizationId, ver, qtyStr]);
                         if (upd.rows.length === 0) {
                             throw new ConflictError(`Concurrent stock conflict for ${item.name}. Please retry.`, 'INSUFFICIENT_STOCK');
                         }
                         await tClient.query(`INSERT INTO dairy_store_stock_movements (
                  organization_id, product_id, movement_type, delta_quantity,
                  balance_before, balance_after, previous_version, new_version,
-                 reason, actor_user_id
-               ) VALUES ($1, $2, 'STOCK_OUT', $3, $4, $5, $6, $7, $8, NULL);`, [
+                 reason, actor_user_id, idempotency_key
+               ) VALUES ($1, $2, 'STOCK_OUT', $3::numeric, $4::numeric, $5::numeric, $6, $7, $8, NULL, $9);`, [
                             scope.organizationId,
                             item.productId,
-                            -item.quantity,
-                            before,
-                            after,
+                            fromMilliUnits(-qtyMilli),
+                            beforeStr,
+                            afterStr,
                             ver,
                             Number(upd.rows[0].version),
                             `Buyer checkout ${cleanIdemp}`,
+                            `chk-out:${attemptId}:${item.productId}`,
                         ]);
                     }
                 });
                 for (const item of dairyStoreItems) {
                     dairyDeductions.push({
+                        attemptId,
+                        checkoutIdempotencyKey: cleanIdemp,
                         sourceType: 'DAIRY_STORE',
                         organizationId: scope.organizationId,
                         productId: item.productId,
-                        quantity: item.quantity,
-                        reason: `Rollback compensation for checkout ${cleanIdemp}`,
+                        quantity: fromMilliUnits(toMilliUnits(item.quantity)),
+                        reason: `Rollback compensation for checkout ${cleanIdemp} (attempt ${attemptId})`,
                         actorUserId: scope.globalCustomerId,
                     });
                 }
@@ -481,39 +512,44 @@ export class BuyerOrderService {
                     throw new DuplicateCheckoutSentinel(String(raceCheck.rows[0].id));
                 }
                 for (const item of centralStoreItems) {
-                    const cur = await client.query(`SELECT version, stock_quantity FROM central_store_products WHERE id = $1 LIMIT 1;`, [item.productId]);
+                    const cur = await client.query(`SELECT version, stock_quantity FROM central_store_products WHERE id = $1 LIMIT 1 FOR UPDATE;`, [item.productId]);
                     if (cur.rows.length === 0) {
                         throw new ConflictError(`Central product ${item.name} unavailable.`, 'INSUFFICIENT_STOCK');
                     }
                     const ver = Number(cur.rows[0].version);
-                    const before = roundHalfUp(Number(cur.rows[0].stock_quantity), 3);
-                    const after = roundHalfUp(before - item.quantity, 3);
-                    if (after < 0) {
+                    const qtyMilli = toMilliUnits(item.quantity);
+                    const beforeMilli = toMilliUnits(cur.rows[0].stock_quantity);
+                    const afterMilli = beforeMilli - qtyMilli;
+                    if (afterMilli < 0n) {
                         throw new ConflictError(`Insufficient stock for ${item.name}.`, 'INSUFFICIENT_STOCK');
                     }
+                    const qtyStr = fromMilliUnits(qtyMilli);
+                    const beforeStr = fromMilliUnits(beforeMilli);
+                    const afterStr = fromMilliUnits(afterMilli);
                     const upd = await client.query(`UPDATE central_store_products
              SET stock_quantity = $1::numeric,
                  availability_status = CASE WHEN $1::numeric <= 0 THEN 'OUT_OF_STOCK' ELSE availability_status END,
                  version = version + 1,
                  updated_at = NOW()
              WHERE id = $2 AND version = $3 AND stock_quantity >= $4::numeric
-             RETURNING id, location_id, version;`, [after, item.productId, ver, item.quantity]);
+             RETURNING id, location_id, version;`, [afterStr, item.productId, ver, qtyStr]);
                     if (upd.rows.length === 0) {
                         throw new ConflictError(`Concurrent stock conflict for ${item.name}. Please retry.`, 'INSUFFICIENT_STOCK');
                     }
                     await client.query(`INSERT INTO central_store_stock_movements (
                product_id, location_id, movement_type, delta_quantity,
                balance_before, balance_after, previous_version, new_version,
-               reason, actor_user_id
-             ) VALUES ($1, $2, 'STOCK_OUT', $3, $4, $5, $6, $7, $8, NULL);`, [
+               reason, actor_user_id, idempotency_key
+             ) VALUES ($1, $2, 'STOCK_OUT', $3::numeric, $4::numeric, $5::numeric, $6, $7, $8, NULL, $9);`, [
                         item.productId,
                         upd.rows[0].location_id,
-                        -item.quantity,
-                        before,
-                        after,
+                        fromMilliUnits(-qtyMilli),
+                        beforeStr,
+                        afterStr,
                         ver,
                         Number(upd.rows[0].version),
                         `Buyer checkout ${cleanIdemp}`,
+                        `chk-out:${attemptId}:${item.productId}`,
                     ]);
                 }
                 const chkIns = await client.query(`INSERT INTO buyer_checkouts (
@@ -870,171 +906,322 @@ export class BuyerOrderService {
             throw new NotFoundError('Central Store order not found.', 'ORDER_NOT_FOUND');
         return this.hydrateSellerOrder(res.rows[0]);
     }
-    /**
-     * Idempotent stock restoration for cancelled / rejected / expired seller orders.
-     * Ensures repeated calls NEVER restore stock twice.
-     */
-    async releaseOrderReservationsIdempotent(sellerOrderId, reason) {
-        const res = await db.query(`SELECT * FROM buyer_inventory_reservations
-       WHERE seller_order_id = $1 AND status IN ('RESERVED', 'COMMITTED');`, [sellerOrderId]);
-        let restored = 0;
-        for (const r of res.rows) {
-            const claim = await db.query(`UPDATE buyer_inventory_reservations
-         SET status = 'RELEASED', released_at = NOW(), updated_at = NOW()
-         WHERE id = $1 AND status IN ('RESERVED', 'COMMITTED')
-         RETURNING id;`, [r.id]);
-            if (claim.rows.length === 0)
-                continue; // Already released by a concurrent request
-            const qty = roundHalfUp(Number(r.reserved_quantity), 3);
-            if (r.source_type === 'DFARM_STORE') {
-                const cur = await db.query(`SELECT stock_quantity, location_id, version FROM central_store_products WHERE id = $1 LIMIT 1;`, [r.source_product_id]);
-                if (cur.rows.length > 0) {
-                    const before = roundHalfUp(Number(cur.rows[0].stock_quantity), 3);
-                    const after = roundHalfUp(before + qty, 3);
-                    const ver = Number(cur.rows[0].version);
-                    await db.query(`UPDATE central_store_products
-             SET stock_quantity = $1,
-                 availability_status = CASE WHEN availability_status = 'OUT_OF_STOCK' THEN 'AVAILABLE' ELSE availability_status END,
-                 version = version + 1, updated_at = NOW()
-             WHERE id = $2;`, [after, r.source_product_id]);
-                    await db.query(`INSERT INTO central_store_stock_movements (
-               product_id, location_id, movement_type, delta_quantity,
-               balance_before, balance_after, previous_version, new_version, reason
-             ) VALUES ($1, $2, 'STOCK_IN', $3, $4, $5, $6, $7, $8);`, [r.source_product_id, cur.rows[0].location_id, qty, before, after, ver, ver + 1, reason]);
-                }
-            }
-            else if (r.source_type === 'DAIRY_STORE' && r.organization_id) {
-                const tdb = await tenantDbManager.getStrictTenantDb(r.organization_id);
-                const cur = await tdb.query(`SELECT stock_quantity, version FROM dairy_store_products WHERE id = $1 AND organization_id = $2 LIMIT 1;`, [r.source_product_id, r.organization_id]);
-                if (cur.rows.length > 0) {
-                    const before = roundHalfUp(Number(cur.rows[0].stock_quantity), 3);
-                    const after = roundHalfUp(before + qty, 3);
-                    const ver = Number(cur.rows[0].version);
-                    await tdb.query(`UPDATE dairy_store_products
-             SET stock_quantity = $1,
-                 availability_status = CASE WHEN availability_status = 'OUT_OF_STOCK' THEN 'AVAILABLE' ELSE availability_status END,
-                 version = version + 1, updated_at = NOW()
-             WHERE id = $2 AND organization_id = $3;`, [after, r.source_product_id, r.organization_id]);
-                    await tdb.query(`INSERT INTO dairy_store_stock_movements (
-               organization_id, product_id, movement_type, delta_quantity,
-               balance_before, balance_after, previous_version, new_version, reason
-             ) VALUES ($1, $2, 'STOCK_IN', $3, $4, $5, $6, $7, $8);`, [r.organization_id, r.source_product_id, qty, before, after, ver, ver + 1, reason]);
-                }
-            }
-            restored++;
+    computeCheckoutStatusFromOrders(statuses, fallback = 'PLACED') {
+        if (statuses.length === 0)
+            return fallback;
+        if (statuses.every((s) => s === 'CANCELLED' || s === 'REJECTED')) {
+            return 'CANCELLED';
         }
-        return restored;
+        if (statuses.every((s) => s === 'DELIVERED')) {
+            return 'COMPLETED';
+        }
+        if (statuses.some((s) => s === 'CANCELLED' || s === 'REJECTED')) {
+            return 'PARTIALLY_CANCELLED';
+        }
+        if (statuses.every((s) => s === 'PENDING_PAYMENT')) {
+            return 'PENDING_PAYMENT';
+        }
+        return 'PLACED';
+    }
+    /**
+     * Executes reservation claim + durable compensation intent staging inside the caller's
+     * open control-plane transaction (holding canonical locks: checkout -> payment_tx -> orders -> reservations).
+     *
+     * - DFARM_STORE restorations execute atomically INSIDE the same transaction alongside the claim.
+     * - DAIRY_STORE restorations stage a durable PENDING buyer_stock_compensation_jobs intent inside
+     *   this transaction and return its jobId for immediate post-commit execution (+ scheduler retry on failure).
+     */
+    async claimAndStageOrderReservationReleasesTx(client, params) {
+        const orderStatus = String(params.lockedOrder.order_status).toUpperCase();
+        const orderPayStatus = String(params.lockedOrder.payment_status).toUpperCase();
+        const checkoutPayStatus = String(params.lockedCheckout.payment_status).toUpperCase();
+        const hasPaidTx = params.lockedPaymentTxs.some((t) => String(t.status).toUpperCase() === 'PAID');
+        const paidStates = new Set(['PAID', 'COD_COLLECTED', 'REFUND_PENDING', 'PARTIALLY_REFUNDED', 'REFUNDED']);
+        if (params.requireUnpaidPendingOrder) {
+            if (orderStatus !== 'PENDING_PAYMENT' || paidStates.has(orderPayStatus) || checkoutPayStatus === 'PAID' || hasPaidTx) {
+                return { claimedCount: 0, pendingTenantJobIds: [], centralRestoredCount: 0 };
+            }
+        }
+        const resvRows = (await client.query(`SELECT * FROM buyer_inventory_reservations
+         WHERE seller_order_id = $1
+         ORDER BY id ASC
+         FOR UPDATE;`, [params.sellerOrderId])).rows;
+        const allowCommittedByLifecycle = !params.requireExpired &&
+            params.allowedStatuses.includes('COMMITTED') &&
+            (orderStatus === 'CANCELLED' || orderStatus === 'REJECTED');
+        const nowMs = Date.now();
+        let claimedCount = 0;
+        let centralRestoredCount = 0;
+        const pendingTenantJobIds = [];
+        for (const r of resvRows) {
+            const rStatus = String(r.status).toUpperCase();
+            if (rStatus === 'RESERVED') {
+                if (!params.allowedStatuses.includes('RESERVED'))
+                    continue;
+                if (params.requireExpired) {
+                    if (!r.expires_at)
+                        continue;
+                    const expMs = new Date(r.expires_at).getTime();
+                    if (Number.isNaN(expMs) || expMs > nowMs)
+                        continue;
+                }
+            }
+            else if (rStatus === 'COMMITTED') {
+                // COMMITTED reservations may NEVER be released by the expiry scheduler or on active/paid orders.
+                if (!allowCommittedByLifecycle)
+                    continue;
+            }
+            else {
+                continue; // Already RELEASED or EXPIRED
+            }
+            const claimSql = params.requireExpired
+                ? `UPDATE buyer_inventory_reservations
+           SET status = 'RELEASED', released_at = NOW(), updated_at = NOW()
+           WHERE id = $1
+             AND status = 'RESERVED'
+             AND expires_at IS NOT NULL
+             AND expires_at <= NOW()
+           RETURNING *;`
+                : `UPDATE buyer_inventory_reservations
+           SET status = 'RELEASED', released_at = NOW(), updated_at = NOW()
+           WHERE id = $1 AND status = $2
+           RETURNING *;`;
+            const claimArgs = params.requireExpired ? [r.id] : [r.id, rStatus];
+            const claim = await client.query(claimSql, claimArgs);
+            if (claim.rows.length === 0)
+                continue;
+            const claimed = claim.rows[0];
+            claimedCount += 1;
+            if (claimed.source_type === 'DFARM_STORE') {
+                const compKey = `resv-release:${claimed.id}`;
+                const staged = await buyerStockCompensationService.stageCompensationIntent({
+                    idempotencyKey: compKey,
+                    compensationType: 'RESERVATION_RELEASE',
+                    sourceType: 'DFARM_STORE',
+                    organizationId: null,
+                    productId: String(claimed.source_product_id),
+                    quantity: String(claimed.reserved_quantity),
+                    sellerOrderId: params.sellerOrderId,
+                    reservationId: String(claimed.id),
+                    reason: params.reason,
+                }, client);
+                const restored = await buyerStockCompensationService.restoreCentralStoreStockWithClient(client, {
+                    idempotencyKey: compKey,
+                    productId: String(claimed.source_product_id),
+                    quantity: String(claimed.reserved_quantity),
+                    reason: params.reason,
+                });
+                await buyerStockCompensationService.markJobCompletedWithClient(client, {
+                    jobId: String(staged.job.id),
+                    idempotencyKey: compKey,
+                    movementId: restored.movementId,
+                    alreadyApplied: restored.alreadyApplied,
+                    versionConflicts: restored.versionConflicts,
+                    attemptNumber: 1,
+                });
+                centralRestoredCount += 1;
+            }
+            else if (claimed.source_type === 'DAIRY_STORE' && claimed.organization_id) {
+                const compKey = `resv-release:${claimed.id}`;
+                const staged = await buyerStockCompensationService.stageCompensationIntent({
+                    idempotencyKey: compKey,
+                    compensationType: 'RESERVATION_RELEASE',
+                    sourceType: 'DAIRY_STORE',
+                    organizationId: String(claimed.organization_id),
+                    productId: String(claimed.source_product_id),
+                    quantity: String(claimed.reserved_quantity),
+                    sellerOrderId: params.sellerOrderId,
+                    reservationId: String(claimed.id),
+                    reason: params.reason,
+                }, client);
+                pendingTenantJobIds.push(String(staged.job.id));
+            }
+        }
+        return { claimedCount, pendingTenantJobIds, centralRestoredCount };
+    }
+    /**
+     * Idempotent, transaction-safe stock restoration for cancelled / rejected / expired seller orders.
+     * Ensures:
+     *  - Canonical lock ordering across checkout -> payment_tx -> orders -> reservations.
+     *  - COMMITTED reservations are NEVER released unless the order is CANCELLED/REJECTED (never on expiry).
+     *  - Claim + durable compensation intent commit atomically (no orphaned claims on crash).
+     *  - Repeated or concurrent calls NEVER restore stock twice.
+     */
+    async releaseOrderReservationsIdempotent(sellerOrderId, reason, options) {
+        if (!UUID_RE.test(String(sellerOrderId || '')))
+            return 0;
+        const allowedStatuses = options?.requireExpired
+            ? ['RESERVED']
+            : (options?.allowedStatuses ?? ['RESERVED', 'COMMITTED']);
+        const requireExpired = options?.requireExpired === true;
+        const requireUnpaidPendingOrder = options?.requireUnpaidPendingOrder ?? requireExpired;
+        const orderMeta = await db.query(`SELECT checkout_id FROM buyer_seller_orders WHERE id = $1 LIMIT 1;`, [sellerOrderId]);
+        if (orderMeta.rows.length === 0)
+            return 0;
+        const checkoutId = String(orderMeta.rows[0].checkout_id);
+        const txOutcome = await db.withTransaction(async (client) => {
+            const chkRes = await client.query(`SELECT * FROM buyer_checkouts WHERE id = $1 LIMIT 1 FOR UPDATE;`, [checkoutId]);
+            if (chkRes.rows.length === 0) {
+                return { claimedCount: 0, pendingTenantJobIds: [] };
+            }
+            const payTxRes = await client.query(`SELECT * FROM buyer_payment_transactions WHERE checkout_id = $1 ORDER BY id ASC FOR UPDATE;`, [checkoutId]);
+            const ordRes = await client.query(`SELECT * FROM buyer_seller_orders WHERE checkout_id = $1 ORDER BY id ASC FOR UPDATE;`, [checkoutId]);
+            const targetOrder = ordRes.rows.find((o) => String(o.id) === String(sellerOrderId));
+            if (!targetOrder) {
+                return { claimedCount: 0, pendingTenantJobIds: [] };
+            }
+            return this.claimAndStageOrderReservationReleasesTx(client, {
+                sellerOrderId,
+                lockedCheckout: chkRes.rows[0],
+                lockedPaymentTxs: payTxRes.rows,
+                lockedOrder: targetOrder,
+                reason,
+                allowedStatuses,
+                requireExpired,
+                requireUnpaidPendingOrder,
+            });
+        });
+        // Execute staged cross-DB DAIRY_STORE compensations strictly after control-plane commit.
+        // Any failure remains durably PENDING in buyer_stock_compensation_jobs for retry.
+        for (const jobId of txOutcome.pendingTenantJobIds) {
+            await buyerStockCompensationService.executeCompensationJob(jobId, { ignoreBackoff: true });
+        }
+        return txOutcome.claimedCount;
     }
     async transitionOrderStatus(params) {
         if (!UUID_RE.test(params.orderId))
             throw new BadRequestError('Invalid order ID.', 'INVALID_UUID');
-        const res = await db.query(`SELECT * FROM buyer_seller_orders WHERE id = $1 LIMIT 1;`, [params.orderId]);
-        if (res.rows.length === 0)
+        const lookupRes = await db.query(`SELECT checkout_id FROM buyer_seller_orders WHERE id = $1 LIMIT 1;`, [params.orderId]);
+        if (lookupRes.rows.length === 0)
             throw new NotFoundError('Order not found.', 'ORDER_NOT_FOUND');
-        const order = res.rows[0];
-        // Strict ownership / seller scope enforcement
-        if (params.sellerScope === 'BUYER') {
-            if (String(order.buyer_membership_id) !== String(params.buyerMembershipId || '')) {
+        const checkoutId = String(lookupRes.rows[0].checkout_id);
+        const txOutcome = await db.withTransaction(async (client) => {
+            // Canonical lock order: checkout -> payment_tx -> orders -> reservations
+            const chkRes = await client.query(`SELECT * FROM buyer_checkouts WHERE id = $1 LIMIT 1 FOR UPDATE;`, [checkoutId]);
+            if (chkRes.rows.length === 0)
                 throw new NotFoundError('Order not found.', 'ORDER_NOT_FOUND');
+            const checkout = chkRes.rows[0];
+            const payTxRes = await client.query(`SELECT * FROM buyer_payment_transactions WHERE checkout_id = $1 ORDER BY id ASC FOR UPDATE;`, [checkoutId]);
+            const ordRes = await client.query(`SELECT * FROM buyer_seller_orders WHERE checkout_id = $1 ORDER BY id ASC FOR UPDATE;`, [checkoutId]);
+            const order = ordRes.rows.find((o) => String(o.id) === String(params.orderId));
+            if (!order)
+                throw new NotFoundError('Order not found.', 'ORDER_NOT_FOUND');
+            // Strict ownership / seller scope enforcement
+            if (params.sellerScope === 'BUYER') {
+                if (String(order.buyer_membership_id) !== String(params.buyerMembershipId || '')) {
+                    throw new NotFoundError('Order not found.', 'ORDER_NOT_FOUND');
+                }
+                if (params.targetStatus !== 'CANCELLED') {
+                    throw new ForbiddenError('Buyers may only request order cancellation.', 'BUYER_CANCEL_ONLY');
+                }
             }
-            if (params.targetStatus !== 'CANCELLED') {
-                throw new ForbiddenError('Buyers may only request order cancellation.', 'BUYER_CANCEL_ONLY');
+            else if (params.sellerScope === 'DAIRY') {
+                if (order.seller_type !== 'DAIRY' || String(order.organization_id || '') !== String(params.organizationId || '')) {
+                    throw new NotFoundError('Dairy order not found.', 'ORDER_NOT_FOUND');
+                }
             }
-        }
-        else if (params.sellerScope === 'DAIRY') {
-            if (order.seller_type !== 'DAIRY' || String(order.organization_id || '') !== String(params.organizationId || '')) {
-                throw new NotFoundError('Dairy order not found.', 'ORDER_NOT_FOUND');
+            else if (params.sellerScope === 'DFARM_STORE') {
+                if (order.seller_type !== 'DFARM_STORE' || order.organization_id !== null) {
+                    throw new NotFoundError('Central Store order not found.', 'ORDER_NOT_FOUND');
+                }
             }
-        }
-        else if (params.sellerScope === 'DFARM_STORE') {
-            if (order.seller_type !== 'DFARM_STORE' || order.organization_id !== null) {
-                throw new NotFoundError('Central Store order not found.', 'ORDER_NOT_FOUND');
+            const currentStatus = order.order_status;
+            const allowed = ALLOWED_ORDER_STATUS_TRANSITIONS[currentStatus] || [];
+            if (!allowed.includes(params.targetStatus)) {
+                throw new ConflictError(`Invalid order transition from ${currentStatus} to ${params.targetStatus}.`, 'INVALID_ORDER_TRANSITION');
             }
-        }
-        const currentStatus = order.order_status;
-        const allowed = ALLOWED_ORDER_STATUS_TRANSITIONS[currentStatus] || [];
-        if (!allowed.includes(params.targetStatus)) {
-            throw new ConflictError(`Invalid order transition from ${currentStatus} to ${params.targetStatus}.`, 'INVALID_ORDER_TRANSITION');
-        }
-        if ((params.targetStatus === 'REJECTED' || params.targetStatus === 'CANCELLED') && params.actorType === 'STAFF') {
-            if (!params.reason || String(params.reason).trim().length < 3) {
-                throw new BadRequestError('A reason is required when rejecting or cancelling an order.', 'REASON_REQUIRED');
+            if ((params.targetStatus === 'REJECTED' || params.targetStatus === 'CANCELLED') && params.actorType === 'STAFF') {
+                if (!params.reason || String(params.reason).trim().length < 3) {
+                    throw new BadRequestError('A reason is required when rejecting or cancelling an order.', 'REASON_REQUIRED');
+                }
             }
-        }
-        const upd = await db.query(`UPDATE buyer_seller_orders
-       SET order_status = $1::varchar,
-           rejection_reason = CASE WHEN $1::varchar = 'REJECTED' THEN $2 ELSE rejection_reason END,
-           cancellation_reason = CASE WHEN $1::varchar = 'CANCELLED' THEN $2 ELSE cancellation_reason END,
-           cancelled_by_actor_type = CASE WHEN $1::varchar IN ('CANCELLED','REJECTED') THEN $3 ELSE cancelled_by_actor_type END,
-           cancelled_by_user_id = CASE WHEN $1::varchar IN ('CANCELLED','REJECTED') THEN $4::uuid ELSE cancelled_by_user_id END,
-           delivery_assignee_name = COALESCE($5, delivery_assignee_name),
-           delivered_at = CASE WHEN $1::varchar = 'DELIVERED' THEN NOW() ELSE delivered_at END,
-           updated_at = NOW()
-       WHERE id = $6
-       RETURNING *;`, [
-            params.targetStatus,
-            params.reason ? String(params.reason).trim() : null,
-            params.actorType,
-            params.actorUserId || null,
-            params.deliveryAssigneeName ? String(params.deliveryAssigneeName).trim().slice(0, 120) : null,
-            params.orderId,
-        ]);
-        await db.query(`INSERT INTO buyer_order_status_history (
-         seller_order_id, previous_status, new_status, actor_type, actor_role, actor_user_id, reason
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7);`, [
-            params.orderId,
-            currentStatus,
-            params.targetStatus,
-            params.actorType,
-            params.actorRole,
-            params.actorUserId || null,
-            params.reason ? String(params.reason).trim() : null,
-        ]);
-        if (params.targetStatus === 'CANCELLED' || params.targetStatus === 'REJECTED') {
-            await this.releaseOrderReservationsIdempotent(params.orderId, `Order ${order.order_number} ${params.targetStatus}: ${params.reason || ''}`);
-            if (order.seller_type === 'DAIRY' && order.organization_id && order.payment_status === 'COD_COLLECTED') {
-                await this.mirrorDairyOrderCodReversalToTenantCashBook({
-                    orderId: order.id,
-                    orderNumber: order.order_number,
-                    organizationId: String(order.organization_id),
-                    amount: roundHalfUp(Number(order.total_amount), 2),
-                    buyerName: order.buyer_name_snapshot || null,
-                    reason: `Order ${params.targetStatus}: ${params.reason || 'Cancelled after COD collection'}`,
-                    actorUserId: params.actorUserId || null,
-                    entryType: 'BUYER_ORDER_COD_REVERSAL',
-                    idempotencyKey: `BUYER-ORDER-COD-REV-${order.id}`,
+            const upd = await client.query(`UPDATE buyer_seller_orders
+         SET order_status = $1::varchar,
+             rejection_reason = CASE WHEN $1::varchar = 'REJECTED' THEN $2 ELSE rejection_reason END,
+             cancellation_reason = CASE WHEN $1::varchar = 'CANCELLED' THEN $2 ELSE cancellation_reason END,
+             cancelled_by_actor_type = CASE WHEN $1::varchar IN ('CANCELLED','REJECTED') THEN $3 ELSE cancelled_by_actor_type END,
+             cancelled_by_user_id = CASE WHEN $1::varchar IN ('CANCELLED','REJECTED') THEN $4::uuid ELSE cancelled_by_user_id END,
+             delivery_assignee_name = COALESCE($5, delivery_assignee_name),
+             delivered_at = CASE WHEN $1::varchar = 'DELIVERED' THEN NOW() ELSE delivered_at END,
+             updated_at = NOW()
+         WHERE id = $6 AND order_status = $7
+         RETURNING *;`, [
+                params.targetStatus,
+                params.reason ? String(params.reason).trim() : null,
+                params.actorType,
+                params.actorUserId || null,
+                params.deliveryAssigneeName ? String(params.deliveryAssigneeName).trim().slice(0, 120) : null,
+                params.orderId,
+                currentStatus,
+            ]);
+            if (upd.rows.length === 0) {
+                throw new ConflictError('Order status changed concurrently. Please retry.', 'INVALID_ORDER_TRANSITION');
+            }
+            const updatedOrder = upd.rows[0];
+            await client.query(`INSERT INTO buyer_order_status_history (
+           seller_order_id, previous_status, new_status, actor_type, actor_role, actor_user_id, reason
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7);`, [
+                params.orderId,
+                currentStatus,
+                params.targetStatus,
+                params.actorType,
+                params.actorRole,
+                params.actorUserId || null,
+                params.reason ? String(params.reason).trim() : null,
+            ]);
+            let pendingTenantJobIds = [];
+            if (params.targetStatus === 'CANCELLED' || params.targetStatus === 'REJECTED') {
+                const rel = await this.claimAndStageOrderReservationReleasesTx(client, {
+                    sellerOrderId: params.orderId,
+                    lockedCheckout: checkout,
+                    lockedPaymentTxs: payTxRes.rows,
+                    lockedOrder: updatedOrder,
+                    reason: `Order ${order.order_number} ${params.targetStatus}: ${params.reason || ''}`,
+                    allowedStatuses: ['RESERVED', 'COMMITTED'],
+                    requireExpired: false,
+                    requireUnpaidPendingOrder: false,
                 });
+                pendingTenantJobIds = rel.pendingTenantJobIds;
             }
+            // Recompute parent checkout summary status from locked sibling orders
+            const nextStatuses = ordRes.rows.map((r) => String(r.id) === String(params.orderId) ? String(params.targetStatus) : String(r.order_status));
+            const nextCheckoutStatus = this.computeCheckoutStatusFromOrders(nextStatuses, 'PLACED');
+            await client.query(`UPDATE buyer_checkouts SET checkout_status = $1, updated_at = NOW() WHERE id = $2;`, [nextCheckoutStatus, checkoutId]);
+            return { updatedOrder, originalOrder: order, pendingTenantJobIds };
+        });
+        // Strictly post-commit: execute staged DAIRY_STORE compensations, COD reversal mirror, and notifications
+        for (const jobId of txOutcome.pendingTenantJobIds) {
+            await buyerStockCompensationService.executeCompensationJob(jobId, { ignoreBackoff: true });
         }
-        // Recompute parent checkout summary status (never incorrectly flips other sellers!)
-        const sibRes = await db.query(`SELECT order_status FROM buyer_seller_orders WHERE checkout_id = $1;`, [order.checkout_id]);
-        const statuses = sibRes.rows.map((r) => String(r.order_status));
-        let nextCheckoutStatus = 'PLACED';
-        if (statuses.every((s) => s === 'CANCELLED' || s === 'REJECTED')) {
-            nextCheckoutStatus = 'CANCELLED';
+        const { updatedOrder, originalOrder } = txOutcome;
+        if ((params.targetStatus === 'CANCELLED' || params.targetStatus === 'REJECTED') &&
+            originalOrder.seller_type === 'DAIRY' &&
+            originalOrder.organization_id &&
+            originalOrder.payment_status === 'COD_COLLECTED') {
+            await this.mirrorDairyOrderCodReversalToTenantCashBook({
+                orderId: originalOrder.id,
+                orderNumber: originalOrder.order_number,
+                organizationId: String(originalOrder.organization_id),
+                amount: roundHalfUp(Number(originalOrder.total_amount), 2),
+                buyerName: originalOrder.buyer_name_snapshot || null,
+                reason: `Order ${params.targetStatus}: ${params.reason || 'Cancelled after COD collection'}`,
+                actorUserId: params.actorUserId || null,
+                entryType: 'BUYER_ORDER_COD_REVERSAL',
+                idempotencyKey: `BUYER-ORDER-COD-REV-${originalOrder.id}`,
+            });
         }
-        else if (statuses.every((s) => s === 'DELIVERED')) {
-            nextCheckoutStatus = 'COMPLETED';
-        }
-        else if (statuses.some((s) => s === 'CANCELLED' || s === 'REJECTED')) {
-            nextCheckoutStatus = 'PARTIALLY_CANCELLED';
-        }
-        await db.query(`UPDATE buyer_checkouts SET checkout_status = $1, updated_at = NOW() WHERE id = $2;`, [
-            nextCheckoutStatus,
-            order.checkout_id,
-        ]);
         await buyerNotificationService.emit({
             dedupeKey: `order-status:${params.orderId}:${params.targetStatus}`,
             recipientType: 'BUYER',
-            recipientBuyerMembershipId: order.buyer_membership_id,
+            recipientBuyerMembershipId: originalOrder.buyer_membership_id,
             eventType: `ORDER_${params.targetStatus}`,
-            title: `Order ${order.order_number}: ${params.targetStatus.replace(/_/g, ' ')}`,
+            title: `Order ${originalOrder.order_number}: ${params.targetStatus.replace(/_/g, ' ')}`,
             message: params.reason
-                ? `${order.seller_name} updated your order (${params.reason}).`
-                : `${order.seller_name} updated your order status to ${params.targetStatus.replace(/_/g, ' ')}.`,
-            payload: { orderId: order.id, status: params.targetStatus },
+                ? `${originalOrder.seller_name} updated your order (${params.reason}).`
+                : `${originalOrder.seller_name} updated your order status to ${params.targetStatus.replace(/_/g, ' ')}.`,
+            payload: { orderId: originalOrder.id, status: params.targetStatus },
         });
-        return this.hydrateSellerOrder(upd.rows[0]);
+        return this.hydrateSellerOrder(updatedOrder);
     }
     /**
      * Idempotently mirrors a Dairy buyer order COD cash inflow into the tenant's
@@ -1391,41 +1578,91 @@ export class BuyerOrderService {
         return this.hydrateSellerOrder(updatedOrder);
     }
     async releaseExpiredReservationsOnce() {
+        // Candidate discovery ONLY — never authoritative! Every candidate is locked and
+        // re-verified inside its own atomic control-plane transaction below (R1 + R4 fix).
         const res = await db.query(`SELECT DISTINCT seller_order_id
        FROM buyer_inventory_reservations
        WHERE status = 'RESERVED' AND expires_at IS NOT NULL AND expires_at <= NOW();`);
-        let count = 0;
-        const touchedCheckoutIds = new Set();
+        let expiredOrders = 0;
+        let skippedOrders = 0;
+        let compensatedCount = 0;
+        let pendingCompensationCount = 0;
         for (const row of res.rows) {
-            await this.releaseOrderReservationsIdempotent(row.seller_order_id, 'Reservation expired prior to payment');
-            const upd = await db.query(`UPDATE buyer_seller_orders
-         SET order_status = 'CANCELLED', cancellation_reason = 'Payment reservation expired', updated_at = NOW()
-         WHERE id = $1 AND order_status = 'PENDING_PAYMENT'
-         RETURNING id, checkout_id;`, [row.seller_order_id]);
-            if (upd.rows.length > 0) {
-                touchedCheckoutIds.add(upd.rows[0].checkout_id);
-                await db.query(`INSERT INTO buyer_order_status_history (
-             seller_order_id, previous_status, new_status, actor_type, actor_role, actor_user_id, reason
-           ) VALUES ($1, 'PENDING_PAYMENT', 'CANCELLED', 'SYSTEM', 'SCHEDULER', NULL, 'Payment reservation expired');`, [row.seller_order_id]);
+            const sellerOrderId = String(row.seller_order_id);
+            const metaRes = await db.query(`SELECT checkout_id FROM buyer_seller_orders WHERE id = $1 LIMIT 1;`, [sellerOrderId]);
+            if (metaRes.rows.length === 0) {
+                skippedOrders += 1;
+                continue;
             }
-            count++;
+            const checkoutId = String(metaRes.rows[0].checkout_id);
+            const txOutcome = await db.withTransaction(async (client) => {
+                // Canonical lock order matching BuyerPaymentService & transitionOrderStatus:
+                // buyer_checkouts -> buyer_payment_transactions -> buyer_seller_orders -> buyer_inventory_reservations
+                const chkRes = await client.query(`SELECT * FROM buyer_checkouts WHERE id = $1 LIMIT 1 FOR UPDATE;`, [checkoutId]);
+                if (chkRes.rows.length === 0) {
+                    return { expired: false, centralRestoredCount: 0, pendingTenantJobIds: [] };
+                }
+                const checkout = chkRes.rows[0];
+                const payTxRes = await client.query(`SELECT * FROM buyer_payment_transactions WHERE checkout_id = $1 ORDER BY id ASC FOR UPDATE;`, [checkoutId]);
+                const ordRes = await client.query(`SELECT * FROM buyer_seller_orders WHERE checkout_id = $1 ORDER BY id ASC FOR UPDATE;`, [checkoutId]);
+                const targetOrder = ordRes.rows.find((o) => String(o.id) === sellerOrderId);
+                if (!targetOrder) {
+                    return { expired: false, centralRestoredCount: 0, pendingTenantJobIds: [] };
+                }
+                // Strict re-check under lock: NEVER release a PAID/PLACED order or a COMMITTED reservation!
+                const rel = await this.claimAndStageOrderReservationReleasesTx(client, {
+                    sellerOrderId,
+                    lockedCheckout: checkout,
+                    lockedPaymentTxs: payTxRes.rows,
+                    lockedOrder: targetOrder,
+                    reason: 'Reservation expired prior to payment',
+                    allowedStatuses: ['RESERVED'],
+                    requireExpired: true,
+                    requireUnpaidPendingOrder: true,
+                });
+                if (rel.claimedCount === 0) {
+                    return { expired: false, centralRestoredCount: 0, pendingTenantJobIds: [] };
+                }
+                const upd = await client.query(`UPDATE buyer_seller_orders
+           SET order_status = 'CANCELLED',
+               cancellation_reason = 'Payment reservation expired',
+               updated_at = NOW()
+           WHERE id = $1 AND order_status = 'PENDING_PAYMENT' AND payment_status <> 'PAID'
+           RETURNING id, checkout_id;`, [sellerOrderId]);
+                if (upd.rows.length > 0) {
+                    await client.query(`INSERT INTO buyer_order_status_history (
+               seller_order_id, previous_status, new_status, actor_type, actor_role, actor_user_id, reason
+             ) VALUES ($1, 'PENDING_PAYMENT', 'CANCELLED', 'SYSTEM', 'SCHEDULER', NULL, 'Payment reservation expired');`, [sellerOrderId]);
+                    const nextStatuses = ordRes.rows.map((r) => String(r.id) === sellerOrderId ? 'CANCELLED' : String(r.order_status));
+                    const nextCheckoutStatus = this.computeCheckoutStatusFromOrders(nextStatuses, 'PENDING_PAYMENT');
+                    await client.query(`UPDATE buyer_checkouts SET checkout_status = $1, updated_at = NOW() WHERE id = $2 AND payment_status <> 'PAID';`, [nextCheckoutStatus, checkoutId]);
+                }
+                return {
+                    expired: true,
+                    centralRestoredCount: rel.centralRestoredCount,
+                    pendingTenantJobIds: rel.pendingTenantJobIds,
+                };
+            });
+            if (!txOutcome.expired) {
+                skippedOrders += 1;
+                continue;
+            }
+            expiredOrders += 1;
+            compensatedCount += txOutcome.centralRestoredCount;
+            // Execute staged cross-DB DAIRY_STORE compensations strictly after control-plane commit
+            for (const jobId of txOutcome.pendingTenantJobIds) {
+                const exec = await buyerStockCompensationService.executeCompensationJob(jobId, {
+                    ignoreBackoff: true,
+                });
+                if (exec.status === 'COMPLETED') {
+                    compensatedCount += 1;
+                }
+                else {
+                    pendingCompensationCount += 1;
+                }
+            }
         }
-        for (const checkoutId of touchedCheckoutIds) {
-            const sibRes = await db.query(`SELECT order_status FROM buyer_seller_orders WHERE checkout_id = $1;`, [checkoutId]);
-            const statuses = sibRes.rows.map((r) => String(r.order_status));
-            let nextCheckoutStatus = 'PENDING_PAYMENT';
-            if (statuses.every((s) => s === 'CANCELLED' || s === 'REJECTED')) {
-                nextCheckoutStatus = 'CANCELLED';
-            }
-            else if (statuses.some((s) => s === 'CANCELLED' || s === 'REJECTED')) {
-                nextCheckoutStatus = 'PARTIALLY_CANCELLED';
-            }
-            await db.query(`UPDATE buyer_checkouts SET checkout_status = $1, updated_at = NOW() WHERE id = $2;`, [
-                nextCheckoutStatus,
-                checkoutId,
-            ]);
-        }
-        return { expiredOrders: count };
+        return { expiredOrders, skippedOrders, compensatedCount, pendingCompensationCount };
     }
 }
 export const buyerOrderService = new BuyerOrderService();

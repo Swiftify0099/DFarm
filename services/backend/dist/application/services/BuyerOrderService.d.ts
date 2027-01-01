@@ -6,6 +6,23 @@ export interface RequestedCheckoutItem {
     quantity: number;
     expectedUnitPrice?: number;
 }
+interface StockDeductionRecord {
+    attemptId: string;
+    checkoutIdempotencyKey: string | null;
+    sourceType: 'DAIRY_STORE' | 'DFARM_STORE';
+    organizationId: string | null;
+    productId: string;
+    quantity: string;
+    reason: string;
+    actorUserId: string;
+}
+export interface StockCompensationBatchResult {
+    attempted: number;
+    completed: number;
+    pending: number;
+    permanentFailure: number;
+    jobIds: string[];
+}
 export declare class BuyerOrderService {
     /**
      * Computes a fresh, server-authoritative checkout quote with independent
@@ -17,7 +34,17 @@ export declare class BuyerOrderService {
         items: RequestedCheckoutItem[];
         selectedSlots?: Record<string, string>;
     }): Promise<CheckoutQuoteDTO>;
-    private compensateRestoreStock;
+    /**
+     * Durably stages and executes stock restoration compensation for deductions that
+     * committed independently of a failed transaction (e.g. DAIRY_STORE before a
+     * control-plane failure) or explicit ownership-routed DFARM_STORE compensation.
+     *
+     * NEVER silently swallows errors: every intent is persisted to
+     * buyer_stock_compensation_jobs with a stable unique idempotency key, errors are
+     * classified and logged via logger.error, and transient failures remain PENDING
+     * for controlled scheduler recovery.
+     */
+    compensateRestoreStock(deductions: StockDeductionRecord[]): Promise<StockCompensationBatchResult>;
     /**
      * Atomically places a single Buyer Checkout, splits items into separate seller orders
      * (`DAIRY` vs `DFARM_STORE`), reserves/deducts inventory concurrency-safely, enforces
@@ -627,11 +654,29 @@ export declare class BuyerOrderService {
             createdAt: string | null;
         }[];
     }>;
+    private computeCheckoutStatusFromOrders;
     /**
-     * Idempotent stock restoration for cancelled / rejected / expired seller orders.
-     * Ensures repeated calls NEVER restore stock twice.
+     * Executes reservation claim + durable compensation intent staging inside the caller's
+     * open control-plane transaction (holding canonical locks: checkout -> payment_tx -> orders -> reservations).
+     *
+     * - DFARM_STORE restorations execute atomically INSIDE the same transaction alongside the claim.
+     * - DAIRY_STORE restorations stage a durable PENDING buyer_stock_compensation_jobs intent inside
+     *   this transaction and return its jobId for immediate post-commit execution (+ scheduler retry on failure).
      */
-    releaseOrderReservationsIdempotent(sellerOrderId: string, reason: string): Promise<number>;
+    private claimAndStageOrderReservationReleasesTx;
+    /**
+     * Idempotent, transaction-safe stock restoration for cancelled / rejected / expired seller orders.
+     * Ensures:
+     *  - Canonical lock ordering across checkout -> payment_tx -> orders -> reservations.
+     *  - COMMITTED reservations are NEVER released unless the order is CANCELLED/REJECTED (never on expiry).
+     *  - Claim + durable compensation intent commit atomically (no orphaned claims on crash).
+     *  - Repeated or concurrent calls NEVER restore stock twice.
+     */
+    releaseOrderReservationsIdempotent(sellerOrderId: string, reason: string, options?: {
+        allowedStatuses?: readonly ('RESERVED' | 'COMMITTED')[];
+        requireExpired?: boolean;
+        requireUnpaidPendingOrder?: boolean;
+    }): Promise<number>;
     transitionOrderStatus(params: {
         orderId: string;
         targetStatus: BuyerOrderStatus;
@@ -812,7 +857,11 @@ export declare class BuyerOrderService {
     }>;
     releaseExpiredReservationsOnce(): Promise<{
         expiredOrders: number;
+        skippedOrders: number;
+        compensatedCount: number;
+        pendingCompensationCount: number;
     }>;
 }
 export declare const buyerOrderService: BuyerOrderService;
+export {};
 //# sourceMappingURL=BuyerOrderService.d.ts.map

@@ -50,9 +50,22 @@ export function registerPgMemSqlFunctions(db: any): void {
 export class PostgresDatabase {
   private static instance: PostgresDatabase;
   public readonly pool: pg.Pool;
+  private memDbInstance: any = null;
   private memDbAdapter: any = null;
+  private memDbMutexTail: Promise<void> = Promise.resolve();
   private isPostgresConnected: boolean | null = null;
   private closePromise: Promise<void> | null = null;
+
+  private async acquireMemDbMutex(): Promise<() => void> {
+    let release!: () => void;
+    const next = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const prev = this.memDbMutexTail;
+    this.memDbMutexTail = prev.then(() => next);
+    await prev;
+    return release;
+  }
 
   private constructor() {
     const connectionString = config.CENTRAL_DATABASE_URL || config.DATABASE_URL;
@@ -433,6 +446,7 @@ export class PostgresDatabase {
       '086_buyer_orders_payments_subscriptions.sql',
       '087_central_store_category_images.sql',
       '088_canonical_billing_and_advance_installments.sql',
+      '089_buyer_stock_compensation_and_movement_idempotency.sql',
     ];
 
     const possibleDirs = [
@@ -775,6 +789,7 @@ export class PostgresDatabase {
       `);
     } catch {}
 
+    this.memDbInstance = db;
     this.memDbAdapter = db.adapters.createPg();
     return this.memDbAdapter;
   }
@@ -786,11 +801,41 @@ export class PostgresDatabase {
     return text;
   }
 
-  private wrapPgMemPool(adapter: any): any {
+  private executePgMemSavepointSql(
+    sql: string,
+    savepoints?: Map<string, ReturnType<any>>
+  ): pg.QueryResult<any> | null {
+    if (!this.memDbInstance || !savepoints) return null;
+    const trimmed = sql.trim().replace(/;+$/, '').trim();
+    const spMatch = /^SAVEPOINT\s+([a-zA-Z_][a-zA-Z0-9_]*)$/i.exec(trimmed);
+    if (spMatch?.[1]) {
+      savepoints.set(spMatch[1].toLowerCase(), this.memDbInstance.backup());
+      return { rows: [], rowCount: 0, command: 'SAVEPOINT', oid: 0, fields: [] } as any;
+    }
+    const relMatch = /^RELEASE\s+(?:SAVEPOINT\s+)?([a-zA-Z_][a-zA-Z0-9_]*)$/i.exec(trimmed);
+    if (relMatch?.[1]) {
+      savepoints.delete(relMatch[1].toLowerCase());
+      return { rows: [], rowCount: 0, command: 'RELEASE', oid: 0, fields: [] } as any;
+    }
+    const rbMatch = /^ROLLBACK\s+TO\s+(?:SAVEPOINT\s+)?([a-zA-Z_][a-zA-Z0-9_]*)$/i.exec(trimmed);
+    if (rbMatch?.[1]) {
+      const snap = savepoints.get(rbMatch[1].toLowerCase());
+      if (!snap) {
+        throw new Error(`savepoint "${rbMatch[1]}" does not exist`);
+      }
+      snap.restore();
+      return { rows: [], rowCount: 0, command: 'ROLLBACK', oid: 0, fields: [] } as any;
+    }
+    return null;
+  }
+
+  private wrapPgMemPool(adapter: any, savepoints?: Map<string, ReturnType<any>>): any {
     const memPool = new adapter.Pool();
     const rawQuery = memPool.query.bind(memPool);
     memPool.query = (text: any, params?: any[]) => {
       if (typeof text === 'string') {
+        const spRes = this.executePgMemSavepointSql(text, savepoints);
+        if (spRes) return Promise.resolve(spRes);
         return rawQuery(this.normalizePgMemSql(text), params);
       }
       return rawQuery(text, params);
@@ -804,6 +849,8 @@ export class PostgresDatabase {
       const rawClientQuery = (client as any).__origMemQuery;
       client.query = (text: any, params?: any[]) => {
         if (typeof text === 'string') {
+          const spRes = this.executePgMemSavepointSql(text, savepoints);
+          if (spRes) return Promise.resolve(spRes);
           return rawClientQuery(this.normalizePgMemSql(text), params);
         }
         return rawClientQuery(text, params);
@@ -840,9 +887,14 @@ export class PostgresDatabase {
             this.isPostgresConnected = false;
           }
           logger.warn({ error: err.message, code: err.code }, 'Physical PostgreSQL disconnected. Using in-memory database fallback for development.');
-          const adapter = this.getOrCreateTestMemDb();
-          const pool = this.wrapPgMemPool(adapter);
-          return await pool.query(text, params);
+          const release = await this.acquireMemDbMutex();
+          try {
+            const adapter = this.getOrCreateTestMemDb();
+            const pool = this.wrapPgMemPool(adapter);
+            return await pool.query(text, params);
+          } finally {
+            release();
+          }
         }
 
         throw err;
@@ -851,9 +903,14 @@ export class PostgresDatabase {
 
     // 2. Fallback to isolated test double in unit test mode or development
     if (canFallbackToMem) {
-      const adapter = this.getOrCreateTestMemDb();
-      const pool = this.wrapPgMemPool(adapter);
-      return await pool.query(text, params);
+      const release = await this.acquireMemDbMutex();
+      try {
+        const adapter = this.getOrCreateTestMemDb();
+        const pool = this.wrapPgMemPool(adapter);
+        return await pool.query(text, params);
+      } finally {
+        release();
+      }
     }
 
     throw new Error('PostgreSQL central database connection is currently unavailable.');
@@ -942,20 +999,31 @@ export class PostgresDatabase {
     }
 
     if (canFallbackToMem) {
+      // Serialize pg-mem transactions & queries and snapshot/restore via db.backup()
+      // because pg-mem's client.query('ROLLBACK') is otherwise a no-op.
+      // Production physical PostgreSQL path above is completely untouched.
+      const releaseMutex = await this.acquireMemDbMutex();
+      const savepoints = new Map<string, ReturnType<any>>();
       const adapter = this.getOrCreateTestMemDb();
-      const pool = this.wrapPgMemPool(adapter);
+      const pool = this.wrapPgMemPool(adapter, savepoints);
       const client = await pool.connect();
       (client as any).__isPgMem = true;
+      const backup = this.memDbInstance?.backup?.();
       try {
         await client.query('BEGIN');
         const result = await callback(client);
         await client.query('COMMIT');
         return result;
       } catch (error) {
-        await client.query('ROLLBACK');
+        await client.query('ROLLBACK').catch(() => {});
+        if (backup) {
+          backup.restore();
+        }
         throw error;
       } finally {
+        savepoints.clear();
         client.release();
+        releaseMutex();
       }
     }
 

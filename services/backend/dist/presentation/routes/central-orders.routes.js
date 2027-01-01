@@ -7,6 +7,7 @@ import { buyerOrderService } from '../../application/services/BuyerOrderService.
 import { buyerDeliveryPolicyService } from '../../application/services/BuyerDeliveryPolicyService.js';
 import { buyerPaymentService } from '../../application/services/BuyerPaymentService.js';
 import { buyerNotificationService } from '../../application/services/BuyerNotificationService.js';
+import { buyerStockCompensationService } from '../../application/services/BuyerStockCompensationService.js';
 import { platformSchedulerCoordinator } from '../../application/services/PlatformSchedulerCoordinator.js';
 import { ForbiddenError } from '../../shared/errors/app-error.js';
 const router = Router();
@@ -182,6 +183,34 @@ router.post('/scheduler/release-expired', authorizePermission('central_orders:ma
         next(err);
     }
 });
+router.get('/stock-compensations', authorizePermission('central_orders:read', 'central_orders:manage'), async (req, res, next) => {
+    try {
+        const unresolvedOnly = String(req.query.unresolvedOnly || '').toLowerCase() === 'true';
+        const status = req.query.status ? String(req.query.status) : undefined;
+        const orgId = req.query.organizationId ? String(req.query.organizationId) : undefined;
+        const data = await buyerStockCompensationService.listCompensationJobs({
+            organizationId: orgId || null,
+            status,
+            unresolvedOnly,
+        });
+        res.status(200).json({ success: true, data });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.post('/stock-compensations/retry', authorizePermission('central_orders:manage'), async (req, res, next) => {
+    try {
+        const ignoreBackoff = req.body?.ignoreBackoff === true;
+        const data = await platformSchedulerCoordinator.runBuyerStockCompensationSweepOnce({
+            ignoreBackoff,
+        });
+        res.status(200).json({ success: true, data });
+    }
+    catch (err) {
+        next(err);
+    }
+});
 router.get('/scheduler/status', authorizePermission('central_orders:read', 'central_orders:manage'), async (_req, res) => {
     const snap = platformSchedulerCoordinator.getHealthSnapshot();
     res.status(200).json({
@@ -189,6 +218,7 @@ router.get('/scheduler/status', authorizePermission('central_orders:read', 'cent
         data: {
             buyerSubscriptions: snap.buyerSubscriptions,
             buyerExpiredReservations: snap.buyerExpiredReservations,
+            buyerStockCompensations: snap.buyerStockCompensations,
         },
     });
 });
