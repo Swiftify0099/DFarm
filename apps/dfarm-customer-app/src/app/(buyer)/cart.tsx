@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import {
   Alert,
   Image,
@@ -9,7 +9,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import {
   BuyerArrowRightIcon,
   BuyerCartOutlineIcon,
@@ -27,6 +27,7 @@ import {
 import { buyerApi } from '../../features/buyer/buyerApi';
 import {
   computeCartSubtotal,
+  expiryScopeForOwnership,
   groupCartBySeller,
   useBuyerCartStore,
 } from '../../features/buyer/buyerCartStore';
@@ -40,38 +41,66 @@ export default function BuyerCartScreen() {
   const removeItem = useBuyerCartStore((s) => s.removeItem);
   const clearCart = useBuyerCartStore((s) => s.clearCart);
   const applyRefreshResults = useBuyerCartStore((s) => s.applyRefreshResults);
+  const pruneExpiredItems = useBuyerCartStore((s) => s.pruneExpiredItems);
+  const expiredNotice = useBuyerCartStore((s) => s.expiredNotice);
+  const clearExpiredNotice = useBuyerCartStore((s) => s.clearExpiredNotice);
+  const sellerCartExpiryMinutes = useBuyerCartStore((s) => s.sellerCartExpiryMinutes);
   const lastRefreshedAt = useBuyerCartStore((s) => s.lastRefreshedAt);
 
   const [refreshing, setRefreshing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const autoRefreshingRef = useRef(false);
 
   const groups = groupCartBySeller(items);
   const itemSubtotal = computeCartSubtotal(items);
   const hasUnavailable = items.some((i) => !i.isAvailable);
 
-  const handleRefreshPrices = async () => {
-    if (items.length === 0) return;
-    setRefreshing(true);
-    setNotice(null);
-    try {
-      const res = await buyerApi.refreshCart(
-        items.map((i) => ({
-          ownershipType: i.ownershipType,
-          productId: i.productId,
-          expectedUnitPrice: i.unitPrice,
-        }))
-      );
-      const outcome = applyRefreshResults(res.results, res.refreshedAt);
-      setNotice(
-        outcome.hasChanges
-          ? `${outcome.changedCount} item(s) updated based on latest price or availability.`
-          : 'All cart prices and availability are up to date.'
-      );
-    } catch (err: any) {
-      setNotice(err?.message || 'Unable to refresh catalogue prices right now.');
-    } finally {
-      setRefreshing(false);
-    }
+  const runPriceRefresh = useCallback(
+    async (opts: { silentIfUnchanged?: boolean } = {}) => {
+      pruneExpiredItems();
+      const currentItems = useBuyerCartStore.getState().items;
+      if (currentItems.length === 0 || autoRefreshingRef.current) return;
+      autoRefreshingRef.current = true;
+      setRefreshing(true);
+      if (!opts.silentIfUnchanged) setNotice(null);
+      try {
+        const res = await buyerApi.refreshCart(
+          currentItems.map((i) => ({
+            ownershipType: i.ownershipType,
+            productId: i.productId,
+            expectedUnitPrice: i.unitPrice,
+          }))
+        );
+        const outcome = applyRefreshResults(
+          res.results,
+          res.refreshedAt,
+          res.sellerCartExpiryMinutes
+        );
+        if (outcome.changedCount > 0) {
+          setNotice(`${outcome.changedCount} item(s) updated based on latest price or availability.`);
+        } else if (!opts.silentIfUnchanged && outcome.expiredCount === 0) {
+          setNotice('All cart prices and availability are up to date.');
+        }
+      } catch (err: any) {
+        if (!opts.silentIfUnchanged) {
+          setNotice(err?.message || 'Unable to refresh catalogue prices right now.');
+        }
+      } finally {
+        autoRefreshingRef.current = false;
+        setRefreshing(false);
+      }
+    },
+    [applyRefreshResults, pruneExpiredItems]
+  );
+
+  useFocusEffect(
+    useCallback(() => {
+      void runPriceRefresh({ silentIfUnchanged: true });
+    }, [runPriceRefresh])
+  );
+
+  const handleRefreshPrices = () => {
+    void runPriceRefresh({ silentIfUnchanged: false });
   };
 
   const confirmClear = () => {
@@ -122,6 +151,14 @@ export default function BuyerCartScreen() {
 
       {items.length === 0 ? (
         <View style={styles.emptyWrap}>
+          {expiredNotice ? (
+            <View style={[styles.noticeBanner, { alignSelf: 'stretch', marginBottom: 8 }]}>
+              <Text style={styles.noticeText}>{expiredNotice}</Text>
+              <Pressable onPress={clearExpiredNotice} hitSlop={8}>
+                <Text style={styles.noticeDismiss}>OK</Text>
+              </Pressable>
+            </View>
+          ) : null}
           <View style={styles.emptyIconCircle}>
             <BuyerCartOutlineIcon size={34} color={BUYER_COLORS.forest} />
           </View>
@@ -141,6 +178,14 @@ export default function BuyerCartScreen() {
       ) : (
         <>
           <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+            {expiredNotice ? (
+              <View style={styles.noticeBanner}>
+                <Text style={styles.noticeText}>{expiredNotice}</Text>
+                <Pressable onPress={clearExpiredNotice} hitSlop={8}>
+                  <Text style={styles.noticeDismiss}>OK</Text>
+                </Pressable>
+              </View>
+            ) : null}
             {notice ? (
               <View style={styles.noticeBanner}>
                 <Text style={styles.noticeText}>{notice}</Text>
@@ -150,7 +195,10 @@ export default function BuyerCartScreen() {
               </View>
             ) : null}
 
-            {groups.map((group) => (
+            {groups.map((group) => {
+              const sellerExpiryMin =
+                sellerCartExpiryMinutes[expiryScopeForOwnership(group.ownershipType)];
+              return (
               <View key={group.groupKey} style={styles.sellerSection}>
                 <View style={styles.sellerHeader}>
                   <BuyerSellerEmblem ownershipType={group.ownershipType} size={28} />
@@ -158,7 +206,10 @@ export default function BuyerCartScreen() {
                     <Text style={styles.sellerName} numberOfLines={1}>
                       {group.sellerName}
                     </Text>
-                    <Text style={styles.sellerType}>{group.sellerTypeLabel}</Text>
+                    <Text style={styles.sellerType}>
+                      {group.sellerTypeLabel}
+                      {sellerExpiryMin ? ` · Auto-clears after ${sellerExpiryMin} min` : ''}
+                    </Text>
                   </View>
                   <Text style={styles.sellerSubtotal}>{formatRupees(group.subtotal)}</Text>
                 </View>
@@ -237,7 +288,8 @@ export default function BuyerCartScreen() {
                   ))}
                 </View>
               </View>
-            ))}
+              );
+            })}
 
             {lastRefreshedAt ? (
               <Text style={styles.syncHint}>
@@ -272,11 +324,13 @@ export default function BuyerCartScreen() {
 
             <Pressable
               onPress={() => {
-                if (items.length === 0) {
+                pruneExpiredItems();
+                const latestItems = useBuyerCartStore.getState().items;
+                if (latestItems.length === 0) {
                   setNotice('Add items to your cart before proceeding to checkout.');
                   return;
                 }
-                const invalidQty = items.find((i) => !Number.isFinite(i.quantity) || i.quantity <= 0);
+                const invalidQty = latestItems.find((i) => !Number.isFinite(i.quantity) || i.quantity <= 0);
                 if (invalidQty) {
                   setNotice(`Invalid quantity for ${invalidQty.name}. Remove or update it before continuing.`);
                   return;

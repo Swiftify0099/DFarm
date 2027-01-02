@@ -48,6 +48,7 @@ export interface BuyerHomeCatalog {
     code: string | null;
     hasOwnShop: boolean;
     status: string;
+    cartExpiryMinutes?: number | null;
   };
   banners: unknown[];
   categories: BuyerCategory[];
@@ -62,6 +63,7 @@ export interface BuyerHomeCatalog {
     sellerName: 'DFarm Central Store';
     categories: BuyerCategory[];
     products: BuyerCatalogItem[];
+    cartExpiryMinutes?: number | null;
   };
   deliveryNotice: string;
   fetchedAt: string;
@@ -362,6 +364,10 @@ export const buyerApi = {
     results: BuyerCartRefreshResultItem[];
     deliveryNotice: string;
     refreshedAt: string;
+    sellerCartExpiryMinutes?: {
+      DAIRY: number | null;
+      DFARM_STORE: number | null;
+    };
   }> {
     const res = await apiClient.post('/buyer/cart/refresh', { items });
     return res.data?.data;

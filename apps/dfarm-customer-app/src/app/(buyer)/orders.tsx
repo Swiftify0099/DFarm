@@ -1,9 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
   Modal,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -11,7 +12,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   BuyerArrowRightIcon,
@@ -34,6 +35,7 @@ import {
 } from '../../features/buyer/buyerApi';
 import { useBuyerCartStore } from '../../features/buyer/buyerCartStore';
 import {
+  ONGOING_ORDER_STATUSES,
   countOrderItems,
   formatOrderDate,
   formatOrderStatusLabel,
@@ -78,11 +80,52 @@ export default function BuyerOrdersScreen() {
   const [cancelReason, setCancelReason] = useState('');
   const [banner, setBanner] = useState<string | null>(null);
 
-  const checkoutsQuery = useQuery({
+  const checkoutsQuery = useQuery<BuyerCheckoutRecord[]>({
     queryKey: ['buyerCheckouts', session?.dairyId, session?.customerId],
     queryFn: () => buyerApi.listCheckouts(),
     enabled: Boolean(session?.token),
+    refetchInterval: (query) => {
+      const data = query.state.data;
+      if (!Array.isArray(data)) return false;
+      const hasOngoing = data.some((group) =>
+        (group.sellerOrders || []).some((ord) =>
+          ONGOING_ORDER_STATUSES.has(String(ord.orderStatus || '').toUpperCase())
+        )
+      );
+      return hasOngoing ? 15_000 : false;
+    },
   });
+
+  const refetchCheckouts = checkoutsQuery.refetch;
+  useFocusEffect(
+    useCallback(() => {
+      if (session?.token) {
+        void refetchCheckouts();
+      }
+    }, [session?.token, refetchCheckouts])
+  );
+
+  // Keep open order detail modal synchronized when background/manual refresh delivers status updates (e.g. DELIVERED)
+  const checkoutsData = checkoutsQuery.data;
+  useEffect(() => {
+    if (!selectedOrder || !checkoutsData) return;
+    for (const group of checkoutsData) {
+      const updated: BuyerSellerOrderRecord | undefined = (group.sellerOrders || []).find(
+        (ord: BuyerSellerOrderRecord) => ord.id === selectedOrder.id
+      );
+      if (updated && updated !== selectedOrder) {
+        if (
+          updated.orderStatus !== selectedOrder.orderStatus ||
+          updated.paymentStatus !== selectedOrder.paymentStatus ||
+          updated.timeline.length !== selectedOrder.timeline.length ||
+          updated.deliveryAssigneeName !== selectedOrder.deliveryAssigneeName
+        ) {
+          setSelectedOrder(updated);
+        }
+        return;
+      }
+    }
+  }, [checkoutsData, selectedOrder]);
 
   const cancelMutation = useMutation({
     mutationFn: (v: { orderId: string; reason: string }) =>
@@ -192,7 +235,20 @@ export default function BuyerOrdersScreen() {
         </ScrollView>
       </View>
 
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+      <ScrollView
+        contentContainerStyle={styles.content}
+        showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={checkoutsQuery.isRefetching && !checkoutsQuery.isLoading}
+            onRefresh={() => {
+              void checkoutsQuery.refetch();
+            }}
+            tintColor={BUYER_COLORS.forest}
+            colors={[BUYER_COLORS.forest]}
+          />
+        }
+      >
         {checkoutRef ? (
           (() => {
             const matched = (checkoutsQuery.data || []).find(

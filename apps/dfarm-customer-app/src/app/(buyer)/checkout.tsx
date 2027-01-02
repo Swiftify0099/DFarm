@@ -65,6 +65,10 @@ export default function BuyerCheckoutScreen() {
   const items = useBuyerCartStore((s) => s.items);
   const removeItem = useBuyerCartStore((s) => s.removeItem);
   const clearCart = useBuyerCartStore((s) => s.clearCart);
+  const pruneExpiredItems = useBuyerCartStore((s) => s.pruneExpiredItems);
+  const expiredNotice = useBuyerCartStore((s) => s.expiredNotice);
+  const clearExpiredNotice = useBuyerCartStore((s) => s.clearExpiredNotice);
+  const syncPricesFromQuote = useBuyerCartStore((s) => s.syncPricesFromQuote);
 
   const scopeKey = useMemo(
     () => buildCheckoutScopeKey(session?.dairyId, session?.globalCustomerId || session?.customerId),
@@ -399,6 +403,22 @@ export default function BuyerCheckoutScreen() {
   });
 
   const quote = quoteQuery.data || null;
+  const latestQuoteRef = useRef(quote);
+  latestQuoteRef.current = quote;
+
+  useEffect(() => {
+    pruneExpiredItems();
+  }, [pruneExpiredItems]);
+
+  // Sync updated server prices back to the cart when leaving Checkout (keeps Checkout confirmation intact while reviewing)
+  useEffect(() => {
+    return () => {
+      const lastQuote = latestQuoteRef.current;
+      if (lastQuote?.hasPriceChanges) {
+        syncPricesFromQuote(lastQuote.sellerGroups);
+      }
+    };
+  }, [syncPricesFromQuote]);
 
   useEffect(() => {
     if (!quote) return;
@@ -413,9 +433,12 @@ export default function BuyerCheckoutScreen() {
 
   const placeMutation = useMutation({
     mutationFn: () => {
+      if (pruneExpiredItems() > 0 && useBuyerCartStore.getState().items.length === 0) {
+        throw new Error('Your cart items expired before the order was placed.');
+      }
       if (!activeAddress) throw new Error('Select a delivery address first.');
       if (!paymentMethod) throw new Error('No supported payment method is selected.');
-      if (quoteItems.length === 0) throw new Error('Your cart is empty.');
+      if (useBuyerCartStore.getState().items.length === 0) throw new Error('Your cart is empty.');
       setPendingAttempt({
         scopeKey,
         idempotencyKey,
@@ -478,6 +501,10 @@ export default function BuyerCheckoutScreen() {
     }
     if (actionError?.needsReconciliation) {
       void handleReconcile();
+      return;
+    }
+    if (pruneExpiredItems() > 0) {
+      void quoteQuery.refetch();
       return;
     }
     if (!canPlace) return;
@@ -571,6 +598,16 @@ export default function BuyerCheckoutScreen() {
             </Text>
           </Pressable>
         </View>
+
+        {expiredNotice ? (
+          <View style={styles.warnCard}>
+            <Text style={styles.warnTitle}>Cart items expired</Text>
+            <Text style={styles.warnDesc}>{expiredNotice}</Text>
+            <Pressable onPress={clearExpiredNotice} hitSlop={8} style={styles.recoveryOutlineBtn}>
+              <Text style={styles.recoveryOutlineBtnText}>Dismiss</Text>
+            </Pressable>
+          </View>
+        ) : null}
 
         {items.length === 0 ? (
           <View style={styles.card}>

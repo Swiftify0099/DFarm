@@ -15,6 +15,7 @@ import {
   ForbiddenError,
   NotFoundError,
 } from '../../shared/errors/app-error.js';
+import { buyerDeliveryPolicyService } from './BuyerDeliveryPolicyService.js';
 import { dairyStoreService } from './DairyStoreService.js';
 import { ProductImageStorage } from './ProductImageStorage.js';
 
@@ -283,10 +284,12 @@ export class BuyerCatalogService {
 
   public async getHomeCatalog(organizationId: string): Promise<BuyerHomeCatalogDTO> {
     const dairy = await this.getDairyMeta(organizationId);
-    const [dairyMilk, dairyStore, centralStore] = await Promise.all([
+    const [dairyMilk, dairyStore, centralStore, dairyPolicy, centralPolicy] = await Promise.all([
       this.listDairyMilkItems(organizationId, dairy.name),
       this.listDairyStoreSection(organizationId, { requireEnabled: false, dairyMeta: dairy }),
       this.listCentralStoreSection(),
+      buyerDeliveryPolicyService.getPolicy('DAIRY', organizationId, dairy.name).catch(() => null),
+      buyerDeliveryPolicyService.getPolicy('DFARM_STORE', null, 'DFarm Central Store').catch(() => null),
     ]);
 
     // Categories shown in Customer Mobile "Shop by Category" come exclusively from Super Admin.
@@ -295,12 +298,18 @@ export class BuyerCatalogService {
     );
 
     return {
-      dairy,
+      dairy: {
+        ...dairy,
+        cartExpiryMinutes: dairyPolicy?.cartExpiryMinutes ?? null,
+      },
       banners: [], // No backend banner management table exists; never invent fake banners/discounts
       categories,
       dairyMilk,
       dairyStore,
-      centralStore,
+      centralStore: {
+        ...centralStore,
+        cartExpiryMinutes: centralPolicy?.cartExpiryMinutes ?? null,
+      },
       deliveryNotice: DELIVERY_AVAILABILITY_NEUTRAL_NOTICE,
       fetchedAt: new Date().toISOString(),
     };
@@ -440,12 +449,18 @@ export class BuyerCatalogService {
     }[];
     deliveryNotice: string;
     refreshedAt: string;
+    sellerCartExpiryMinutes: {
+      DAIRY: number | null;
+      DFARM_STORE: number | null;
+    };
   }> {
     const dairy = await this.getDairyMeta(params.organizationId);
-    const [milkItems, dairyStore, centralStore] = await Promise.all([
+    const [milkItems, dairyStore, centralStore, dairyPolicy, centralPolicy] = await Promise.all([
       this.listDairyMilkItems(params.organizationId, dairy.name),
       this.listDairyStoreSection(params.organizationId, { requireEnabled: false, dairyMeta: dairy }),
       this.listCentralStoreSection(),
+      buyerDeliveryPolicyService.getPolicy('DAIRY', params.organizationId, dairy.name).catch(() => null),
+      buyerDeliveryPolicyService.getPolicy('DFARM_STORE', null, 'DFarm Central Store').catch(() => null),
     ]);
 
     const index = new Map<string, BuyerCatalogItemDTO>();
@@ -487,6 +502,10 @@ export class BuyerCatalogService {
       results,
       deliveryNotice: DELIVERY_AVAILABILITY_NEUTRAL_NOTICE,
       refreshedAt: new Date().toISOString(),
+      sellerCartExpiryMinutes: {
+        DAIRY: dairyPolicy?.cartExpiryMinutes ?? null,
+        DFARM_STORE: centralPolicy?.cartExpiryMinutes ?? null,
+      },
     };
   }
 }

@@ -11,14 +11,44 @@ jest.mock('expo-secure-store', () => ({
   deleteItemAsync: jest.fn(async () => undefined),
 }));
 
+const mockNativeFiles = new Map<string, string>();
+jest.mock('expo-file-system', () => ({
+  Paths: { document: 'file:///mock-docs/' },
+  File: class MockFile {
+    private key: string;
+    constructor(...parts: string[]) {
+      this.key = parts.join('/');
+    }
+    get exists() {
+      return mockNativeFiles.has(this.key);
+    }
+    create() {
+      if (!mockNativeFiles.has(this.key)) mockNativeFiles.set(this.key, '');
+    }
+    textSync() {
+      return mockNativeFiles.get(this.key) ?? '';
+    }
+    writeSync(content: string) {
+      mockNativeFiles.set(this.key, content);
+    }
+  },
+}));
+
 import { BUYER_PERMISSION_KEYS } from '../features/auth/unified/permissions';
 import { canAccessRouteGroup, evaluateRouteAccess } from '../features/auth/unified/routeGuard';
 import {
   computeCartItemCount,
   computeCartSubtotal,
   groupCartBySeller,
+  pruneExpiredCartItems,
   useBuyerCartStore,
 } from '../features/buyer/buyerCartStore';
+import {
+  ONGOING_ORDER_STATUSES,
+  formatOrderStatusLabel,
+  hasRealTrackingData,
+  matchesOrderFilter,
+} from '../features/buyer/buyerFormat';
 import type { BuyerCatalogItem } from '../features/buyer/buyerApi';
 import { BUYER_MEDIA, getBuyerCategoryImageSource } from '../features/buyer/buyerMedia';
 import { getTranslationDictionaries } from '../features/i18n/useCustomerLanguage';
@@ -98,7 +128,16 @@ const CENTRAL_GHEE: BuyerCatalogItem = {
 
 describe('Prompt 4: Buyer App Routing, Mixed-Seller Cart & Localization', () => {
   beforeEach(() => {
-    useBuyerCartStore.setState({ scopeKey: 'test', items: [], recentlyViewed: [], lastRefreshedAt: null });
+    mockNativeFiles.clear();
+    useBuyerCartStore.setState({
+      scopeKey: 'test',
+      isHydrated: false,
+      items: [],
+      recentlyViewed: [],
+      sellerCartExpiryMinutes: { DAIRY: null, DFARM_STORE: null },
+      lastRefreshedAt: null,
+      expiredNotice: null,
+    });
   });
 
   it('allows MILK_BUYER across all (buyer) sub-routes and blocks cross-actor leakage', () => {
@@ -226,5 +265,135 @@ describe('Prompt 4: Buyer App Routing, Mixed-Seller Cart & Localization', () => 
     expect(getBuyerCategoryImageSource({ slug: 'other-dairy-products', name: 'Other Dairy Products', imageUrl: null })).toBe(
       BUYER_MEDIA.catOthers
     );
+  });
+
+  it('persists cart across simulated Expo native reload, preserves addedAt, auto-syncs prices, and expires per seller', () => {
+    const store = useBuyerCartStore.getState();
+    store.setScope('dairy-persist', 'buyer-9');
+
+    expect(store.addItem(COW_MILK, 1).ok).toBe(true);
+    expect(store.addItem(CENTRAL_GHEE, 1).ok).toBe(true);
+
+    const originalMilkAddedAt = useBuyerCartStore
+      .getState()
+      .items.find((i) => i.productId === 'milk-cow')!.addedAt;
+
+    // Incrementing quantity preserves addedAt
+    expect(useBuyerCartStore.getState().addItem(COW_MILK, 1).ok).toBe(true);
+    expect(
+      useBuyerCartStore.getState().items.find((i) => i.productId === 'milk-cow')!.addedAt
+    ).toBe(originalMilkAddedAt);
+
+    // Save seller-scoped TTL: Dairy = 10 min, Central Store = disabled (null)
+    useBuyerCartStore.getState().setSellerCartExpiry({ DAIRY: 10, DFARM_STORE: null });
+
+    // Simulate Expo native reload (in-memory store reset, disk file retained)
+    useBuyerCartStore.setState({
+      scopeKey: 'default',
+      isHydrated: false,
+      items: [],
+      recentlyViewed: [],
+      sellerCartExpiryMinutes: { DAIRY: null, DFARM_STORE: null },
+      lastRefreshedAt: null,
+      expiredNotice: null,
+    });
+    useBuyerCartStore.getState().setScope('dairy-persist', 'buyer-9');
+
+    expect(useBuyerCartStore.getState().isHydrated).toBe(true);
+    expect(useBuyerCartStore.getState().items.length).toBe(2);
+    expect(useBuyerCartStore.getState().sellerCartExpiryMinutes).toEqual({
+      DAIRY: 10,
+      DFARM_STORE: null,
+    });
+
+    // Price auto-sync updates unit price even if priceChanged flag wasn't explicitly set
+    const refreshOutcome = useBuyerCartStore.getState().applyRefreshResults(
+      [
+        {
+          ownershipType: 'DAIRY_MILK',
+          productId: 'milk-cow',
+          found: true,
+          item: { ...COW_MILK, sellingPrice: 62 },
+          priceChanged: false,
+          unavailableReason: null,
+        },
+      ],
+      new Date().toISOString()
+    );
+    expect(refreshOutcome.changedCount).toBe(1);
+    const syncedMilk = useBuyerCartStore
+      .getState()
+      .items.find((i) => i.productId === 'milk-cow')!;
+    expect(syncedMilk.unitPrice).toBe(62);
+    expect(syncedMilk.addedAt).toBe(originalMilkAddedAt);
+
+    // Backdate items by 15 minutes: Dairy item (10 min TTL) expires; Central item (null TTL) stays
+    const fifteenMinAgo = new Date(Date.now() - 15 * 60_000).toISOString();
+    useBuyerCartStore.setState({
+      items: useBuyerCartStore.getState().items.map((i) => ({ ...i, addedAt: fifteenMinAgo })),
+    });
+    const pureCheck = pruneExpiredCartItems(useBuyerCartStore.getState().items, {
+      DAIRY: 10,
+      DFARM_STORE: null,
+    });
+    expect(pureCheck.removed.map((i) => i.productId)).toEqual(['milk-cow']);
+    expect(pureCheck.kept.map((i) => i.productId)).toEqual(['ghee-1']);
+
+    expect(useBuyerCartStore.getState().pruneExpiredItems()).toBe(1);
+    expect(useBuyerCartStore.getState().items.map((i) => i.productId)).toEqual(['ghee-1']);
+    expect(useBuyerCartStore.getState().expiredNotice).toContain('Shree Dairy');
+
+    // Quote price sync helper keeps cart synced with checkout quote
+    expect(
+      useBuyerCartStore.getState().syncPricesFromQuote([
+        {
+          sellerType: 'DFARM_STORE',
+          sellerId: 'DFARM_CENTRAL_STORE',
+          sellerName: 'DFarm Central Store',
+          isDeliverable: true,
+          undeliverableReason: null,
+          codEligible: true,
+          onlinePaymentEligible: false,
+          availableSlots: [],
+          selectedSlotCode: null,
+          subtotal: 680,
+          deliveryCharge: 0,
+          taxAmount: 0,
+          totalAmount: 680,
+          items: [
+            {
+              sourceType: 'DFARM_STORE',
+              productId: 'ghee-1',
+              sku: 'C-GHEE',
+              name: 'DFarm Pure Ghee',
+              unit: 'JAR',
+              packSize: '500 ml',
+              quantity: 1,
+              unitPrice: 680,
+              expectedUnitPrice: 640,
+              priceChanged: true,
+              lineTotal: 680,
+              availableStock: 5,
+              isAvailable: true,
+              issue: null,
+            },
+          ],
+        },
+      ])
+    ).toBe(1);
+    expect(useBuyerCartStore.getState().items[0]?.unitPrice).toBe(680);
+  });
+
+  it('includes READY_FOR_DISPATCH in ongoing orders and tracking visibility', () => {
+    expect(ONGOING_ORDER_STATUSES.has('READY_FOR_DISPATCH')).toBe(true);
+    expect(matchesOrderFilter('READY_FOR_DISPATCH', 'ONGOING')).toBe(true);
+    expect(formatOrderStatusLabel('READY_FOR_DISPATCH')).toBe('Ready for Dispatch');
+    expect(
+      hasRealTrackingData({
+        orderStatus: 'READY_FOR_DISPATCH',
+        deliveryAssigneeName: null,
+        timeline: [{ id: 't1', previousStatus: 'PREPARING', newStatus: 'READY_FOR_DISPATCH', actorType: 'STAFF', actorRole: 'SUPER_ADMIN', reason: null, createdAt: null }],
+      })
+    ).toBe(true);
   });
 });

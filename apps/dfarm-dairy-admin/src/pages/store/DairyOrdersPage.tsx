@@ -63,6 +63,7 @@ export const DairyOrdersPage: React.FC = () => {
   const [deliveryCharge, setDeliveryCharge] = useState('0')
   const [freeDeliveryMinOrder, setFreeDeliveryMinOrder] = useState('')
   const [taxRatePercent, setTaxRatePercent] = useState('0')
+  const [cartExpiryMinutes, setCartExpiryMinutes] = useState('')
   const [slots, setSlots] = useState<Array<{ code: string; label: string; startTime: string; endTime: string; isActive: boolean }>>([])
 
   const ordersQuery = useQuery({
@@ -110,8 +111,18 @@ export const DairyOrdersPage: React.FC = () => {
   })
 
   const policyMutation = useMutation({
-    mutationFn: () =>
-      api.dairyOrders.savePolicy({
+    mutationFn: () => {
+      const parsedCartExpiry =
+        cartExpiryMinutes.trim() === '' ? null : Number(cartExpiryMinutes)
+      if (
+        parsedCartExpiry !== null &&
+        (!Number.isInteger(parsedCartExpiry) || parsedCartExpiry < 1 || parsedCartExpiry > 43200)
+      ) {
+        return Promise.reject(
+          new Error('Cart auto-clear time must be a whole number between 1 and 43200 minutes, or blank to disable.')
+        )
+      }
+      return api.dairyOrders.savePolicy({
         deliveryEnabled,
         serviceablePinCodes: pinsText
           .split(',')
@@ -124,6 +135,7 @@ export const DairyOrdersPage: React.FC = () => {
         freeDeliveryMinOrder:
           freeDeliveryMinOrder.trim() === '' ? null : Number(freeDeliveryMinOrder),
         taxRatePercent: Number(taxRatePercent || 0),
+        cartExpiryMinutes: parsedCartExpiry,
         slots: slots
           .filter((s) => s.code.trim() && s.label.trim() && s.startTime.trim() && s.endTime.trim())
           .map((s) => ({
@@ -133,7 +145,8 @@ export const DairyOrdersPage: React.FC = () => {
             endTime: s.endTime.trim(),
             isActive: s.isActive !== false,
           })),
-      }),
+      })
+    },
     onSuccess: () => {
       invalidate()
       setPolicyOpen(false)
@@ -156,6 +169,11 @@ export const DairyOrdersPage: React.FC = () => {
         : ''
     )
     setTaxRatePercent(String(p?.taxRatePercent ?? 0))
+    setCartExpiryMinutes(
+      p?.cartExpiryMinutes !== null && p?.cartExpiryMinutes !== undefined
+        ? String(p.cartExpiryMinutes)
+        : ''
+    )
     setSlots(
       Array.isArray(p?.slots)
         ? p.slots.map((s: any) => ({
@@ -215,8 +233,8 @@ export const DairyOrdersPage: React.FC = () => {
         <div className="text-xs text-[#4B6358]">
           <strong>Coverage Status:</strong>{' '}
           {policyQuery.data?.deliveryEnabled
-            ? `Active · PIN codes: ${(policyQuery.data.serviceablePinCodes || []).join(', ') || 'None'} · COD: ${policyQuery.data.codEnabled ? 'ON' : 'OFF'} · Subscriptions: ${policyQuery.data.subscriptionsEnabled ? 'ON' : 'OFF'}`
-            : 'Disabled (configure serviceable PIN codes to accept Buyer orders)'}
+            ? `Active · PIN codes: ${(policyQuery.data.serviceablePinCodes || []).join(', ') || 'None'} · COD: ${policyQuery.data.codEnabled ? 'ON' : 'OFF'} · Subscriptions: ${policyQuery.data.subscriptionsEnabled ? 'ON' : 'OFF'} · Cart Clear: ${policyQuery.data.cartExpiryMinutes ? `${policyQuery.data.cartExpiryMinutes} min` : 'OFF'}`
+            : `Disabled (configure serviceable PIN codes to accept Buyer orders) · Cart Clear: ${policyQuery.data?.cartExpiryMinutes ? `${policyQuery.data.cartExpiryMinutes} min` : 'OFF'}`}
         </div>
         <div className="w-60">
           <ClaySelect
@@ -503,6 +521,21 @@ export const DairyOrdersPage: React.FC = () => {
               onChange={(e) => setFreeDeliveryMinOrder(e.target.value)}
             />
             <ClayInput label="Tax Rate (%)" type="number" min="0" max="100" value={taxRatePercent} onChange={(e) => setTaxRatePercent(e.target.value)} />
+          </div>
+          <div className="space-y-1">
+            <ClayInput
+              label="Cart Auto-Clear Time (minutes, optional)"
+              type="number"
+              min="1"
+              max="43200"
+              step="1"
+              placeholder="Disabled (leave blank)"
+              value={cartExpiryMinutes}
+              onChange={(e) => setCartExpiryMinutes(e.target.value)}
+            />
+            <p className="text-[11px] text-[#4B6358]">
+              Unplaced Dairy Milk &amp; Dairy Store items clear automatically from the buyer&apos;s cart after this time (1–43200 min). Leave blank to disable.
+            </p>
           </div>
 
           <div className="space-y-2 border-t border-[#DDE9DC] pt-3">

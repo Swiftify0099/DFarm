@@ -48,6 +48,7 @@ export interface BuyerHomeCatalogDTO {
     code: string | null;
     hasOwnShop: boolean;
     status: string;
+    cartExpiryMinutes?: number | null;
   };
   banners: readonly unknown[];
   categories: StoreCategoryDTO[];
@@ -62,6 +63,7 @@ export interface BuyerHomeCatalogDTO {
     sellerName: 'DFarm Central Store';
     categories: StoreCategoryDTO[];
     products: BuyerCatalogItemDTO[];
+    cartExpiryMinutes?: number | null;
   };
   deliveryNotice: string;
   fetchedAt: string;

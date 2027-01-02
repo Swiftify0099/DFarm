@@ -97,4 +97,61 @@ describe('CentralOrdersPage', () => {
     expect(screen.queryByRole('button', { name: /coverage policy/i })).toBeNull()
     expect(screen.queryByRole('button', { name: /^accept$/i })).toBeNull()
   })
+
+  it('saves Central Store cart auto-clear expiry minutes and exposes Mark Delivered in detail modal', async () => {
+    mockState.centralOrdersApi.listOrders.mockResolvedValue([
+      {
+        id: 'c-2',
+        orderNumber: 'DFC-TEST-002',
+        buyerName: 'Sita',
+        orderStatus: 'OUT_FOR_DELIVERY',
+        paymentMethod: 'COD',
+        paymentStatus: 'COD_PENDING',
+        totalAmount: 240,
+        deliveryAddress: { pinCode: '411001', formattedAddress: 'Pune 411001' },
+        items: [{ id: 'ci-2', quantity: 1, productName: 'Butter', lineTotal: 240 }],
+        timeline: [{ id: 'ct-2', newStatus: 'OUT_FOR_DELIVERY', actorType: 'STAFF', actorRole: 'SUPER_ADMIN' }],
+      },
+    ])
+    mockState.centralOrdersApi.savePolicy.mockResolvedValue({
+      deliveryEnabled: true,
+      serviceablePinCodes: ['411001'],
+      codEnabled: true,
+      onlinePaymentEnabled: false,
+      deliveryCharge: 40,
+      taxRatePercent: 0,
+      cartExpiryMinutes: 30,
+    })
+    mockState.centralOrdersApi.transitionStatus.mockResolvedValue({
+      id: 'c-2',
+      orderNumber: 'DFC-TEST-002',
+      orderStatus: 'DELIVERED',
+      paymentStatus: 'COD_PENDING',
+    })
+
+    renderPage()
+    await waitFor(() => {
+      expect(screen.getByText('DFC-TEST-002')).toBeTruthy()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /coverage policy/i }))
+    const input = await screen.findByLabelText(/cart auto-clear time/i)
+    fireEvent.change(input, { target: { value: '30' } })
+    fireEvent.click(screen.getByRole('button', { name: /save policy/i }))
+    await waitFor(() => {
+      expect(mockState.centralOrdersApi.savePolicy).toHaveBeenCalledWith(
+        expect.objectContaining({ cartExpiryMinutes: 30 })
+      )
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /^view$/i }))
+    const deliverButtons = await screen.findAllByRole('button', { name: /mark delivered/i })
+    fireEvent.click(deliverButtons[deliverButtons.length - 1]!)
+    await waitFor(() => {
+      expect(mockState.centralOrdersApi.transitionStatus).toHaveBeenCalledWith('c-2', {
+        status: 'DELIVERED',
+        reason: undefined,
+      })
+    })
+  })
 })

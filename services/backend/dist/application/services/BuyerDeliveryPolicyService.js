@@ -42,6 +42,7 @@ export class BuyerDeliveryPolicyService {
                 taxRatePercent: 0,
                 slots: [],
                 subscriptionsEnabled: false,
+                cartExpiryMinutes: null,
                 updatedAt: null,
             };
         }
@@ -61,6 +62,9 @@ export class BuyerDeliveryPolicyService {
             taxRatePercent: roundHalfUp(Number(r.tax_rate_percent || 0), 2),
             slots: parseArray(r.slots_json),
             subscriptionsEnabled: Boolean(r.subscriptions_enabled),
+            cartExpiryMinutes: r.cart_expiry_minutes !== null && r.cart_expiry_minutes !== undefined
+                ? Number(r.cart_expiry_minutes)
+                : null,
             updatedAt: r.updated_at ? new Date(r.updated_at).toISOString() : null,
         };
     }
@@ -91,6 +95,14 @@ export class BuyerDeliveryPolicyService {
         if (freeMin !== null && (!Number.isFinite(freeMin) || freeMin < 0)) {
             throw new BadRequestError('Free delivery minimum cannot be negative.', 'INVALID_CHARGE');
         }
+        const updateCartExpiry = params.cartExpiryMinutes !== undefined;
+        const cartExpiryMinutes = params.cartExpiryMinutes === null || params.cartExpiryMinutes === undefined
+            ? null
+            : Number(params.cartExpiryMinutes);
+        if (cartExpiryMinutes !== null &&
+            (!Number.isInteger(cartExpiryMinutes) || cartExpiryMinutes < 1 || cartExpiryMinutes > 43200)) {
+            throw new BadRequestError('Cart expiry time must be a whole number of minutes between 1 and 43200 (30 days), or empty to disable.', 'INVALID_CART_EXPIRY');
+        }
         const cleanSlots = (params.slots || []).map((s) => ({
             code: String(s.code || '').trim().toUpperCase().slice(0, 40),
             label: String(s.label || '').trim().slice(0, 120),
@@ -103,9 +115,9 @@ export class BuyerDeliveryPolicyService {
         await db.query(`INSERT INTO buyer_seller_delivery_policies (
          seller_type, organization_id, policy_key, delivery_enabled, serviceable_pin_codes,
          cod_enabled, online_payment_enabled, delivery_charge, free_delivery_min_order,
-         tax_rate_percent, slots_json, subscriptions_enabled, updated_by
+         tax_rate_percent, slots_json, subscriptions_enabled, cart_expiry_minutes, updated_by
        )
-       VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11::jsonb, $12, $13)
+       VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11::jsonb, $12, $13, $14)
        ON CONFLICT (policy_key) DO UPDATE SET
          delivery_enabled = EXCLUDED.delivery_enabled,
          serviceable_pin_codes = EXCLUDED.serviceable_pin_codes,
@@ -116,6 +128,10 @@ export class BuyerDeliveryPolicyService {
          tax_rate_percent = EXCLUDED.tax_rate_percent,
          slots_json = EXCLUDED.slots_json,
          subscriptions_enabled = EXCLUDED.subscriptions_enabled,
+         cart_expiry_minutes = CASE
+           WHEN $15::boolean THEN EXCLUDED.cart_expiry_minutes
+           ELSE buyer_seller_delivery_policies.cart_expiry_minutes
+         END,
          updated_by = EXCLUDED.updated_by,
          updated_at = NOW();`, [
             params.sellerType,
@@ -130,7 +146,9 @@ export class BuyerDeliveryPolicyService {
             taxRate,
             JSON.stringify(cleanSlots),
             Boolean(params.subscriptionsEnabled),
+            cartExpiryMinutes,
             params.actorUserId || null,
+            updateCartExpiry,
         ]);
         return this.getPolicy(params.sellerType, orgId, params.sellerName);
     }

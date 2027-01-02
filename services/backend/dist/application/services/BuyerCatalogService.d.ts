@@ -60,6 +60,10 @@ export declare class BuyerCatalogService {
         }[];
         deliveryNotice: string;
         refreshedAt: string;
+        sellerCartExpiryMinutes: {
+            DAIRY: number | null;
+            DFARM_STORE: number | null;
+        };
     }>;
 }
 export declare const buyerCatalogService: BuyerCatalogService;

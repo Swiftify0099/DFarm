@@ -51,6 +51,7 @@ export const ONGOING_ORDER_STATUSES = new Set([
   'PREPARING',
   'PACKED',
   'READY',
+  'READY_FOR_DISPATCH',
   'DISPATCHED',
   'OUT_FOR_DELIVERY',
 ]);
@@ -81,6 +82,8 @@ export function formatOrderStatusLabel(status: string): string {
       return 'Packed';
     case 'READY':
       return 'Ready';
+    case 'READY_FOR_DISPATCH':
+      return 'Ready for Dispatch';
     case 'DISPATCHED':
       return 'Dispatched';
     case 'OUT_FOR_DELIVERY':

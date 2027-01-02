@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from 'react'
-import { describe, expect, it, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor, fireEvent } from '@testing-library/react'
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
+import { cleanup, render, screen, waitFor, fireEvent } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { DairyOrdersPage } from '@/pages/store/DairyOrdersPage'
 
@@ -36,6 +36,8 @@ function renderPage() {
 }
 
 describe('DairyOrdersPage', () => {
+  afterEach(() => cleanup())
+
   beforeEach(() => {
     vi.clearAllMocks()
     mockApi.dairyOrders.getPolicy.mockResolvedValue({
@@ -78,6 +80,32 @@ describe('DairyOrdersPage', () => {
     fireEvent.click(screen.getByRole('button', { name: /accept order/i }))
     await waitFor(() => {
       expect(mockApi.dairyOrders.transitionStatus).toHaveBeenCalledWith('ord-1', expect.objectContaining({ status: 'ACCEPTED' }))
+    })
+  })
+
+  it('saves custom cart auto-clear expiry minutes in Dairy delivery policy', async () => {
+    mockApi.dairyOrders.savePolicy.mockResolvedValue({
+      deliveryEnabled: true,
+      serviceablePinCodes: ['411001'],
+      codEnabled: true,
+      onlinePaymentEnabled: false,
+      subscriptionsEnabled: true,
+      deliveryCharge: 20,
+      taxRatePercent: 0,
+      cartExpiryMinutes: 45,
+    })
+    renderPage()
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /delivery coverage policy/i })).toBeTruthy()
+    })
+    fireEvent.click(screen.getByRole('button', { name: /delivery coverage policy/i }))
+    const input = await screen.findByLabelText(/cart auto-clear time/i)
+    fireEvent.change(input, { target: { value: '45' } })
+    fireEvent.click(screen.getByRole('button', { name: /save policy/i }))
+    await waitFor(() => {
+      expect(mockApi.dairyOrders.savePolicy).toHaveBeenCalledWith(
+        expect.objectContaining({ cartExpiryMinutes: 45 })
+      )
     })
   })
 })

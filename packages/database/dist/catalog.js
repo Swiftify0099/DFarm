@@ -99,6 +99,7 @@ export const MIGRATION_MANIFEST = [
     { version: '089', filename: '089_buyer_stock_compensation_and_movement_idempotency.sql', target: MigrationTarget.CONTROL_PLANE, description: 'Additive control-plane durable buyer_stock_compensation_jobs outbox, append-only compensation audit events, and central_store_stock_movements idempotency_key unique index' },
     { version: '090', filename: '090_dairy_store_stock_movement_idempotency.sql', target: MigrationTarget.TENANT_OPERATIONAL, description: 'Additive tenant-operational idempotency_key column and org-scoped unique index on dairy_store_stock_movements preventing duplicate stock compensation movements' },
     { version: '091', filename: '091_scheduler_job_leases.sql', target: MigrationTarget.CONTROL_PLANE, description: 'Additive control-plane scheduler_job_leases table for PgBouncer transaction-pooler-safe distributed job coordination with fencing tokens and heartbeats' },
+    { version: '092', filename: '092_seller_cart_expiry_policy.sql', target: MigrationTarget.CONTROL_PLANE, description: 'Additive control-plane cart_expiry_minutes column and range check on buyer_seller_delivery_policies for per-seller unplaced cart auto-clear expiry' },
 ];
 export const MIGRATION_FILES = MIGRATION_MANIFEST
     .filter(m => m.target !== MigrationTarget.MANUAL_REVIEW_REQUIRED)

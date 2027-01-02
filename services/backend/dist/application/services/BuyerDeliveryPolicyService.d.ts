@@ -21,6 +21,7 @@ export declare class BuyerDeliveryPolicyService {
         taxRatePercent?: number;
         slots?: DeliverySlotDTO[];
         subscriptionsEnabled?: boolean;
+        cartExpiryMinutes?: number | null;
     }): Promise<SellerDeliveryPolicyDTO>;
 }
 export declare const buyerDeliveryPolicyService: BuyerDeliveryPolicyService;

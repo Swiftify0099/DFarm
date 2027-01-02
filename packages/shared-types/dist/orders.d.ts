@@ -39,6 +39,7 @@ export interface SellerDeliveryPolicyDTO {
     taxRatePercent: number;
     slots: DeliverySlotDTO[];
     subscriptionsEnabled: boolean;
+    cartExpiryMinutes?: number | null;
     updatedAt: string | null;
 }
 export interface CheckoutSellerQuoteDTO {

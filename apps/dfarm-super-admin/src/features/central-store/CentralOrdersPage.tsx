@@ -26,8 +26,8 @@ function nextActionFor(status: string): { status: string; label: string } | null
     case 'PLACED': return { status: 'ACCEPTED', label: 'Accept' }
     case 'ACCEPTED': return { status: 'PREPARING', label: 'Prepare' }
     case 'PREPARING': return { status: 'READY_FOR_DISPATCH', label: 'Ready' }
-    case 'READY_FOR_DISPATCH': return { status: 'OUT_FOR_DELIVERY', label: 'Dispatch' }
-    case 'OUT_FOR_DELIVERY': return { status: 'DELIVERED', label: 'Deliver' }
+    case 'READY_FOR_DISPATCH': return { status: 'OUT_FOR_DELIVERY', label: 'Out for Delivery' }
+    case 'OUT_FOR_DELIVERY': return { status: 'DELIVERED', label: 'Mark Delivered' }
     default: return null
   }
 }
@@ -54,6 +54,7 @@ export const CentralOrdersPage: React.FC = () => {
   const [onlineEnabled, setOnlineEnabled] = useState(false)
   const [deliveryCharge, setDeliveryCharge] = useState('0')
   const [taxRatePercent, setTaxRatePercent] = useState('0')
+  const [cartExpiryMinutes, setCartExpiryMinutes] = useState('')
 
   const ordersQuery = useQuery({
     queryKey: ['centralOrders', statusFilter],
@@ -83,15 +84,27 @@ export const CentralOrdersPage: React.FC = () => {
   })
 
   const policyMutation = useMutation({
-    mutationFn: () =>
-      centralOrdersApi.savePolicy({
+    mutationFn: () => {
+      const parsedCartExpiry =
+        cartExpiryMinutes.trim() === '' ? null : Number(cartExpiryMinutes)
+      if (
+        parsedCartExpiry !== null &&
+        (!Number.isInteger(parsedCartExpiry) || parsedCartExpiry < 1 || parsedCartExpiry > 43200)
+      ) {
+        return Promise.reject(
+          new Error('Cart auto-clear time must be a whole number between 1 and 43200 minutes, or blank to disable.')
+        )
+      }
+      return centralOrdersApi.savePolicy({
         deliveryEnabled,
         serviceablePinCodes: pinsText.split(',').map((s) => s.trim()).filter(Boolean),
         codEnabled,
         onlinePaymentEnabled: onlineEnabled,
         deliveryCharge: Number(deliveryCharge || 0),
         taxRatePercent: Number(taxRatePercent || 0),
-      }),
+        cartExpiryMinutes: parsedCartExpiry,
+      })
+    },
     onSuccess: () => {
       invalidate()
       setPolicyOpen(false)
@@ -160,6 +173,11 @@ export const CentralOrdersPage: React.FC = () => {
                   setOnlineEnabled(Boolean(p?.onlinePaymentEnabled))
                   setDeliveryCharge(String(p?.deliveryCharge ?? 0))
                   setTaxRatePercent(String(p?.taxRatePercent ?? 0))
+                  setCartExpiryMinutes(
+                    p?.cartExpiryMinutes !== null && p?.cartExpiryMinutes !== undefined
+                      ? String(p.cartExpiryMinutes)
+                      : ''
+                  )
                   setPolicyOpen(true)
                 }}
               >
@@ -181,8 +199,8 @@ export const CentralOrdersPage: React.FC = () => {
         <div className="text-xs text-[#817A75]">
           <strong>Central Coverage:</strong>{' '}
           {policyQuery.data?.deliveryEnabled
-            ? `Active · PINs: ${(policyQuery.data.serviceablePinCodes || []).join(', ') || 'None'} · COD: ${policyQuery.data.codEnabled ? 'ON' : 'OFF'}`
-            : 'Disabled (configure serviceable PIN codes to accept Central Store orders)'}
+            ? `Active · PINs: ${(policyQuery.data.serviceablePinCodes || []).join(', ') || 'None'} · COD: ${policyQuery.data.codEnabled ? 'ON' : 'OFF'} · Cart Clear: ${policyQuery.data.cartExpiryMinutes ? `${policyQuery.data.cartExpiryMinutes} min` : 'OFF'}`
+            : `Disabled (configure serviceable PIN codes to accept Central Store orders) · Cart Clear: ${policyQuery.data?.cartExpiryMinutes ? `${policyQuery.data.cartExpiryMinutes} min` : 'OFF'}`}
         </div>
         <div className="w-56">
           <ClaySelect label="Status" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} options={STATUS_OPTIONS} />
@@ -226,8 +244,32 @@ export const CentralOrdersPage: React.FC = () => {
                       <td className="py-3 px-4">{ord.buyerName || 'Buyer'} ({ord.deliveryAddress?.pinCode || '—'})</td>
                       <td className="py-3 px-4 text-xs">{(ord.items || []).length} item(s)</td>
                       <td className="py-3 px-4 font-bold">₹{Number(ord.totalAmount).toFixed(2)}</td>
-                      <td className="py-3 px-4"><ClayBadge variant="warning" label={ord.paymentStatus} showIcon={false} /></td>
-                      <td className="py-3 px-4"><ClayBadge variant={ord.orderStatus === 'DELIVERED' ? 'active' : 'info'} label={ord.orderStatus} showIcon={false} /></td>
+                      <td className="py-3 px-4">
+                        <ClayBadge
+                          variant={
+                            ord.paymentStatus === 'PAID' || ord.paymentStatus === 'COD_COLLECTED'
+                              ? 'active'
+                              : ord.paymentStatus === 'FAILED'
+                                ? 'suspended'
+                                : 'warning'
+                          }
+                          label={ord.paymentStatus}
+                          showIcon={false}
+                        />
+                      </td>
+                      <td className="py-3 px-4">
+                        <ClayBadge
+                          variant={
+                            ord.orderStatus === 'DELIVERED'
+                              ? 'active'
+                              : ord.orderStatus === 'CANCELLED' || ord.orderStatus === 'REJECTED'
+                                ? 'suspended'
+                                : 'info'
+                          }
+                          label={ord.orderStatus}
+                          showIcon={false}
+                        />
+                      </td>
                       <td className="py-3 px-4">
                         <div className="flex justify-end gap-1.5">
                           <ClayButton size="sm" variant="outline" onClick={() => setDetail(ord)}>View</ClayButton>
@@ -255,6 +297,30 @@ export const CentralOrdersPage: React.FC = () => {
       <ClayModal isOpen={Boolean(detail)} onClose={() => setDetail(null)} title={`Central Order ${detail?.orderNumber || ''}`} maxWidth="lg">
         {detail && (
           <div className="space-y-3 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <ClayBadge
+                variant={
+                  detail.orderStatus === 'DELIVERED'
+                    ? 'active'
+                    : detail.orderStatus === 'CANCELLED' || detail.orderStatus === 'REJECTED'
+                      ? 'suspended'
+                      : 'info'
+                }
+                label={detail.orderStatus}
+                showIcon={false}
+              />
+              <ClayBadge
+                variant={
+                  detail.paymentStatus === 'PAID' || detail.paymentStatus === 'COD_COLLECTED'
+                    ? 'active'
+                    : detail.paymentStatus === 'FAILED'
+                      ? 'suspended'
+                      : 'warning'
+                }
+                label={detail.paymentStatus}
+                showIcon={false}
+              />
+            </div>
             <div className="p-3 rounded-xl bg-[#FAF6F3] border border-[#F1E7E0] space-y-1">
               <div><strong>Address:</strong> {detail.deliveryAddress?.formattedAddress || '—'}</div>
               {detail.buyerName || detail.buyerPhone ? (
@@ -294,29 +360,60 @@ export const CentralOrdersPage: React.FC = () => {
                 <div key={t.id} className="py-0.5">{t.newStatus} · {t.actorRole || t.actorType} {t.reason ? `— ${t.reason}` : ''}</div>
               ))}
             </div>
-            {canManage && detail.paymentMethod === 'COD' && detail.paymentStatus !== 'COD_COLLECTED' && (
-              <ClayButton
-                size="sm"
-                variant="secondary"
-                onClick={async () => {
-                  try {
-                    const u = await centralOrdersApi.confirmCodCollected(detail.id)
-                    setDetail(u)
-                    setFeedback({ type: 'ok', text: `COD collection confirmed for ${detail.orderNumber}.` })
-                    invalidate()
-                  } catch (err: any) {
-                    setFeedback({ type: 'err', text: err?.message || 'Failed to confirm COD collection.' })
-                  }
-                }}
-              >
-                Confirm COD Collected
-              </ClayButton>
+            {canManage && (
+              <div className="flex gap-2 flex-wrap justify-end border-t border-[#F1E7E0] pt-3">
+                {nextActionFor(detail.orderStatus) && (
+                  <ClayButton
+                    size="sm"
+                    variant="primary"
+                    onClick={() => {
+                      const nxt = nextActionFor(detail.orderStatus)
+                      if (nxt) {
+                        transitionMutation.mutate({ orderId: detail.id, status: nxt.status })
+                      }
+                    }}
+                  >
+                    {nextActionFor(detail.orderStatus)?.label}
+                  </ClayButton>
+                )}
+                {detail.paymentMethod === 'COD' && detail.paymentStatus !== 'COD_COLLECTED' && (
+                  <ClayButton
+                    size="sm"
+                    variant="secondary"
+                    onClick={async () => {
+                      try {
+                        const u = await centralOrdersApi.confirmCodCollected(detail.id)
+                        setDetail(u)
+                        setFeedback({ type: 'ok', text: `COD collection confirmed for ${detail.orderNumber}.` })
+                        invalidate()
+                      } catch (err: any) {
+                        setFeedback({ type: 'err', text: err?.message || 'Failed to confirm COD collection.' })
+                      }
+                    }}
+                  >
+                    Confirm COD Collected
+                  </ClayButton>
+                )}
+                {['PLACED', 'ACCEPTED', 'PREPARING'].includes(detail.orderStatus) && (
+                  <ClayButton
+                    size="sm"
+                    variant="danger"
+                    onClick={() => setReasonTarget({ order: detail, status: 'CANCELLED' })}
+                  >
+                    Cancel Order
+                  </ClayButton>
+                )}
+              </div>
             )}
           </div>
         )}
       </ClayModal>
 
-      <ClayModal isOpen={Boolean(reasonTarget)} onClose={() => setReasonTarget(null)} title={`Reject ${reasonTarget?.order.orderNumber || ''}`}>
+      <ClayModal
+        isOpen={Boolean(reasonTarget)}
+        onClose={() => setReasonTarget(null)}
+        title={`${reasonTarget?.status === 'CANCELLED' ? 'Cancel' : 'Reject'} ${reasonTarget?.order.orderNumber || ''}`}
+      >
         <div className="space-y-3">
           <ClayInput label="Reason" value={reasonText} onChange={(e) => setReasonText(e.target.value)} />
           <div className="flex justify-end gap-2">
@@ -350,6 +447,21 @@ export const CentralOrdersPage: React.FC = () => {
           <div className="grid grid-cols-2 gap-3">
             <ClayInput label="Delivery Charge (₹)" type="number" min="0" value={deliveryCharge} onChange={(e) => setDeliveryCharge(e.target.value)} />
             <ClayInput label="Tax Rate (%)" type="number" min="0" max="100" value={taxRatePercent} onChange={(e) => setTaxRatePercent(e.target.value)} />
+          </div>
+          <div className="space-y-1">
+            <ClayInput
+              label="Cart Auto-Clear Time (minutes, optional)"
+              type="number"
+              min="1"
+              max="43200"
+              step="1"
+              placeholder="Disabled (leave blank)"
+              value={cartExpiryMinutes}
+              onChange={(e) => setCartExpiryMinutes(e.target.value)}
+            />
+            <p className="text-[11px] text-[#817A75]">
+              Unplaced DFarm Central Store items clear automatically from the buyer&apos;s cart after this time (1–43200 min). Leave blank to disable.
+            </p>
           </div>
           <div className="flex justify-end gap-2">
             <ClayButton variant="outline" onClick={() => setPolicyOpen(false)}>Cancel</ClayButton>

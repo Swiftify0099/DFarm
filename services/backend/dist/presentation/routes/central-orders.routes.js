@@ -20,6 +20,7 @@ const DeliveryPolicySchema = z.object({
     freeDeliveryMinOrder: z.number().finite().min(0).nullable().optional(),
     taxRatePercent: z.number().finite().min(0).max(100).optional(),
     subscriptionsEnabled: z.boolean().optional(),
+    cartExpiryMinutes: z.number().int().min(1).max(43200).nullable().optional(),
     slots: z
         .array(z.object({
         code: z.string().trim().min(2).max(40),

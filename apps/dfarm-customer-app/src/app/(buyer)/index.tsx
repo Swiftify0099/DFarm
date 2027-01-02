@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
@@ -83,6 +83,20 @@ export default function BuyerHomeScreen() {
     addressesQuery.data?.find((a) => a.isDefault) || addressesQuery.data?.[0] || null;
   const unreadCount = notifQuery.data?.unreadCount || 0;
   const catalog = homeQuery.data;
+
+  useEffect(() => {
+    if (!catalog) return;
+    const patch: { DAIRY?: number | null; DFARM_STORE?: number | null } = {};
+    if (catalog.dairy.cartExpiryMinutes !== undefined) {
+      patch.DAIRY = catalog.dairy.cartExpiryMinutes;
+    }
+    if (catalog.centralStore.cartExpiryMinutes !== undefined) {
+      patch.DFARM_STORE = catalog.centralStore.cartExpiryMinutes;
+    }
+    if (Object.keys(patch).length > 0) {
+      useBuyerCartStore.getState().setSellerCartExpiry(patch);
+    }
+  }, [catalog]);
 
   const contentWidth = Math.min(windowWidth, 560) - BUYER_SPACING.screenX * 2;
   const milkCardWidth = Math.max(146, Math.floor((contentWidth - BUYER_SPACING.cardGap) / 2));

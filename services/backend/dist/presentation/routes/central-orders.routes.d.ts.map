@@ -1,1 +1,1 @@
-{"version":3,"file":"central-orders.routes.d.ts","sourceRoot":"","sources":["../../../src/presentation/routes/central-orders.routes.ts"],"names":[],"mappings":"AAaA,QAAA,MAAM,MAAM,4CAAW,CAAC;AAmRxB,eAAO,MAAM,mBAAmB,4CAAS,CAAC;AAC1C,eAAe,MAAM,CAAC"}
+{"version":3,"file":"central-orders.routes.d.ts","sourceRoot":"","sources":["../../../src/presentation/routes/central-orders.routes.ts"],"names":[],"mappings":"AAaA,QAAA,MAAM,MAAM,4CAAW,CAAC;AAoRxB,eAAO,MAAM,mBAAmB,4CAAS,CAAC;AAC1C,eAAe,MAAM,CAAC"}
