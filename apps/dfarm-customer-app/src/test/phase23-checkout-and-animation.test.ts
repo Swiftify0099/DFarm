@@ -30,6 +30,7 @@ import { evaluateRouteAccess } from '../features/auth/unified/routeGuard';
 import {
   buildCheckoutFingerprint,
   buildCheckoutScopeKey,
+  buildReconciliationUnavailableError,
   classifyCheckoutError,
   evaluatePendingAttemptForCart,
   isConfirmedOrderForCelebration,
@@ -450,5 +451,64 @@ describe('Phase 23: Customer App Checkout Flow, Idempotency Recovery & Confetti 
     const staleFnIdx = checkoutSrc.indexOf('const handleCheckStaleAttempt');
     const staleFnBody = checkoutSrc.slice(staleFnIdx, checkoutSrc.indexOf('useEffect(() => {', staleFnIdx));
     expect(staleFnBody).not.toContain('clearCart()');
+  });
+
+  it('Phase 23.5: surfaces addressesQuery errors separately, never masks failed address fetch as missing address, and gates quote/place on loaded matching address', () => {
+    const checkoutSrc = readRel('src/app/(buyer)/checkout.tsx');
+    expect(checkoutSrc).toContain('addressesQuery.isError && addressesError');
+    expect(checkoutSrc).toContain('Retry Addresses');
+    expect(checkoutSrc).toContain('Access Denied');
+    expect(checkoutSrc).toContain('Unable to load delivery addresses');
+    expect(checkoutSrc).toContain('addressesQuery.isSuccess &&');
+    expect(checkoutSrc).toContain('!addressesQuery.isError &&');
+    expect(checkoutSrc).toContain('!addressesQuery.isFetching &&');
+    expect(checkoutSrc).toContain('quote.addressId === activeAddress.id');
+    // Error branch must appear strictly BEFORE the !activeAddress empty-address card
+    const errIdx = checkoutSrc.indexOf('addressesQuery.isError && addressesError');
+    const emptyIdx = checkoutSrc.indexOf(': !activeAddress ?');
+    expect(errIdx).toBeGreaterThan(-1);
+    expect(emptyIdx).toBeGreaterThan(errIdx);
+
+    // Addresses screen must also surface addressesQuery errors instead of "No saved addresses yet"
+    const addressesSrc = readRel('src/app/(buyer)/addresses.tsx');
+    expect(addressesSrc).toContain('addressesQuery.isError && addressesError');
+    expect(addressesSrc).toContain('Unable to load saved addresses');
+    const addrErrIdx = addressesSrc.indexOf('addressesQuery.isError && addressesError');
+    const addrEmptyIdx = addressesSrc.indexOf(': addresses.length === 0 ?');
+    expect(addrErrIdx).toBeGreaterThan(-1);
+    expect(addrEmptyIdx).toBeGreaterThan(addrErrIdx);
+  });
+
+  it('prevents blind double-POST retry after 500 + 404 reconciliation unavailable and preserves requestId', () => {
+    const srvErr = classifyCheckoutError({
+      statusCode: 500,
+      backendCode: 'INTERNAL_SERVER_ERROR',
+      correlationId: 'cust-mydyd795-es7sonb4',
+      message: 'SELECT * FROM buyer_checkouts',
+    });
+    expect(srvErr.statusCode).toBe(500);
+    expect(srvErr.requestId).toBe('cust-mydyd795-es7sonb4');
+    expect(srvErr.needsReconciliation).toBe(true);
+    expect(srvErr.canRetrySafely).toBe(false);
+    expect(srvErr.message).not.toMatch(/SELECT \* FROM/i);
+
+    const unavail = buildReconciliationUnavailableError({
+      statusCode: srvErr.statusCode,
+      requestId: srvErr.requestId,
+      code: srvErr.code,
+    });
+    expect(unavail.reconciliationUnavailable).toBe(true);
+    expect(unavail.canRetrySafely).toBe(false);
+    expect(unavail.statusCode).toBe(500);
+    expect(unavail.requestId).toBe('cust-mydyd795-es7sonb4');
+    expect(unavail.message).toContain('HTTP 500');
+    expect(unavail.message).not.toMatch(/safely retry/i);
+
+    const checkoutSrc = readRel('src/app/(buyer)/checkout.tsx');
+    expect(checkoutSrc).toContain('isReconcilingRef.current');
+    expect(checkoutSrc).toContain('checkedOrdersForUnavailable');
+    expect(checkoutSrc).toContain('buildReconciliationUnavailableError');
+    expect(checkoutSrc).toContain('onSettled:');
+    expect(checkoutSrc).toContain('actionError.requestId');
   });
 });

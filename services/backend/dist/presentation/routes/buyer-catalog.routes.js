@@ -66,10 +66,11 @@ async function resolveVerifiedBuyerScope(req) {
         }
     }
     if (req.body && typeof req.body === 'object') {
+        const authGlobalId = String(req.user?.globalCustomerId || '').trim();
         if ((req.body.globalCustomerId !== undefined &&
-            String(req.body.globalCustomerId) !== String(req.user?.userId)) ||
+            (!authGlobalId || String(req.body.globalCustomerId).toLowerCase() !== authGlobalId.toLowerCase())) ||
             (req.body.buyerMembershipId !== undefined &&
-                String(req.body.buyerMembershipId) !== String(membershipId))) {
+                String(req.body.buyerMembershipId).toLowerCase() !== membershipId.toLowerCase())) {
             throw new ForbiddenError('Forged Buyer ownership field rejected.', 'FORGED_OWNER_REJECTED');
         }
     }

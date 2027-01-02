@@ -1,8 +1,10 @@
 export interface BuyerAddressMapProps {
   latitude: number;
   longitude: number;
+  showMarker?: boolean;
   googleMapsApiKey: string;
   onPinChange: (coords: { latitude: number; longitude: number }) => void;
+  onMapError?: (message: string | null) => void;
 }
 
 export type BuyerMapMessage =
@@ -52,12 +54,15 @@ function escapeForInlineScript(value: unknown): string {
 export function buildBuyerMapHtml(params: {
   latitude: number;
   longitude: number;
+  showMarker?: boolean;
   googleMapsApiKey: string;
 }): string {
   const initial = normalizeMapCoordinate(params.latitude, params.longitude);
+  const initialShowMarker = params.showMarker !== false;
   const encodedKey = encodeURIComponent(params.googleMapsApiKey.trim());
   const scriptSrcJson = escapeForInlineScript(`https://maps.googleapis.com/maps/api/js?key=${encodedKey}`);
   const initialJson = escapeForInlineScript({ lat: initial.latitude, lng: initial.longitude });
+  const initialVisibleJson = initialShowMarker ? 'true' : 'false';
 
   return `<!doctype html>
 <html>
@@ -100,7 +105,11 @@ export function buildBuyerMapHtml(params: {
         var map = null;
         var marker = null;
         var pendingPos = null;
+        var pendingShowMarker = null;
+        var didInit = false;
+        var didFail = false;
         var initialCenter = ${initialJson};
+        var initialMarkerVisible = ${initialVisibleJson};
         var mapEl = document.getElementById('map');
         var errEl = document.getElementById('error');
 
@@ -113,6 +122,9 @@ export function buildBuyerMapHtml(params: {
         }
 
         function showError(message) {
+          if (didFail) return;
+          didFail = true;
+          clearTimeout(initTimer);
           var text = message || 'Unable to load street map tiles.';
           if (mapEl) mapEl.style.display = 'none';
           if (errEl) {
@@ -122,20 +134,29 @@ export function buildBuyerMapHtml(params: {
           post({ type: 'error', message: text });
         }
 
+        var initTimer = setTimeout(function () {
+          if (!didInit && !didFail) {
+            showError('Street map timed out while loading. Check your internet connection and tap Retry.');
+          }
+        }, 12000);
+
         window.gm_authFailure = function () {
-          showError('Google Maps API key was rejected. Check API restrictions and billing.');
+          showError('Google Maps API key was rejected. Check API restrictions, billing, and Maps JavaScript API enablement.');
         };
 
-        window.__dfarmUpdatePosition = function (lat, lng) {
+        window.__dfarmUpdatePosition = function (lat, lng, showMarker) {
           if (typeof lat !== 'number' || typeof lng !== 'number' || !isFinite(lat) || !isFinite(lng)) {
             return;
           }
           var nextPos = { lat: lat, lng: lng };
+          var shouldShow = typeof showMarker === 'boolean' ? showMarker : true;
           if (!map || !marker) {
             pendingPos = nextPos;
+            pendingShowMarker = shouldShow;
             return;
           }
           marker.setPosition(nextPos);
+          marker.setVisible(shouldShow);
           map.panTo(nextPos);
         };
 
@@ -148,15 +169,20 @@ export function buildBuyerMapHtml(params: {
         }
 
         function initMap() {
+          if (didFail) return;
           if (!window.google || !window.google.maps || !window.google.maps.Map) {
             showError('Google Maps JavaScript API failed to initialize.');
             return;
           }
+          clearTimeout(initTimer);
+          didInit = true;
           var center = pendingPos || initialCenter;
+          var markerVisible = pendingShowMarker !== null ? pendingShowMarker : initialMarkerVisible;
           pendingPos = null;
+          pendingShowMarker = null;
           map = new window.google.maps.Map(mapEl, {
             center: center,
-            zoom: 16,
+            zoom: markerVisible ? 16 : 12,
             mapTypeControl: false,
             streetViewControl: false,
             fullscreenControl: false,
@@ -166,6 +192,7 @@ export function buildBuyerMapHtml(params: {
             position: center,
             map: map,
             draggable: true,
+            visible: markerVisible,
             title: 'Drag to set delivery location',
           });
           marker.addListener('dragend', function () {
@@ -177,6 +204,7 @@ export function buildBuyerMapHtml(params: {
               var lat = Number(evt.latLng.lat().toFixed(7));
               var lng = Number(evt.latLng.lng().toFixed(7));
               marker.setPosition({ lat: lat, lng: lng });
+              marker.setVisible(true);
               emitPin(lat, lng);
             }
           });
@@ -189,7 +217,7 @@ export function buildBuyerMapHtml(params: {
         script.defer = true;
         script.onload = initMap;
         script.onerror = function () {
-          showError('Google Maps JavaScript API failed to load.');
+          showError('Google Maps JavaScript API failed to load. Check network access and API key configuration.');
         };
         document.head.appendChild(script);
       })();
@@ -198,10 +226,14 @@ export function buildBuyerMapHtml(params: {
 </html>`;
 }
 
-export function buildUpdatePositionScript(latitude: number, longitude: number): string | null {
+export function buildUpdatePositionScript(
+  latitude: number,
+  longitude: number,
+  showMarker: boolean = true
+): string | null {
   if (!isValidMapCoordinate(latitude, longitude)) return null;
   const next = normalizeMapCoordinate(latitude, longitude);
-  return `;(function(){try{if(typeof window.__dfarmUpdatePosition==='function'){window.__dfarmUpdatePosition(${next.latitude},${next.longitude});}}catch(e){}})();true;`;
+  return `;(function(){try{if(typeof window.__dfarmUpdatePosition==='function'){window.__dfarmUpdatePosition(${next.latitude},${next.longitude},${showMarker ? 'true' : 'false'});}}catch(e){}})();true;`;
 }
 
 export function parseBuyerMapMessage(raw: unknown): BuyerMapMessage | null {

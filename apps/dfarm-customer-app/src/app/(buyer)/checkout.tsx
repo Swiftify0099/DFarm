@@ -38,6 +38,7 @@ import { createOperationIdempotencyKey } from '../../features/business/queryLife
 import {
   buildCheckoutFingerprint,
   buildCheckoutScopeKey,
+  buildReconciliationUnavailableError,
   classifyCheckoutError,
   evaluatePendingAttemptForCart,
   isValidPersistedCheckout,
@@ -76,10 +77,17 @@ export default function BuyerCheckoutScreen() {
   const [actionError, setActionError] = useState<ClassifiedCheckoutError | null>(null);
   const [stalePendingAttempt, setStalePendingAttempt] = useState<PendingCheckoutAttempt | null>(null);
   const [isReconciling, setIsReconciling] = useState(false);
+  const [checkedOrdersForUnavailable, setCheckedOrdersForUnavailable] = useState(false);
+  const [lastPlaceFailure, setLastPlaceFailure] = useState<{
+    statusCode?: number;
+    requestId?: string;
+    code?: string;
+  } | null>(null);
   const [idempotencyKey, setIdempotencyKey] = useState<string>(() => buildIdempotencyKey());
 
-  // Synchronous double-tap lock preventing duplicate requests within the same render frame
+  // Synchronous double-tap locks preventing duplicate requests within the same render frame
   const isSubmittingRef = useRef(false);
+  const isReconcilingRef = useRef(false);
   const lastFingerprintRef = useRef<string | null>(null);
 
   const loadPendingScope = usePendingCheckoutStore((s) => s.loadScope);
@@ -94,7 +102,13 @@ export default function BuyerCheckoutScreen() {
   });
 
   const activeAddress =
-    addressesQuery.data?.find((a) => a.isDefault) || addressesQuery.data?.[0] || null;
+    addressesQuery.isSuccess && !addressesQuery.isError
+      ? addressesQuery.data?.find((a) => a.isDefault) || addressesQuery.data?.[0] || null
+      : null;
+
+  const addressesError = addressesQuery.isError
+    ? classifyCheckoutError(addressesQuery.error)
+    : null;
 
   const quoteItems = useMemo(
     () =>
@@ -135,6 +149,8 @@ export default function BuyerCheckoutScreen() {
       }
 
       setActionError(null);
+      setLastPlaceFailure(null);
+      setCheckedOrdersForUnavailable(false);
       clearPendingAttempt(scopeKey);
       clearCart();
       qc.setQueryData(
@@ -177,7 +193,8 @@ export default function BuyerCheckoutScreen() {
     async (explicitKey?: string): Promise<boolean> => {
       const pending = loadPendingScope(scopeKey);
       const keyToCheck = explicitKey || pending?.idempotencyKey || idempotencyKey;
-      if (!keyToCheck || isReconciling) return false;
+      if (!keyToCheck || isReconciling || isReconcilingRef.current) return false;
+      isReconcilingRef.current = true;
       setIsReconciling(true);
       try {
         const result = await reconcilePendingCheckout({
@@ -190,21 +207,13 @@ export default function BuyerCheckoutScreen() {
         }
         if (result.routeUnavailable) {
           markAttemptState(scopeKey, 'UNCERTAIN');
-          setActionError({
-            code: 'RECONCILIATION_ROUTE_UNAVAILABLE',
-            title: 'Order status check unavailable',
-            message:
-              'Automatic order status verification is unavailable on this server right now. Check My Orders first to see if your order was placed; if not, you can safely retry using the same order key.',
-            canRetrySafely: true,
-            needsReconciliation: true,
-            reconciliationUnavailable: true,
-            shouldRefetchQuote: false,
-            requiresReauth: false,
-          });
+          setActionError(buildReconciliationUnavailableError(lastPlaceFailure));
           return false;
         }
         markAttemptState(scopeKey, 'IN_FLIGHT');
         clearPendingAttempt(scopeKey);
+        setLastPlaceFailure(null);
+        setCheckedOrdersForUnavailable(false);
         setActionError({
           code: 'NO_ORDER_FOUND',
           title: 'No order created yet',
@@ -225,6 +234,7 @@ export default function BuyerCheckoutScreen() {
         });
         return false;
       } finally {
+        isReconcilingRef.current = false;
         setIsReconciling(false);
       }
     },
@@ -233,6 +243,7 @@ export default function BuyerCheckoutScreen() {
       completePersistedCheckout,
       idempotencyKey,
       isReconciling,
+      lastPlaceFailure,
       loadPendingScope,
       markAttemptState,
       scopeKey,
@@ -240,7 +251,8 @@ export default function BuyerCheckoutScreen() {
   );
 
   const handleCheckStaleAttempt = useCallback(async () => {
-    if (!stalePendingAttempt || isReconciling) return;
+    if (!stalePendingAttempt || isReconciling || isReconcilingRef.current) return;
+    isReconcilingRef.current = true;
     setIsReconciling(true);
     try {
       const result = await reconcilePendingCheckout({
@@ -304,6 +316,7 @@ export default function BuyerCheckoutScreen() {
         canRetrySafely: false,
       });
     } finally {
+      isReconcilingRef.current = false;
       setIsReconciling(false);
     }
   }, [
@@ -360,6 +373,8 @@ export default function BuyerCheckoutScreen() {
       setIdempotencyKey(buildIdempotencyKey());
       setPriceConfirmed(false);
       setActionError(null);
+      setLastPlaceFailure(null);
+      setCheckedOrdersForUnavailable(false);
     }
     lastFingerprintRef.current = inputFingerprint;
   }, [inputFingerprint, loadPendingScope, scopeKey]);
@@ -372,7 +387,14 @@ export default function BuyerCheckoutScreen() {
         items: quoteItems,
         selectedSlots: Object.keys(selectedSlots).length > 0 ? selectedSlots : undefined,
       }),
-    enabled: Boolean(session?.token && activeAddress?.id && quoteItems.length > 0),
+    enabled: Boolean(
+      session?.token &&
+        addressesQuery.isSuccess &&
+        !addressesQuery.isError &&
+        !addressesQuery.isFetching &&
+        activeAddress?.id &&
+        quoteItems.length > 0
+    ),
     retry: false,
   });
 
@@ -418,6 +440,12 @@ export default function BuyerCheckoutScreen() {
       isSubmittingRef.current = false;
       const classified = classifyCheckoutError(err);
       setActionError(classified);
+      setLastPlaceFailure({
+        statusCode: classified.statusCode,
+        requestId: classified.requestId,
+        code: classified.code,
+      });
+      setCheckedOrdersForUnavailable(false);
       if (classified.needsReconciliation) {
         markAttemptState(scopeKey, 'UNCERTAIN');
       } else {
@@ -427,10 +455,14 @@ export default function BuyerCheckoutScreen() {
         quoteQuery.refetch();
       }
     },
+    onSettled: () => {
+      isSubmittingRef.current = false;
+    },
   });
 
   const handleRetrySameKey = () => {
     if (isSubmittingRef.current || placeMutation.isPending || isReconciling) return;
+    if (actionError?.reconciliationUnavailable && !checkedOrdersForUnavailable) return;
     if (!canPlace) return;
     isSubmittingRef.current = true;
     setActionError(null);
@@ -440,6 +472,7 @@ export default function BuyerCheckoutScreen() {
   const handlePlaceOrder = () => {
     if (isSubmittingRef.current || placeMutation.isPending || isReconciling) return;
     if (actionError?.reconciliationUnavailable) {
+      setCheckedOrdersForUnavailable(true);
       router.push('/(buyer)/orders' as any);
       return;
     }
@@ -467,8 +500,12 @@ export default function BuyerCheckoutScreen() {
   };
 
   const canPlace = Boolean(
-    activeAddress &&
+    addressesQuery.isSuccess &&
+      !addressesQuery.isError &&
+      !addressesQuery.isFetching &&
+      activeAddress &&
       quote &&
+      quote.addressId === activeAddress.id &&
       quote.canProceed &&
       paymentMethod &&
       quote.availablePaymentMethods.some((m) => m.method === paymentMethod && m.available) &&
@@ -514,9 +551,13 @@ export default function BuyerCheckoutScreen() {
             <View style={{ flex: 1, gap: 2 }}>
               <Text style={styles.addressHeading}>Delivery Address</Text>
               <Text style={styles.addressBody} numberOfLines={2}>
-                {activeAddress
-                  ? activeAddress.formattedAddress
-                  : 'Add or select a delivery address to confirm coverage.'}
+                {addressesQuery.isLoading
+                  ? 'Loading saved delivery address…'
+                  : addressesQuery.isError
+                    ? 'Unable to load saved delivery addresses. Retry below.'
+                    : activeAddress
+                      ? activeAddress.formattedAddress
+                      : 'Add or select a delivery address to confirm coverage.'}
               </Text>
             </View>
           </View>
@@ -525,7 +566,9 @@ export default function BuyerCheckoutScreen() {
             hitSlop={8}
             accessibilityRole="button"
           >
-            <Text style={styles.changeLink}>{activeAddress ? 'Change' : 'Add'}</Text>
+            <Text style={styles.changeLink}>
+              {addressesQuery.isError ? 'Manage' : activeAddress ? 'Change' : 'Add'}
+            </Text>
           </Pressable>
         </View>
 
@@ -540,10 +583,50 @@ export default function BuyerCheckoutScreen() {
               <Text style={styles.secondaryCtaText}>Browse Products</Text>
             </Pressable>
           </View>
-        ) : addressesQuery.isLoading ? (
+        ) : addressesQuery.isLoading || (addressesQuery.isFetching && !addressesQuery.isError) ? (
           <View style={styles.loadingCard}>
             <ActivityIndicator size="small" color={BUYER_COLORS.forest} />
             <Text style={styles.muted}>Loading saved delivery addresses…</Text>
+          </View>
+        ) : addressesQuery.isError && addressesError ? (
+          <View style={styles.errorCard}>
+            <Text style={styles.errorTitle}>
+              {addressesError.requiresReauth
+                ? addressesError.title
+                : addressesError.code === 'FORBIDDEN' ||
+                    addressesError.code === 'CROSS_DAIRY_FORBIDDEN' ||
+                    addressesError.code === 'BUYER_INACTIVE' ||
+                    addressesError.code === 'BUYER_CONTEXT_REQUIRED'
+                  ? 'Access Denied'
+                  : 'Unable to load delivery addresses'}
+            </Text>
+            <Text style={styles.errorText}>{addressesError.message}</Text>
+            <View style={styles.recoveryActionsRow}>
+              {addressesError.requiresReauth ? (
+                <Pressable
+                  onPress={() => router.replace('/(auth)/unified-login' as any)}
+                  style={styles.retryBtn}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.retryBtnText}>Sign In Again</Text>
+                </Pressable>
+              ) : (
+                <Pressable
+                  onPress={() => addressesQuery.refetch()}
+                  style={styles.retryBtn}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.retryBtnText}>Retry Addresses</Text>
+                </Pressable>
+              )}
+              <Pressable
+                onPress={() => router.push('/(buyer)/addresses' as any)}
+                style={styles.recoveryOutlineBtn}
+                accessibilityRole="button"
+              >
+                <Text style={styles.recoveryOutlineBtnText}>Open Addresses</Text>
+              </Pressable>
+            </View>
           </View>
         ) : !activeAddress ? (
           <View style={styles.warnCard}>
@@ -854,40 +937,61 @@ export default function BuyerCheckoutScreen() {
               <View style={styles.errorCard}>
                 <Text style={styles.errorTitle}>{actionError.title}</Text>
                 <Text style={styles.errorText}>{actionError.message}</Text>
+                {actionError.requestId ? (
+                  <Text style={styles.errorRefText}>Ref: {actionError.requestId}</Text>
+                ) : null}
                 {actionError.reconciliationUnavailable ? (
-                  <View style={styles.recoveryActionsRow}>
-                    <Pressable
-                      onPress={() => router.push('/(buyer)/orders' as any)}
-                      style={styles.retryBtn}
-                      accessibilityRole="button"
-                    >
-                      <Text style={styles.retryBtnText}>View My Orders</Text>
-                    </Pressable>
-                    <Pressable
-                      disabled={isReconciling}
-                      onPress={() => void handleReconcile()}
-                      style={styles.recoveryOutlineBtn}
-                      accessibilityRole="button"
-                    >
-                      <Text style={styles.recoveryOutlineBtnText}>
-                        {isReconciling ? 'Checking…' : 'Check Status Again'}
+                  <>
+                    {!checkedOrdersForUnavailable ? (
+                      <Text style={styles.errorRefText}>
+                        Open View My Orders first to verify no order was created before retrying.
                       </Text>
-                    </Pressable>
-                    <Pressable
-                      disabled={!canPlace || placeMutation.isPending || isReconciling}
-                      onPress={handleRetrySameKey}
-                      style={[
-                        styles.recoveryOutlineBtn,
-                        (!canPlace || placeMutation.isPending || isReconciling) &&
-                          styles.recoveryOutlineBtnDisabled,
-                      ]}
-                      accessibilityRole="button"
-                    >
-                      <Text style={styles.recoveryOutlineBtnText}>
-                        Retry With Same Key
-                      </Text>
-                    </Pressable>
-                  </View>
+                    ) : null}
+                    <View style={styles.recoveryActionsRow}>
+                      <Pressable
+                        onPress={() => {
+                          setCheckedOrdersForUnavailable(true);
+                          router.push('/(buyer)/orders' as any);
+                        }}
+                        style={styles.retryBtn}
+                        accessibilityRole="button"
+                      >
+                        <Text style={styles.retryBtnText}>View My Orders</Text>
+                      </Pressable>
+                      <Pressable
+                        disabled={isReconciling}
+                        onPress={() => void handleReconcile()}
+                        style={styles.recoveryOutlineBtn}
+                        accessibilityRole="button"
+                      >
+                        <Text style={styles.recoveryOutlineBtnText}>
+                          {isReconciling ? 'Checking…' : 'Check Status Again'}
+                        </Text>
+                      </Pressable>
+                      <Pressable
+                        disabled={
+                          !checkedOrdersForUnavailable ||
+                          !canPlace ||
+                          placeMutation.isPending ||
+                          isReconciling
+                        }
+                        onPress={handleRetrySameKey}
+                        style={[
+                          styles.recoveryOutlineBtn,
+                          (!checkedOrdersForUnavailable ||
+                            !canPlace ||
+                            placeMutation.isPending ||
+                            isReconciling) &&
+                            styles.recoveryOutlineBtnDisabled,
+                        ]}
+                        accessibilityRole="button"
+                      >
+                        <Text style={styles.recoveryOutlineBtnText}>
+                          Retry With Same Key
+                        </Text>
+                      </Pressable>
+                    </View>
+                  </>
                 ) : actionError.needsReconciliation ? (
                   <Pressable
                     disabled={isReconciling}
@@ -922,7 +1026,7 @@ export default function BuyerCheckoutScreen() {
         ) : null}
       </ScrollView>
 
-      {quote ? (
+      {quote && !addressesQuery.isError && !addressesQuery.isFetching && activeAddress && quote.addressId === activeAddress.id ? (
         <View style={styles.bottomBar}>
           <Pressable
             disabled={
@@ -1199,6 +1303,11 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: BUYER_COLORS.errorText,
     lineHeight: 17,
+  },
+  errorRefText: {
+    fontSize: 11,
+    color: BUYER_COLORS.errorText,
+    opacity: 0.85,
   },
   retryBtn: {
     alignSelf: 'flex-start',

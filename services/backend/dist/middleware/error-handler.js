@@ -2,6 +2,7 @@ import { ZodError } from 'zod';
 import { AppError } from '../shared/errors/app-error.js';
 import { ApiResponse } from '../shared/response/api-response.js';
 import { logger } from '../shared/logger/index.js';
+import { sanitizePostgresLogMessage } from '../shared/errors/postgres-error.js';
 export function errorHandler(err, req, res, _next) {
     if (res.headersSent) {
         return _next(err);
@@ -90,7 +91,18 @@ export function errorHandler(err, req, res, _next) {
         }
     }
     // 4. Unhandled / Unexpected Server Errors (never leak internal trace or secrets)
-    logger.error({ reqId: req.id, url: req.originalUrl, err }, 'Unhandled server exception');
+    logger.error({
+        reqId: req.id,
+        url: req.originalUrl,
+        errName: err?.name,
+        pgCode: pgErr.code,
+        table: pgErr.table,
+        column: pgErr.column,
+        constraint: pgErr.constraint,
+        errMessage: sanitizePostgresLogMessage(err?.message),
+        errDetail: pgErr.detail ? sanitizePostgresLogMessage(pgErr.detail) : undefined,
+        err,
+    }, 'Unhandled server exception');
     return ApiResponse.error(res, 'INTERNAL_SERVER_ERROR', 'An unexpected server error occurred. Please contact system support.', 500);
 }
 //# sourceMappingURL=error-handler.js.map

@@ -20,6 +20,8 @@ export interface ClassifiedCheckoutError {
   reconciliationUnavailable?: boolean;
   shouldRefetchQuote: boolean;
   requiresReauth: boolean;
+  statusCode?: number;
+  requestId?: string;
 }
 
 const PENDING_STORAGE_PREFIX = 'dfarm_buyer_pending_checkout_v1:';
@@ -227,12 +229,26 @@ function sanitizeSafeMessage(raw: string | null | undefined, fallback: string): 
   return s;
 }
 
+function extractRequestId(err: any): string | undefined {
+  const candidate =
+    err?.correlationId ||
+    err?.response?.data?.meta?.requestId ||
+    err?.response?.headers?.['x-request-id'] ||
+    err?.response?.headers?.['X-Request-Id'];
+  if (typeof candidate === 'string') {
+    const trimmed = candidate.trim();
+    if (trimmed.length > 0 && trimmed.length <= 128) return trimmed;
+  }
+  return undefined;
+}
+
 /**
  * Classifies any checkout/API failure into actionable, safe user guidance and
  * specifies whether reconciliation must run before allowing a new order attempt.
  */
 export function classifyCheckoutError(err: any): ClassifiedCheckoutError {
   const status = Number(err?.statusCode ?? err?.response?.status ?? 0) || undefined;
+  const requestId = extractRequestId(err);
   const code = String(
     err?.backendCode ||
       err?.response?.data?.error?.code ||
@@ -247,8 +263,14 @@ export function classifyCheckoutError(err: any): ClassifiedCheckoutError {
     err?.message ||
     '';
 
+  const withMeta = (base: ClassifiedCheckoutError): ClassifiedCheckoutError => ({
+    ...base,
+    ...(status ? { statusCode: status } : {}),
+    ...(requestId ? { requestId } : {}),
+  });
+
   if (code === 'REQUEST_TIMEOUT' || code === 'ECONNABORTED' || code === 'ETIMEDOUT' || /timeout/i.test(rawMessage)) {
-    return {
+    return withMeta({
       code: 'REQUEST_TIMEOUT',
       title: 'Order status unclear',
       message:
@@ -257,7 +279,7 @@ export function classifyCheckoutError(err: any): ClassifiedCheckoutError {
       needsReconciliation: true,
       shouldRefetchQuote: false,
       requiresReauth: false,
-    };
+    });
   }
 
   if (
@@ -266,7 +288,7 @@ export function classifyCheckoutError(err: any): ClassifiedCheckoutError {
     err?.failureCategory === 'NETWORK' ||
     (!status && err?.isNetworkError)
   ) {
-    return {
+    return withMeta({
       code: 'NETWORK_UNAVAILABLE',
       title: 'Connection interrupted',
       message:
@@ -275,11 +297,11 @@ export function classifyCheckoutError(err: any): ClassifiedCheckoutError {
       needsReconciliation: true,
       shouldRefetchQuote: false,
       requiresReauth: false,
-    };
+    });
   }
 
   if (code === 'PRICE_CHANGED_RECONFIRM_REQUIRED') {
-    return {
+    return withMeta({
       code,
       title: 'Prices updated',
       message:
@@ -288,11 +310,11 @@ export function classifyCheckoutError(err: any): ClassifiedCheckoutError {
       needsReconciliation: false,
       shouldRefetchQuote: true,
       requiresReauth: false,
-    };
+    });
   }
 
   if (code === 'INSUFFICIENT_STOCK') {
-    return {
+    return withMeta({
       code,
       title: 'Stock unavailable',
       message: sanitizeSafeMessage(
@@ -303,11 +325,11 @@ export function classifyCheckoutError(err: any): ClassifiedCheckoutError {
       needsReconciliation: false,
       shouldRefetchQuote: true,
       requiresReauth: false,
-    };
+    });
   }
 
   if (code === 'SCHEMA_MIGRATION_REQUIRED') {
-    return {
+    return withMeta({
       code,
       title: 'Store update in progress',
       message:
@@ -316,11 +338,11 @@ export function classifyCheckoutError(err: any): ClassifiedCheckoutError {
       needsReconciliation: false,
       shouldRefetchQuote: false,
       requiresReauth: false,
-    };
+    });
   }
 
   if (code === 'PAYMENT_PROVIDER_NOT_CONFIGURED' || code === 'PAYMENT_METHOD_UNAVAILABLE') {
-    return {
+    return withMeta({
       code,
       title: 'Payment method unavailable',
       message: sanitizeSafeMessage(
@@ -331,11 +353,11 @@ export function classifyCheckoutError(err: any): ClassifiedCheckoutError {
       needsReconciliation: false,
       shouldRefetchQuote: true,
       requiresReauth: false,
-    };
+    });
   }
 
   if (code === 'UNAUTHORIZED' || code === 'TOKEN_REVOKED' || status === 401) {
-    return {
+    return withMeta({
       code: code || 'UNAUTHORIZED',
       title: 'Session expired',
       message: 'Please sign in again to place your order.',
@@ -343,7 +365,7 @@ export function classifyCheckoutError(err: any): ClassifiedCheckoutError {
       needsReconciliation: false,
       shouldRefetchQuote: false,
       requiresReauth: true,
-    };
+    });
   }
 
   if (
@@ -353,7 +375,7 @@ export function classifyCheckoutError(err: any): ClassifiedCheckoutError {
     code === 'BUYER_CONTEXT_REQUIRED' ||
     status === 403
   ) {
-    return {
+    return withMeta({
       code: code || 'FORBIDDEN',
       title: 'Account verification required',
       message: sanitizeSafeMessage(
@@ -364,11 +386,11 @@ export function classifyCheckoutError(err: any): ClassifiedCheckoutError {
       needsReconciliation: false,
       shouldRefetchQuote: false,
       requiresReauth: false,
-    };
+    });
   }
 
   if (code === 'ADDRESS_NOT_FOUND' || code === 'INVALID_ADDRESS_ID') {
-    return {
+    return withMeta({
       code,
       title: 'Delivery address required',
       message: 'Please select a valid delivery address before placing your order.',
@@ -376,11 +398,11 @@ export function classifyCheckoutError(err: any): ClassifiedCheckoutError {
       needsReconciliation: false,
       shouldRefetchQuote: false,
       requiresReauth: false,
-    };
+    });
   }
 
   if (code === 'CHECKOUT_NOT_ELIGIBLE' || code === 'EMPTY_CART' || code === 'INVALID_QUANTITY') {
-    return {
+    return withMeta({
       code,
       title: 'Unable to place order',
       message: sanitizeSafeMessage(
@@ -391,12 +413,12 @@ export function classifyCheckoutError(err: any): ClassifiedCheckoutError {
       needsReconciliation: false,
       shouldRefetchQuote: true,
       requiresReauth: false,
-    };
+    });
   }
 
   if (code === 'VALIDATION_ERROR') {
     const details = extractValidationDetails(respData);
-    return {
+    return withMeta({
       code,
       title: 'Invalid checkout details',
       message: details
@@ -406,11 +428,11 @@ export function classifyCheckoutError(err: any): ClassifiedCheckoutError {
       needsReconciliation: false,
       shouldRefetchQuote: false,
       requiresReauth: false,
-    };
+    });
   }
 
   if (status && status >= 500) {
-    return {
+    return withMeta({
       code: code || `HTTP_${status}`,
       title: 'Server error',
       message:
@@ -419,10 +441,10 @@ export function classifyCheckoutError(err: any): ClassifiedCheckoutError {
       needsReconciliation: true,
       shouldRefetchQuote: false,
       requiresReauth: false,
-    };
+    });
   }
 
-  return {
+  return withMeta({
     code: code || 'CHECKOUT_ERROR',
     title: 'Checkout failed',
     message: sanitizeSafeMessage(
@@ -433,6 +455,34 @@ export function classifyCheckoutError(err: any): ClassifiedCheckoutError {
     needsReconciliation: false,
     shouldRefetchQuote: false,
     requiresReauth: false,
+  });
+}
+
+/**
+ * Builds an accurate error state when GET /buyer/checkouts/by-idempotency/:key
+ * returns 404 (older backend deployment), preserving any preceding checkout error
+ * status and requestId so users do not blindly retry into a failing server.
+ */
+export function buildReconciliationUnavailableError(previousFailure?: {
+  statusCode?: number;
+  requestId?: string;
+  code?: string;
+} | null): ClassifiedCheckoutError {
+  const prevStatus = previousFailure?.statusCode;
+  const isPrevServerErr = typeof prevStatus === 'number' && prevStatus >= 500;
+  return {
+    code: 'RECONCILIATION_ROUTE_UNAVAILABLE',
+    title: 'Order status check unavailable',
+    message: isPrevServerErr
+      ? `Order placement returned a server error (HTTP ${prevStatus}), and automatic status verification is unavailable on this server build. Open My Orders first to check whether your order was created before retrying.`
+      : 'Automatic order status verification is unavailable on this server right now. Open My Orders first to verify whether your order was placed before retrying with the same order key.',
+    canRetrySafely: false,
+    needsReconciliation: true,
+    reconciliationUnavailable: true,
+    shouldRefetchQuote: false,
+    requiresReauth: false,
+    ...(prevStatus ? { statusCode: prevStatus } : {}),
+    ...(previousFailure?.requestId ? { requestId: previousFailure.requestId } : {}),
   };
 }
 

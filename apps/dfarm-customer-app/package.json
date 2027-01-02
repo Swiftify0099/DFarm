@@ -16,6 +16,7 @@
     "build": "tsc --noEmit"
   },
   "dependencies": {
+    "@expo/dom-webview": "~58.0.2",
     "@react-native/assets-registry": "^0.88.1",
     "@tanstack/react-query": "^5.66.0",
     "axios": "^1.7.9",

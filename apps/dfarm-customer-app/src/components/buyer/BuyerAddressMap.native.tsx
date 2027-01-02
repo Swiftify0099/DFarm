@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { File, Paths } from 'expo-file-system';
 import type { DomWebViewProps, DomWebViewRef } from '@expo/dom-webview';
 import {
@@ -43,25 +43,36 @@ function sameCoords(
 export default function BuyerAddressMap({
   latitude,
   longitude,
+  showMarker = true,
   googleMapsApiKey,
   onPinChange,
+  onMapError,
 }: BuyerAddressMapProps) {
   const webViewRef = useRef<DomWebViewRef | null>(null);
   const onPinChangeRef = useRef(onPinChange);
+  const onMapErrorRef = useRef(onMapError);
   const isMountedRef = useRef(true);
   const isReadyRef = useRef(false);
   const latestCoordsRef = useRef(normalizeMapCoordinate(latitude, longitude));
+  const latestShowMarkerRef = useRef(showMarker);
   const loadedCoordsRef = useRef<{ latitude: number; longitude: number } | null>(null);
+  const loadedShowMarkerRef = useRef<boolean | null>(null);
   const lastCoordsFromMapRef = useRef<{ latitude: number; longitude: number } | null>(null);
   const sourceUriRef = useRef<string | null>(null);
   const loadedApiKeyRef = useRef<string | null>(null);
 
   const [sourceUri, setSourceUri] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [retryNonce, setRetryNonce] = useState(0);
 
   useEffect(() => {
     onPinChangeRef.current = onPinChange;
   }, [onPinChange]);
+
+  useEffect(() => {
+    onMapErrorRef.current = onMapError;
+  }, [onMapError]);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -71,17 +82,23 @@ export default function BuyerAddressMap({
     };
   }, []);
 
-  const pushCoordsToWebView = useCallback((coords: { latitude: number; longitude: number }) => {
-    if (!isMountedRef.current || !isReadyRef.current || !webViewRef.current) return;
-    const script = buildUpdatePositionScript(coords.latitude, coords.longitude);
-    if (!script) return;
-    safeInvokeDomWebView(() => webViewRef.current?.injectJavaScript(script));
-  }, []);
+  const pushCoordsToWebView = useCallback(
+    (coords: { latitude: number; longitude: number }, markerVisible: boolean) => {
+      if (!isMountedRef.current || !isReadyRef.current || !webViewRef.current) return;
+      const script = buildUpdatePositionScript(coords.latitude, coords.longitude, markerVisible);
+      if (!script) return;
+      safeInvokeDomWebView(() => webViewRef.current?.injectJavaScript(script));
+    },
+    []
+  );
 
   useEffect(() => {
     const trimmedKey = googleMapsApiKey.trim();
     if (!trimmedKey) {
-      setError('Map provider key missing (EXPO_PUBLIC_GOOGLE_MAPS_API_KEY).');
+      const msg = 'Map provider key missing (EXPO_PUBLIC_GOOGLE_MAPS_API_KEY).';
+      setError(msg);
+      setIsLoading(false);
+      onMapErrorRef.current?.(msg);
       setSourceUri(null);
       sourceUriRef.current = null;
       loadedApiKeyRef.current = null;
@@ -90,19 +107,26 @@ export default function BuyerAddressMap({
     }
 
     if (!CachedDomWebView) {
-      setError('Native WebView module (@expo/dom-webview) is unavailable.');
+      const msg = 'Native WebView module (@expo/dom-webview) is unavailable. Rebuild the app dev client.';
+      setError(msg);
+      setIsLoading(false);
+      onMapErrorRef.current?.(msg);
       return;
     }
 
     let cancelled = false;
     const initialCoords = latestCoordsRef.current;
+    const initialShowMarker = latestShowMarkerRef.current;
     const html = buildBuyerMapHtml({
       latitude: initialCoords.latitude,
       longitude: initialCoords.longitude,
+      showMarker: initialShowMarker,
       googleMapsApiKey: trimmedKey,
     });
 
     setError(null);
+    setIsLoading(true);
+    onMapErrorRef.current?.(null);
     isReadyRef.current = false;
 
     const writeHtml = async () => {
@@ -113,6 +137,7 @@ export default function BuyerAddressMap({
         if (cancelled || !isMountedRef.current) return;
 
         loadedCoordsRef.current = initialCoords;
+        loadedShowMarkerRef.current = initialShowMarker;
         const keyChangedWhileLoaded =
           sourceUriRef.current === mapFile.uri &&
           loadedApiKeyRef.current !== null &&
@@ -126,7 +151,10 @@ export default function BuyerAddressMap({
         }
       } catch (err: any) {
         if (!cancelled && isMountedRef.current) {
-          setError(err?.message || 'Unable to prepare interactive street map.');
+          const msg = err?.message || 'Unable to prepare interactive street map.';
+          setError(msg);
+          setIsLoading(false);
+          onMapErrorRef.current?.(msg);
         }
       }
     };
@@ -136,22 +164,25 @@ export default function BuyerAddressMap({
     return () => {
       cancelled = true;
     };
-  }, [googleMapsApiKey]);
+  }, [googleMapsApiKey, retryNonce]);
 
   useEffect(() => {
     const next = normalizeMapCoordinate(latitude, longitude);
     latestCoordsRef.current = next;
+    latestShowMarkerRef.current = showMarker;
 
     // Avoid bouncing a pin drag/click from the map right back over the bridge.
-    if (sameCoords(next, lastCoordsFromMapRef.current)) {
+    if (sameCoords(next, lastCoordsFromMapRef.current) && showMarker) {
       lastCoordsFromMapRef.current = null;
       return;
     }
     lastCoordsFromMapRef.current = null;
 
     if (!isReadyRef.current) return;
-    pushCoordsToWebView(next);
-  }, [latitude, longitude, pushCoordsToWebView]);
+    loadedCoordsRef.current = next;
+    loadedShowMarkerRef.current = showMarker;
+    pushCoordsToWebView(next, showMarker);
+  }, [latitude, longitude, showMarker, pushCoordsToWebView]);
 
   const handleMessage = useCallback(
     (event: { nativeEvent: { data: string } }) => {
@@ -160,9 +191,16 @@ export default function BuyerAddressMap({
 
       if (msg.type === 'ready') {
         isReadyRef.current = true;
-        if (!sameCoords(latestCoordsRef.current, loadedCoordsRef.current)) {
+        setIsLoading(false);
+        setError(null);
+        onMapErrorRef.current?.(null);
+        if (
+          !sameCoords(latestCoordsRef.current, loadedCoordsRef.current) ||
+          latestShowMarkerRef.current !== loadedShowMarkerRef.current
+        ) {
           loadedCoordsRef.current = latestCoordsRef.current;
-          pushCoordsToWebView(latestCoordsRef.current);
+          loadedShowMarkerRef.current = latestShowMarkerRef.current;
+          pushCoordsToWebView(latestCoordsRef.current, latestShowMarkerRef.current);
         }
         return;
       }
@@ -171,14 +209,18 @@ export default function BuyerAddressMap({
         const next = { latitude: msg.latitude, longitude: msg.longitude };
         lastCoordsFromMapRef.current = next;
         latestCoordsRef.current = next;
+        latestShowMarkerRef.current = true;
         loadedCoordsRef.current = next;
+        loadedShowMarkerRef.current = true;
         onPinChangeRef.current(next);
         return;
       }
 
       if (msg.type === 'error') {
         isReadyRef.current = false;
+        setIsLoading(false);
         setError(msg.message);
+        onMapErrorRef.current?.(msg.message);
       }
     },
     [pushCoordsToWebView]
@@ -187,7 +229,9 @@ export default function BuyerAddressMap({
   const handleProcessTerminated = useCallback(() => {
     isReadyRef.current = false;
     loadedCoordsRef.current = null;
+    loadedShowMarkerRef.current = null;
     if (!isMountedRef.current) return;
+    setIsLoading(true);
     safeInvokeDomWebView(() => webViewRef.current?.reload());
   }, []);
 
@@ -195,12 +239,29 @@ export default function BuyerAddressMap({
     return (
       <View style={styles.errorBox}>
         <Text style={styles.errorText}>{error}</Text>
+        <Pressable
+          onPress={() => {
+            setError(null);
+            setIsLoading(true);
+            setRetryNonce((n) => n + 1);
+          }}
+          style={styles.retryBtn}
+          accessibilityRole="button"
+          accessibilityLabel="Retry map"
+        >
+          <Text style={styles.retryBtnText}>Retry Map</Text>
+        </Pressable>
       </View>
     );
   }
 
   if (!sourceUri || !CachedDomWebView) {
-    return <View style={styles.placeholder} />;
+    return (
+      <View style={styles.placeholder}>
+        <ActivityIndicator size="small" color="#173F33" />
+        <Text style={styles.loadingText}>Preparing street map…</Text>
+      </View>
+    );
   }
 
   const NativeDomWebView = CachedDomWebView;
@@ -208,6 +269,7 @@ export default function BuyerAddressMap({
   return (
     <View style={styles.container}>
       <NativeDomWebView
+        key={`map-${retryNonce}`}
         ref={webViewRef}
         source={{ uri: sourceUri }}
         containerStyle={styles.webViewContainer}
@@ -218,6 +280,12 @@ export default function BuyerAddressMap({
         onRenderProcessGone={handleProcessTerminated}
         onContentProcessDidTerminate={handleProcessTerminated}
       />
+      {isLoading ? (
+        <View style={styles.loadingOverlay} pointerEvents="none">
+          <ActivityIndicator size="small" color="#173F33" />
+          <Text style={styles.loadingText}>Loading interactive street map…</Text>
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -230,6 +298,7 @@ const styles = StyleSheet.create({
     minHeight: 200,
     borderRadius: 12,
     overflow: 'hidden',
+    position: 'relative',
   },
   webViewContainer: {
     flex: 1,
@@ -244,19 +313,51 @@ const styles = StyleSheet.create({
     minHeight: 200,
     borderRadius: 12,
     backgroundColor: '#f5f3ec',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  loadingOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: 'rgba(245, 243, 236, 0.88)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  loadingText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#173F33',
   },
   errorBox: {
     flex: 1,
     minHeight: 200,
     alignItems: 'center',
     justifyContent: 'center',
-    padding: 12,
+    padding: 14,
+    gap: 10,
     backgroundColor: '#fbf5e6',
     borderRadius: 12,
   },
   errorText: {
     textAlign: 'center',
     fontSize: 12,
+    lineHeight: 17,
     color: '#6b4c14',
+  },
+  retryBtn: {
+    backgroundColor: '#173F33',
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 999,
+  },
+  retryBtnText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '700',
   },
 });
