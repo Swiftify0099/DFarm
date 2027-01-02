@@ -231,6 +231,15 @@ export const DairyOrdersPage: React.FC = () => {
       <ClayCard className="p-0 overflow-hidden">
         {ordersQuery.isLoading ? (
           <div className="p-8 text-center text-sm text-[#4B6358]">Loading Dairy Buyer orders...</div>
+        ) : ordersQuery.isError ? (
+          <div className="p-8 text-center space-y-3">
+            <div className="text-sm font-semibold text-rose-700">
+              {(ordersQuery.error as any)?.message || 'Failed to load Dairy Buyer orders.'}
+            </div>
+            <ClayButton size="sm" variant="secondary" onClick={() => ordersQuery.refetch()}>
+              Retry
+            </ClayButton>
+          </div>
         ) : orders.length === 0 ? (
           <div className="p-10 text-center text-sm text-[#4B6358]">No Buyer orders match this filter.</div>
         ) : (
@@ -320,9 +329,18 @@ export const DairyOrdersPage: React.FC = () => {
       >
         {detailOrder && (
           <div className="space-y-4 text-xs">
-            <div className="p-3 rounded-xl bg-[#F7F5EB] border border-[#DDE9DC]">
+            <div className="p-3 rounded-xl bg-[#F7F5EB] border border-[#DDE9DC] space-y-1">
               <div className="font-bold text-[#173F33]">Delivery Address</div>
               <div>{detailOrder.deliveryAddress?.formattedAddress || '—'}</div>
+              {detailOrder.buyerName || detailOrder.buyerPhone ? (
+                <div className="text-[#4B6358]">
+                  Customer: {detailOrder.buyerName || 'Milk Buyer'}
+                  {detailOrder.buyerPhone ? ` · ${detailOrder.buyerPhone}` : ''}
+                </div>
+              ) : null}
+              {detailOrder.deliverySlotLabel ? (
+                <div className="text-[#4B6358]">Slot: {detailOrder.deliverySlotLabel}</div>
+              ) : null}
             </div>
 
             <div>
@@ -333,6 +351,21 @@ export const DairyOrdersPage: React.FC = () => {
                   <span className="font-bold">₹{Number(i.lineTotal).toFixed(2)}</span>
                 </div>
               ))}
+              <div className="pt-2 space-y-0.5 text-[#4B6358]">
+                {detailOrder.subtotalAmount !== undefined && (
+                  <div className="flex justify-between"><span>Subtotal</span><span>₹{Number(detailOrder.subtotalAmount).toFixed(2)}</span></div>
+                )}
+                {Number(detailOrder.deliveryCharge || 0) > 0 && (
+                  <div className="flex justify-between"><span>Delivery</span><span>₹{Number(detailOrder.deliveryCharge).toFixed(2)}</span></div>
+                )}
+                {Number(detailOrder.taxAmount || 0) > 0 && (
+                  <div className="flex justify-between"><span>Tax</span><span>₹{Number(detailOrder.taxAmount).toFixed(2)}</span></div>
+                )}
+                <div className="flex justify-between font-bold text-[#173F33] pt-0.5">
+                  <span>Total</span>
+                  <span>₹{Number(detailOrder.totalAmount).toFixed(2)}</span>
+                </div>
+              </div>
             </div>
 
             <div>

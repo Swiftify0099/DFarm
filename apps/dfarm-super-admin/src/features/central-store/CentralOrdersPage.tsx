@@ -192,6 +192,15 @@ export const CentralOrdersPage: React.FC = () => {
       <div className="rounded-2xl bg-white border border-[#F1E7E0] overflow-hidden">
         {ordersQuery.isLoading ? (
           <div className="p-8 text-center text-sm text-[#817A75]">Loading central orders...</div>
+        ) : ordersQuery.isError ? (
+          <div className="p-8 text-center space-y-3">
+            <div className="text-sm font-semibold text-rose-700">
+              {(ordersQuery.error as any)?.message || 'Failed to load Central Store orders.'}
+            </div>
+            <ClayButton size="sm" variant="outline" onClick={() => ordersQuery.refetch()}>
+              Retry
+            </ClayButton>
+          </div>
         ) : orders.length === 0 ? (
           <div className="p-10 text-center text-sm text-[#817A75]">No Central Store orders yet.</div>
         ) : (
@@ -246,8 +255,17 @@ export const CentralOrdersPage: React.FC = () => {
       <ClayModal isOpen={Boolean(detail)} onClose={() => setDetail(null)} title={`Central Order ${detail?.orderNumber || ''}`} maxWidth="lg">
         {detail && (
           <div className="space-y-3 text-xs">
-            <div className="p-3 rounded-xl bg-[#FAF6F3] border border-[#F1E7E0]">
-              <strong>Address:</strong> {detail.deliveryAddress?.formattedAddress || '—'}
+            <div className="p-3 rounded-xl bg-[#FAF6F3] border border-[#F1E7E0] space-y-1">
+              <div><strong>Address:</strong> {detail.deliveryAddress?.formattedAddress || '—'}</div>
+              {detail.buyerName || detail.buyerPhone ? (
+                <div>
+                  <strong>Buyer:</strong> {detail.buyerName || 'Milk Buyer'}
+                  {detail.buyerPhone ? ` · ${detail.buyerPhone}` : ''}
+                </div>
+              ) : null}
+              {detail.deliverySlotLabel ? (
+                <div><strong>Slot:</strong> {detail.deliverySlotLabel}</div>
+              ) : null}
             </div>
             {(detail.items || []).map((i: any) => (
               <div key={i.id} className="flex justify-between border-b border-[#F1E7E0] py-1">
@@ -255,6 +273,21 @@ export const CentralOrdersPage: React.FC = () => {
                 <strong>₹{Number(i.lineTotal).toFixed(2)}</strong>
               </div>
             ))}
+            <div className="pt-1 space-y-0.5 text-[#817A75]">
+              {detail.subtotalAmount !== undefined && (
+                <div className="flex justify-between"><span>Subtotal</span><span>₹{Number(detail.subtotalAmount).toFixed(2)}</span></div>
+              )}
+              {Number(detail.deliveryCharge || 0) > 0 && (
+                <div className="flex justify-between"><span>Delivery</span><span>₹{Number(detail.deliveryCharge).toFixed(2)}</span></div>
+              )}
+              {Number(detail.taxAmount || 0) > 0 && (
+                <div className="flex justify-between"><span>Tax</span><span>₹{Number(detail.taxAmount).toFixed(2)}</span></div>
+              )}
+              <div className="flex justify-between font-bold text-[#211B18] pt-0.5">
+                <span>Total</span>
+                <span>₹{Number(detail.totalAmount).toFixed(2)}</span>
+              </div>
+            </div>
             <div className="pt-2">
               <strong>Timeline:</strong>
               {(detail.timeline || []).map((t: any) => (
