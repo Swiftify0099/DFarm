@@ -332,6 +332,76 @@ export class CollectionSyncEngine {
     return deviceResumed + authResumed
   }
 
+  /**
+   * Controlled, auditable manual retry for MANUAL_REVIEW / REJECTED records.
+   * Refuses SYNCED, DEVICE_BLOCKED, AUTH_REQUIRED, and DEVICE_AUTH_REQUIRED items.
+   */
+  public async retryManualReviewItems(
+    clientIntakeUuids: string[],
+    context: { requestedBy: string; reason: string }
+  ): Promise<{ requeuedCount: number; skippedIds: string[] }> {
+    const { dairyId, isAuthenticated } = getStoredOperatorAuth()
+    const result = await localDB.requeueManualReviewTransactions({
+      clientIntakeUuids,
+      requestedBy: context.requestedBy,
+      reason: context.reason,
+      dairyId: dairyId || undefined,
+    })
+    await this.refreshStatusMetrics()
+    if (result.requeuedCount > 0 && isAuthenticated && networkManager.isOnline()) {
+      await this.triggerSync()
+    }
+    return result
+  }
+
+  /**
+   * Classifies a retryable failure for a single item and enforces maxRetries without double-incrementing.
+   * When maxRetries is reached, moves the record to MANUAL_REVIEW while preserving all original payload data.
+   */
+  private async handleRetryableItemFailure(
+    item: OfflineQueueItem,
+    params: { errorReason: string; errorCode: string; delayMs: number }
+  ): Promise<{ exhausted: boolean; nextRetryIso: string | null }> {
+    const uuid = item.clientIntakeUuid || item.transactionId
+    const nextRetryCount = (item.retryCount || 0) + 1
+    if (nextRetryCount >= this.config.maxRetries) {
+      await localDB.markTransactionRejected(uuid, {
+        errorCode: 'MAX_RETRIES_EXCEEDED',
+        errorMessage: `Auto-retry limit (${this.config.maxRetries}) reached after ${params.errorCode}: ${params.errorReason}. Collection preserved for manual review.`,
+        status: 'MANUAL_REVIEW',
+        rejectionTimestamp: new Date().toISOString(),
+        retryCount: nextRetryCount,
+      })
+      return { exhausted: true, nextRetryIso: null }
+    }
+
+    const nextRetryIso = new Date(Date.now() + params.delayMs).toISOString()
+    await localDB.markTransactionRetryable(uuid, {
+      errorReason: params.errorReason,
+      errorCode: params.errorCode,
+      nextRetryAt: nextRetryIso,
+    })
+    return { exhausted: false, nextRetryIso }
+  }
+
+  private isPermanentClientError(statusCode: number, errorCode: string): boolean {
+    if (statusCode < 400 || statusCode >= 500) return false
+    // Retryable 4xx statuses are handled separately (408 timeout, 425 too early, 429 rate limit)
+    if (statusCode === 408 || statusCode === 425 || statusCode === 429) return false
+    // 401, 403, 413 have dedicated branches
+    if (statusCode === 401 || statusCode === 403 || statusCode === 413) return false
+    // Explicit transient conflict codes may retry up to maxRetries
+    if (statusCode === 409 && (errorCode === 'TEMPORARY_CONFLICT' || errorCode === 'CONCURRENT_MODIFICATION')) {
+      return false
+    }
+    return true
+  }
+
+  private addBoundedJitter(baseMs: number): number {
+    // Add 0–20% positive jitter so Retry-After directives are never shortened.
+    return Math.round(baseMs * (1 + Math.random() * 0.2))
+  }
+
   private async reconcilePendingProvisionalCustomers(dairyId: string): Promise<{
     temporaryUnresolvedIds: Set<string>
     waitingApprovalIds: Set<string>
@@ -660,6 +730,13 @@ export class CollectionSyncEngine {
           this.status.lastSyncErrorCode = 'DEVICE_BLOCKED'
           return { processed: 0, succeeded: 0, failed: 0 }
         }
+        if (sc === 403) {
+          this.status.state = 'PAUSED'
+          this.status.lastSyncError =
+            authErr?.message || 'Collection sync paused due to authorization denial (HTTP 403).'
+          this.status.lastSyncErrorCode = ec || 'HTTP_403_FORBIDDEN'
+          return { processed: 0, succeeded: 0, failed: 0 }
+        }
         const delayMs = this.calculateBackoff(this.provisionalRetryCount++)
         this.status.state = 'BACKOFF'
         this.status.lastSyncError = authErr?.message || 'Backend unreachable during sync pre-flight check.'
@@ -746,6 +823,18 @@ export class CollectionSyncEngine {
             })
             continue
           }
+          if ((item.retryCount || 0) >= this.config.maxRetries) {
+            const uuid = item.clientIntakeUuid || item.transactionId
+            await localDB.markTransactionRejected(uuid, {
+              errorCode: 'MAX_RETRIES_EXCEEDED',
+              errorMessage: `Auto-retry limit (${this.config.maxRetries}) already reached (last error: ${item.errorCode || 'UNKNOWN'}). Collection preserved for manual review.`,
+              status: 'MANUAL_REVIEW',
+              rejectionTimestamp: new Date().toISOString(),
+              retryCount: item.retryCount || this.config.maxRetries,
+            })
+            totalFailed++
+            continue
+          }
           readyItems.push(item)
         }
 
@@ -760,11 +849,12 @@ export class CollectionSyncEngine {
 
         await this.refreshStatusMetrics()
 
-        // If batch was aborted due to auth, device auth pause, or device revocation, halt loop immediately
+        // If batch was aborted due to auth, device auth pause, device revocation, or permanent 4xx pause, halt loop immediately
         if (
           (this.status.state as string) === 'AUTH_REQUIRED' ||
           (this.status.state as string) === 'DEVICE_AUTH_REQUIRED' ||
-          (this.status.state as string) === 'DEVICE_BLOCKED'
+          (this.status.state as string) === 'DEVICE_BLOCKED' ||
+          (this.status.state as string) === 'PAUSED'
         ) {
           break
         }
@@ -780,7 +870,8 @@ export class CollectionSyncEngine {
         networkManager.isOnline() &&
         (this.status.state as string) !== 'AUTH_REQUIRED' &&
         (this.status.state as string) !== 'DEVICE_AUTH_REQUIRED' &&
-        (this.status.state as string) !== 'DEVICE_BLOCKED'
+        (this.status.state as string) !== 'DEVICE_BLOCKED' &&
+        (this.status.state as string) !== 'PAUSED'
       ) {
         salesSyncedCount = await this.syncPendingDairySales(dairyId)
       }
@@ -807,7 +898,8 @@ export class CollectionSyncEngine {
       if (
         (this.status.state as string) !== 'AUTH_REQUIRED' &&
         (this.status.state as string) !== 'DEVICE_AUTH_REQUIRED' &&
-        (this.status.state as string) !== 'DEVICE_BLOCKED'
+        (this.status.state as string) !== 'DEVICE_BLOCKED' &&
+        (this.status.state as string) !== 'PAUSED'
       ) {
         await this.scheduleNextPersistedRetry()
       }
@@ -952,6 +1044,8 @@ export class CollectionSyncEngine {
     let succeeded = 0
     let failed = 0
     let hasTemporaryFailure = false
+    let earliestRetryDelayMs = Infinity
+    let earliestRetryIso: string | null = null
 
     const resultsMap = new Map<string, BulkCollectionResultItemDTO>()
     const rawResults = response.results || (response as any).items || []
@@ -971,16 +1065,22 @@ export class CollectionSyncEngine {
 
       if (!res) {
         // Unmapped item (malformed or missing in backend response)
-        // Strictly protect against data loss: never mark synced without server confirmation!
-        console.warn(`[SyncEngine] Item ${uuid} missing from backend response. Scheduling safe retry.`)
+        // Strictly protect against data loss: never mark synced without server confirmation, and enforce maxRetries!
+        console.warn(`[SyncEngine] Item ${uuid} missing from backend response. Scheduling bounded retry.`)
         const backoffMs = this.calculateBackoff(item.retryCount || 0)
-        await localDB.markTransactionRetryable(uuid, {
+        const outcome = await this.handleRetryableItemFailure(item, {
           errorReason: 'Missing result mapping in server response',
           errorCode: 'UNMAPPED_SERVER_RESPONSE',
-          nextRetryAt: new Date(Date.now() + backoffMs).toISOString(),
+          delayMs: backoffMs,
         })
         failed++
-        hasTemporaryFailure = true
+        if (!outcome.exhausted) {
+          hasTemporaryFailure = true
+          if (backoffMs < earliestRetryDelayMs) {
+            earliestRetryDelayMs = backoffMs
+            earliestRetryIso = outcome.nextRetryIso
+          }
+        }
         continue
       }
 
@@ -1046,25 +1146,33 @@ export class CollectionSyncEngine {
           }
         }
       } else if (res.status === 'RETRYABLE') {
-        const errCode = res.errorCode || (res as any).code
+        const errCode = res.errorCode || (res as any).code || 'SERVER_RETRYABLE'
         const errMsg = res.errorMessage || (res as any).message || 'Temporary server retry requested'
         const retryAfterMs = this.parseRetryAfterMs((res as any).retryAfter)
         const backoffMs =
-          retryAfterMs !== null ? retryAfterMs : this.calculateBackoff(item.retryCount || 0)
-        const nextRetryIso = new Date(Date.now() + backoffMs).toISOString()
+          retryAfterMs !== null
+            ? this.addBoundedJitter(retryAfterMs)
+            : this.calculateBackoff(item.retryCount || 0)
 
-        await localDB.markTransactionRetryable(uuid, {
+        const outcome = await this.handleRetryableItemFailure(item, {
           errorReason: errMsg,
-          errorCode: errCode || 'SERVER_RETRYABLE',
-          nextRetryAt: nextRetryIso,
+          errorCode: errCode,
+          delayMs: backoffMs,
         })
         failed++
-        hasTemporaryFailure = true
-        if (backoffMs > 0) {
-          this.status.nextRetryScheduledAt = nextRetryIso
-          this.scheduleNextRetry(backoffMs)
+        if (!outcome.exhausted) {
+          hasTemporaryFailure = true
+          if (backoffMs < earliestRetryDelayMs) {
+            earliestRetryDelayMs = backoffMs
+            earliestRetryIso = outcome.nextRetryIso
+          }
         }
       }
+    }
+
+    if (hasTemporaryFailure && Number.isFinite(earliestRetryDelayMs) && earliestRetryDelayMs > 0) {
+      this.status.nextRetryScheduledAt = earliestRetryIso
+      this.scheduleNextRetry(earliestRetryDelayMs)
     }
 
       return {
@@ -1153,8 +1261,11 @@ export class CollectionSyncEngine {
 
     // Case 3: Station Revoked or Forbidden (HTTP 403)
     if (statusCode === 403) {
-      console.warn(`[SyncEngine] HTTP 403: Forbidden (${errorMsg}). Checking device status.`)
-      const isDeviceBlocked = errorCode === 'DEVICE_BLOCKED' || String(errorMsg).includes('BLOCKED')
+      console.warn(`[SyncEngine] HTTP 403: Forbidden (${errorCode}: ${errorMsg}).`)
+      const isDeviceBlocked =
+        errorCode === 'DEVICE_BLOCKED' ||
+        String(errorMsg).toUpperCase().includes('DEVICE_BLOCKED') ||
+        String(errorMsg).toUpperCase().includes('BLOCKED')
       if (isDeviceBlocked) {
         this.status.state = 'DEVICE_BLOCKED'
         this.status.lastSyncError = 'Collection station is BLOCKED or revoked by dairy administrator.'
@@ -1169,35 +1280,105 @@ export class CollectionSyncEngine {
         }
         return { processed: items.length, succeeded: 0, failed: items.length, hasTemporaryFailure: false }
       }
+
+      if (errorCode === 'OFFLINE_DEVICE_AUTH_REQUIRED') {
+        this.status.state = 'DEVICE_AUTH_REQUIRED'
+        this.status.lastSyncError =
+          'Station device authentication required. Re-authenticate with provisioned station credentials to resume sync.'
+        this.status.lastSyncErrorCode = 'OFFLINE_DEVICE_AUTH_REQUIRED'
+        for (const item of items) {
+          const uuid = item.clientIntakeUuid || item.transactionId
+          await localDB.markTransactionDeviceAuthRequired(uuid, {
+            errorCode: 'OFFLINE_DEVICE_AUTH_REQUIRED',
+            errorReason: errorMsg,
+          })
+        }
+        return { processed: items.length, succeeded: 0, failed: items.length, hasTemporaryFailure: false }
+      }
+
+      // Non-DEVICE_BLOCKED HTTP 403 is a permanent authorization/permission error.
+      // Never auto-retry forever; move to MANUAL_REVIEW and preserve original collection payload.
+      const resolvedCode = errorCode && errorCode !== 'NETWORK_FAILURE' ? errorCode : 'HTTP_403_FORBIDDEN'
+      this.status.state = 'PAUSED'
+      this.status.lastSyncError = errorMsg
+      this.status.lastSyncErrorCode = resolvedCode
+      for (const item of items) {
+        const uuid = item.clientIntakeUuid || item.transactionId
+        await localDB.markTransactionRejected(uuid, {
+          errorCode: resolvedCode,
+          errorMessage: `Permanent authorization error (HTTP 403): ${errorMsg}. Collection preserved for manual review.`,
+          status: 'MANUAL_REVIEW',
+          rejectionTimestamp: new Date().toISOString(),
+        })
+      }
+      return { processed: items.length, succeeded: 0, failed: items.length, hasTemporaryFailure: false }
     }
 
-    // Case 4: Temporary Server or Network Failure (5xx, 429, timeout, network offline)
-    let backoffDelayMs = this.calculateBackoff(items[0]?.retryCount || 0)
+    // Case 3B: Other permanent 4xx validation / conflict / security errors (do not retry forever)
+    if (this.isPermanentClientError(statusCode, errorCode)) {
+      const resolvedCode =
+        errorCode && errorCode !== 'NETWORK_FAILURE' ? errorCode : `HTTP_${statusCode}_ERROR`
+      this.status.state = 'PAUSED'
+      this.status.lastSyncError = errorMsg
+      this.status.lastSyncErrorCode = resolvedCode
+      for (const item of items) {
+        const uuid = item.clientIntakeUuid || item.transactionId
+        await localDB.markTransactionRejected(uuid, {
+          errorCode: resolvedCode,
+          errorMessage: `Permanent sync error (HTTP ${statusCode}): ${errorMsg}. Collection preserved for manual review.`,
+          status: 'MANUAL_REVIEW',
+          rejectionTimestamp: new Date().toISOString(),
+        })
+      }
+      return { processed: items.length, succeeded: 0, failed: items.length, hasTemporaryFailure: false }
+    }
 
-    // Respect server Retry-After header if present (supports both seconds and HTTP-date)
+    // Case 4: Temporary Server or Network Failure (5xx, 429, 408, 425, timeout, network offline)
     const parsedRetryAfterMs = this.parseRetryAfterMs(error.retryAfter)
-    if (parsedRetryAfterMs !== null) {
-      backoffDelayMs = parsedRetryAfterMs
+    let anyRetryable = false
+    let earliestDelayMs = Infinity
+    let earliestRetryIso: string | null = null
+
+    for (const item of items) {
+      const itemDelayMs =
+        parsedRetryAfterMs !== null
+          ? this.addBoundedJitter(parsedRetryAfterMs)
+          : this.calculateBackoff(item.retryCount || 0)
+      const outcome = await this.handleRetryableItemFailure(item, {
+        errorReason: errorMsg,
+        errorCode,
+        delayMs: itemDelayMs,
+      })
+      if (!outcome.exhausted) {
+        anyRetryable = true
+        if (itemDelayMs < earliestDelayMs) {
+          earliestDelayMs = itemDelayMs
+          earliestRetryIso = outcome.nextRetryIso
+        }
+      }
     }
 
-    const nextRetryDate = new Date(Date.now() + backoffDelayMs).toISOString()
+    if (!anyRetryable) {
+      this.status.state = 'PAUSED'
+      this.status.nextRetryScheduledAt = null
+      this.status.lastSyncError = `Auto-retry limit (${this.config.maxRetries}) reached for ${items.length} record(s). Preserved for manual review.`
+      this.status.lastSyncErrorCode = 'MAX_RETRIES_EXCEEDED'
+      return { processed: items.length, succeeded: 0, failed: items.length, hasTemporaryFailure: false }
+    }
+
+    const scheduledDelayMs = Number.isFinite(earliestDelayMs)
+      ? earliestDelayMs
+      : this.calculateBackoff(0)
     this.status.state = 'BACKOFF'
-    this.status.nextRetryScheduledAt = nextRetryDate
+    this.status.nextRetryScheduledAt = earliestRetryIso
     this.status.lastSyncError = errorMsg
     this.status.lastSyncErrorCode = errorCode
 
-    console.info(`[SyncEngine] Temporary failure (${errorMsg}). Scheduling retry in ${(backoffDelayMs / 1000).toFixed(1)}s.`)
+    console.info(
+      `[SyncEngine] Temporary failure (${errorMsg}). Scheduling retry in ${(scheduledDelayMs / 1000).toFixed(1)}s.`
+    )
 
-    for (const item of items) {
-      const uuid = item.clientIntakeUuid || item.transactionId
-      await localDB.markTransactionRetryable(uuid, {
-        errorReason: errorMsg,
-        errorCode,
-        nextRetryAt: nextRetryDate,
-      })
-    }
-
-    this.scheduleNextRetry(backoffDelayMs)
+    this.scheduleNextRetry(scheduledDelayMs)
 
     return { processed: items.length, succeeded: 0, failed: items.length, hasTemporaryFailure: true }
   }

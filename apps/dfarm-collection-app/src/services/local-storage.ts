@@ -1921,6 +1921,7 @@ export class LocalCollectionDB {
       errorMessage?: string | null
       status?: 'REJECTED' | 'MANUAL_REVIEW' | 'DEVICE_BLOCKED'
       rejectionTimestamp?: string
+      retryCount?: number
     }
   ): Promise<void> {
     await this.init()
@@ -1969,6 +1970,11 @@ export class LocalCollectionDB {
               targetItem.rejectionTimestamp = rejectionData.rejectionTimestamp || nowIso
               targetItem.lastAttemptedAt = nowIso
               targetItem.lastAttemptAt = nowIso
+              targetItem.nextRetryAt = null
+              targetItem.nextAttemptAt = null
+              if (typeof rejectionData.retryCount === 'number' && Number.isFinite(rejectionData.retryCount)) {
+                targetItem.retryCount = rejectionData.retryCount
+              }
               queueStore.put(targetItem)
             }
 
@@ -2330,6 +2336,122 @@ export class LocalCollectionDB {
         pReq.onsuccess = () => {
           provItems = pReq.result || []
           tryProcess()
+        }
+      } catch (err) {
+        reject(err)
+      }
+    })
+  }
+
+  /**
+   * Controlled, auditable manual recovery path for MANUAL_REVIEW or REJECTED offline records.
+   * Refuses SYNCED, RESOLVED, DEVICE_BLOCKED, AUTH_REQUIRED, and DEVICE_AUTH_REQUIRED records.
+   * Strictly preserves clientIntakeUuid, idempotencyKey, offlineAuthorizationToken, and measurements.
+   */
+  public async requeueManualReviewTransactions(params: {
+    clientIntakeUuids: string[]
+    requestedBy: string
+    reason: string
+    dairyId?: string
+  }): Promise<{ requeuedCount: number; skippedIds: string[] }> {
+    const cleanIds = Array.from(
+      new Set((params.clientIntakeUuids || []).map((id) => String(id || '').trim()).filter(Boolean))
+    )
+    if (cleanIds.length === 0) {
+      return { requeuedCount: 0, skippedIds: [] }
+    }
+    const cleanDairy = params.dairyId ? params.dairyId.trim().toLowerCase() : null
+    const requestedBy = String(params.requestedBy || '').trim() || 'operator'
+    const reason = String(params.reason || '').trim() || 'Manual operator recovery'
+
+    await this.init()
+
+    return new Promise((resolve, reject) => {
+      try {
+        let requeuedCount = 0
+        const skippedIds: string[] = []
+        const nowIso = new Date().toISOString()
+        const tx = this.getTransaction(['completed_transactions', 'offline_queue'], 'readwrite')
+
+        tx.oncomplete = () => resolve({ requeuedCount, skippedIds })
+        tx.onerror = () => reject(tx.error || new Error('Failed requeuing manual review transactions'))
+        tx.onabort = () => reject(tx.error || new Error('Manual recovery transaction aborted'))
+
+        const completedStore = tx.objectStore('completed_transactions')
+        const queueStore = tx.objectStore('offline_queue')
+
+        for (const uuid of cleanIds) {
+          const handleItem = (item: OfflineQueueItem | undefined) => {
+            if (!item) {
+              skippedIds.push(uuid)
+              return
+            }
+            const st = item.syncQueueStatus || item.status
+            if (st !== 'MANUAL_REVIEW' && st !== 'REJECTED') {
+              skippedIds.push(uuid)
+              return
+            }
+            if (
+              cleanDairy &&
+              (!item.transaction?.dairyId ||
+                item.transaction.dairyId.trim().toLowerCase() !== cleanDairy)
+            ) {
+              skippedIds.push(uuid)
+              return
+            }
+
+            const prevHistory = Array.isArray((item as any).manualRetryHistory)
+              ? (item as any).manualRetryHistory
+              : []
+            ;(item as any).manualRetryHistory = [
+              ...prevHistory,
+              {
+                requestedBy,
+                requestedAt: nowIso,
+                reason,
+                previousStatus: st,
+                previousErrorCode: item.errorCode || null,
+                previousErrorReason: item.errorReason || item.lastError || null,
+                previousRetryCount: item.retryCount || 0,
+              },
+            ]
+            item.status = 'PENDING'
+            item.syncQueueStatus = 'PENDING'
+            item.retryCount = 0
+            item.errorCode = null
+            item.errorReason = null
+            item.lastError = null
+            item.nextRetryAt = null
+            item.nextAttemptAt = null
+            if (item.transaction) {
+              item.transaction.syncStatus = 'PENDING_OFFLINE'
+              item.transaction.syncErrorCode = null
+              item.transaction.syncErrorMessage = null
+            }
+            queueStore.put(item)
+            requeuedCount++
+
+            const compReq = completedStore.get(uuid)
+            compReq.onsuccess = () => {
+              const existing = compReq.result as CollectionTransaction | undefined
+              if (existing && existing.syncStatus !== 'SYNCED_CLOUD') {
+                existing.syncStatus = 'PENDING_OFFLINE'
+                existing.syncErrorCode = null
+                existing.syncErrorMessage = null
+                completedStore.put(existing)
+              }
+            }
+          }
+
+          const qReq = queueStore.get(`EVT-${uuid}`)
+          qReq.onsuccess = () => {
+            if (qReq.result) {
+              handleItem(qReq.result as OfflineQueueItem)
+            } else {
+              const altReq = queueStore.get(uuid)
+              altReq.onsuccess = () => handleItem(altReq.result as OfflineQueueItem | undefined)
+            }
+          }
         }
       } catch (err) {
         reject(err)

@@ -5,6 +5,7 @@ import { tenantDbManager } from './infrastructure/database/TenantDatabaseManager
 import { biometricInferenceService } from './infrastructure/services/BiometricInferenceService.js';
 import { shiftSessionScheduler } from './application/services/ShiftSessionScheduler.js';
 import { platformSchedulerCoordinator } from './application/services/PlatformSchedulerCoordinator.js';
+import { realtimePublisher } from './infrastructure/realtime/RealtimeEventPublisher.js';
 import { logger } from './shared/logger/index.js';
 let server = null;
 export function startServer() {
@@ -55,6 +56,7 @@ export function startServer() {
 export async function stopServer() {
     shiftSessionScheduler.stop();
     platformSchedulerCoordinator.stop();
+    await realtimePublisher.destroy();
     return new Promise((resolve, reject) => {
         if (!server) {
             return resolve();

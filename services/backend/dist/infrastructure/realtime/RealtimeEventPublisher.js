@@ -11,6 +11,10 @@ const OUTBOX_CROSS_SYNC_PAGE_SIZE = 100;
 const OUTBOX_CROSS_SYNC_MAX_PAGES = 5;
 const OUTBOX_CROSS_SYNC_LOOKBACK_MS = 30000;
 const OUTBOX_CROSS_SYNC_OVERLAP_MS = 2000;
+export const OUTBOX_ACTIVE_POLL_INTERVAL_MS = 1000;
+export const OUTBOX_IDLE_MAX_POLL_INTERVAL_MS = 15000;
+export const OUTBOX_ERROR_BASE_BACKOFF_MS = 2000;
+export const OUTBOX_ERROR_MAX_BACKOFF_MS = 30000;
 const MAX_RING_EVENTS_PER_TENANT = 500;
 const MAX_TRACKED_TENANTS_IN_MEMORY = 250;
 const MAX_RECENT_DISPATCHED_IDS_PER_TENANT = 1000;
@@ -39,10 +43,13 @@ const INVALID_MAPPING_STATUSES = new Set([
  * - Implements safe **at-least-once delivery** per tenant database (`dashboard_events_outbox`)
  *   with stable `eventId` values and client-side consumer deduplication (`eventId` set).
  * - Worker ticks claim `PENDING` rows with `SELECT ... FOR UPDATE SKIP LOCKED` inside an active
- *   tenant PostgreSQL transaction bound to `app.current_organization_id`, dispatch to SSE clients,
- *   and mark `status = 'PUBLISHED', published_at = COALESCE(published_at, NOW())` on the same
- *   session/transaction before advancing memory ring buffers or updating `COMMIT`.
- * - Crashes or errors before `COMMIT` roll back cleanly, keeping committed rows `PENDING` for retry.
+ *   tenant PostgreSQL transaction bound to `app.current_organization_id`, mark
+ *   `status = 'PUBLISHED', published_at = COALESCE(published_at, NOW())`, and `COMMIT`.
+ * - ONLY after `COMMIT` succeeds are memory ring buffers, dedup sets, and local SSE sockets updated.
+ * - Adaptive single-timer polling backs off while idle (`1s -> 15s`) and on DB outages (`2s -> 30s`),
+ *   resetting immediately on local event activity without disabling outbox recovery.
+ * - If the process crashes after `COMMIT` and before local SSE dispatch, published-event replay
+ *   and cross-instance cursor logic recover delivery seamlessly.
  */
 export class RealtimeEventPublisher {
     static instance;
@@ -52,11 +59,14 @@ export class RealtimeEventPublisher {
     // Bounded per-organization cross-instance sync cursor and recently-dispatched dedup IDs
     tenantSyncCursors = new Map();
     heartbeatInterval = null;
-    outboxWorkerInterval = null;
+    outboxWorkerTimer = null;
     retentionCleanupInterval = null;
+    workersStarted = false;
     isProcessingOutbox = false;
     isDestroyed = false;
     destroyPromise = null;
+    currentOutboxPollDelayMs = OUTBOX_ACTIVE_POLL_INTERVAL_MS;
+    outboxConsecutiveErrors = 0;
     inFlightBackgroundWork = new Set();
     totalBatchRuns = 0;
     totalFailedTenantBatches = 0;
@@ -65,37 +75,105 @@ export class RealtimeEventPublisher {
     lastBatchSummary = null;
     lastPurgeSummary = null;
     lastFailureByTenant = new Map();
-    constructor() {
+    constructor(options) {
+        const shouldAutoStart = options?.autoStart ?? process.env['NODE_ENV'] !== 'test';
+        if (shouldAutoStart) {
+            this.startBackgroundWorkers();
+        }
+    }
+    startBackgroundWorkers() {
+        if (this.isDestroyed || this.workersStarted)
+            return;
+        this.workersStarted = true;
         // 1. Send lightweight SSE heartbeat comment every 20 seconds to prevent proxy / Cloudflare timeouts
-        this.heartbeatInterval = setInterval(() => {
-            if (this.isDestroyed)
-                return;
-            this.sendKeepAlivePing();
-        }, 20000);
-        if (this.heartbeatInterval.unref) {
-            this.heartbeatInterval.unref();
+        if (!this.heartbeatInterval) {
+            this.heartbeatInterval = setInterval(() => {
+                if (this.isDestroyed)
+                    return;
+                this.sendKeepAlivePing();
+            }, 20000);
+            this.heartbeatInterval.unref?.();
         }
-        // 2. Start transactional outbox dispatch worker (multi-instance safe with FOR UPDATE SKIP LOCKED)
-        this.outboxWorkerInterval = setInterval(() => {
-            if (this.isDestroyed)
-                return;
-            this.processOutboxBatch().catch((err) => {
-                logger.warn({ operation: 'outboxWorkerInterval', err: err?.message }, '[Outbox Worker] Tick encountered error');
-            });
-        }, 1000);
-        if (this.outboxWorkerInterval.unref) {
-            this.outboxWorkerInterval.unref();
-        }
+        // 2. Start single adaptive non-overlapping outbox dispatch worker
+        this.scheduleNextOutboxTick(OUTBOX_ACTIVE_POLL_INTERVAL_MS);
         // 3. Periodic safe outbox retention cleanup (every 1 hour)
-        this.retentionCleanupInterval = setInterval(() => {
-            if (this.isDestroyed)
+        if (!this.retentionCleanupInterval) {
+            this.retentionCleanupInterval = setInterval(() => {
+                if (this.isDestroyed)
+                    return;
+                this.purgeOldOutboxEvents(7, 500).catch((err) => {
+                    logger.warn({ operation: 'retentionCleanupInterval', err: err?.message }, '[Outbox Retention] Tick encountered error');
+                });
+            }, 3600000);
+            this.retentionCleanupInterval.unref?.();
+        }
+    }
+    getCurrentOutboxPollDelayMs() {
+        return this.currentOutboxPollDelayMs;
+    }
+    isOutboxWorkerRunning() {
+        return this.workersStarted && !this.isDestroyed && this.outboxWorkerTimer !== null;
+    }
+    scheduleNextOutboxTick(delayMs) {
+        if (this.isDestroyed || !this.workersStarted)
+            return;
+        if (this.outboxWorkerTimer) {
+            clearTimeout(this.outboxWorkerTimer);
+            this.outboxWorkerTimer = null;
+        }
+        const safeDelay = Math.max(250, Math.round(delayMs));
+        this.currentOutboxPollDelayMs = safeDelay;
+        this.outboxWorkerTimer = setTimeout(() => {
+            this.outboxWorkerTimer = null;
+            if (this.isDestroyed || !this.workersStarted)
                 return;
-            this.purgeOldOutboxEvents(7, 500).catch((err) => {
-                logger.warn({ operation: 'retentionCleanupInterval', err: err?.message }, '[Outbox Retention] Tick encountered error');
-            });
-        }, 3600000);
-        if (this.retentionCleanupInterval.unref) {
-            this.retentionCleanupInterval.unref();
+            void this.runAdaptiveOutboxTick();
+        }, safeDelay);
+        this.outboxWorkerTimer.unref?.();
+    }
+    async runAdaptiveOutboxTick() {
+        if (this.isDestroyed || !this.workersStarted)
+            return;
+        if (this.isProcessingOutbox) {
+            this.scheduleNextOutboxTick(this.currentOutboxPollDelayMs);
+            return;
+        }
+        try {
+            const summary = await this.processOutboxBatchDetailed();
+            if (this.isDestroyed || !this.workersStarted)
+                return;
+            const hasFailure = summary.controlPlaneDiscoveryFailed || summary.tenantsFailed > 0;
+            const hadActivity = summary.pendingProcessed > 0 || summary.crossInstanceDispatched > 0;
+            if (hasFailure && !hadActivity) {
+                this.outboxConsecutiveErrors = Math.min(this.outboxConsecutiveErrors + 1, 6);
+                const backoff = Math.min(OUTBOX_ERROR_MAX_BACKOFF_MS, OUTBOX_ERROR_BASE_BACKOFF_MS * Math.pow(2, this.outboxConsecutiveErrors - 1));
+                this.scheduleNextOutboxTick(backoff);
+            }
+            else if (hadActivity) {
+                this.outboxConsecutiveErrors = 0;
+                this.scheduleNextOutboxTick(OUTBOX_ACTIVE_POLL_INTERVAL_MS);
+            }
+            else {
+                this.outboxConsecutiveErrors = 0;
+                const nextIdleDelay = Math.min(OUTBOX_IDLE_MAX_POLL_INTERVAL_MS, Math.max(OUTBOX_ACTIVE_POLL_INTERVAL_MS, this.currentOutboxPollDelayMs * 2));
+                this.scheduleNextOutboxTick(nextIdleDelay);
+            }
+        }
+        catch (err) {
+            logger.warn({ operation: 'outboxWorkerTick', err: err?.message }, '[Outbox Worker] Tick encountered error');
+            this.outboxConsecutiveErrors = Math.min(this.outboxConsecutiveErrors + 1, 6);
+            const backoff = Math.min(OUTBOX_ERROR_MAX_BACKOFF_MS, OUTBOX_ERROR_BASE_BACKOFF_MS * Math.pow(2, this.outboxConsecutiveErrors - 1));
+            this.scheduleNextOutboxTick(backoff);
+        }
+    }
+    /**
+     * Resets adaptive idle polling back to active cadence when local event activity occurs.
+     */
+    notifyOutboxActivity() {
+        this.outboxConsecutiveErrors = 0;
+        this.currentOutboxPollDelayMs = OUTBOX_ACTIVE_POLL_INTERVAL_MS;
+        if (this.workersStarted && !this.isDestroyed && !this.isProcessingOutbox) {
+            this.scheduleNextOutboxTick(OUTBOX_ACTIVE_POLL_INTERVAL_MS);
         }
     }
     trackBackgroundWork(promise) {
@@ -486,6 +564,7 @@ export class RealtimeEventPublisher {
         }
         // 3. Dispatch to matching connected local SSE clients
         this.dispatchToClients(sanitizedEvent);
+        this.notifyOutboxActivity();
     }
     shouldDeliverToClient(client, event) {
         if (client.organizationId !== event.organizationId) {
@@ -554,7 +633,8 @@ export class RealtimeEventPublisher {
                 if (this.isDestroyed) {
                     return { organizationId, ok: true, pendingProcessed: 0, crossInstanceDispatched: 0 };
                 }
-                // 1. Transactionally claim PENDING rows with FOR UPDATE SKIP LOCKED, dispatch, and mark PUBLISHED on same tx
+                // 1. Transactionally claim PENDING rows with FOR UPDATE SKIP LOCKED and persist PUBLISHED.
+                //    Do NOT write to SSE sockets while the DB transaction is open.
                 const committedEvents = [];
                 await tenantDb.withTransaction(async (txClient) => {
                     await setTenantTransactionContext(txClient, organizationId);
@@ -573,7 +653,6 @@ export class RealtimeEventPublisher {
                     const nowIso = new Date().toISOString();
                     for (const row of pendingRes.rows) {
                         const event = this.mapOutboxRowToEvent(row, nowIso);
-                        this.dispatchToClients(event);
                         claimedIds.push(row.id);
                         committedEvents.push(event);
                     }
@@ -585,10 +664,11 @@ export class RealtimeEventPublisher {
                  AND id = ANY($2::uuid[]);`, [organizationId, claimedIds]);
                     }
                 });
-                // Update local memory ring buffer & dedup state ONLY after DB COMMIT succeeds
+                // Update local memory ring buffer, dedup state, and dispatch SSE frames ONLY after DB COMMIT succeeds.
                 for (const event of committedEvents) {
                     this.appendToTenantRingBuffer(event);
                     this.markDispatchedLocally(event.organizationId, event.eventId);
+                    this.dispatchToClients(event);
                 }
                 pendingProcessed = committedEvents.length;
                 // 2. Per-tenant cross-instance synchronization for local connected SSE clients
@@ -1140,13 +1220,14 @@ export class RealtimeEventPublisher {
             return this.destroyPromise;
         }
         this.isDestroyed = true;
+        this.workersStarted = false;
         if (this.heartbeatInterval) {
             clearInterval(this.heartbeatInterval);
             this.heartbeatInterval = null;
         }
-        if (this.outboxWorkerInterval) {
-            clearInterval(this.outboxWorkerInterval);
-            this.outboxWorkerInterval = null;
+        if (this.outboxWorkerTimer) {
+            clearTimeout(this.outboxWorkerTimer);
+            this.outboxWorkerTimer = null;
         }
         if (this.retentionCleanupInterval) {
             clearInterval(this.retentionCleanupInterval);

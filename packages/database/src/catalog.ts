@@ -107,6 +107,7 @@ export const MIGRATION_MANIFEST: MigrationManifestEntry[] = [
   { version: '088', filename: '088_canonical_billing_and_advance_installments.sql', target: MigrationTarget.TENANT_OPERATIONAL, description: 'Canonical billing breakdown columns, DAILY cycle guard, feed repayment/return bill item types, and customer_advance_installments schedule & advance_receivable_entries double-entry journal' },
   { version: '089', filename: '089_buyer_stock_compensation_and_movement_idempotency.sql', target: MigrationTarget.CONTROL_PLANE, description: 'Additive control-plane durable buyer_stock_compensation_jobs outbox, append-only compensation audit events, and central_store_stock_movements idempotency_key unique index' },
   { version: '090', filename: '090_dairy_store_stock_movement_idempotency.sql', target: MigrationTarget.TENANT_OPERATIONAL, description: 'Additive tenant-operational idempotency_key column and org-scoped unique index on dairy_store_stock_movements preventing duplicate stock compensation movements' },
+  { version: '091', filename: '091_scheduler_job_leases.sql', target: MigrationTarget.CONTROL_PLANE, description: 'Additive control-plane scheduler_job_leases table for PgBouncer transaction-pooler-safe distributed job coordination with fencing tokens and heartbeats' },
 ];
 
 export const MIGRATION_FILES: string[] = MIGRATION_MANIFEST

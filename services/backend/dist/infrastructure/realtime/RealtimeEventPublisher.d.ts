@@ -1,5 +1,9 @@
 import { Response } from 'express';
 import pg from 'pg';
+export declare const OUTBOX_ACTIVE_POLL_INTERVAL_MS = 1000;
+export declare const OUTBOX_IDLE_MAX_POLL_INTERVAL_MS = 15000;
+export declare const OUTBOX_ERROR_BASE_BACKOFF_MS = 2000;
+export declare const OUTBOX_ERROR_MAX_BACKOFF_MS = 30000;
 export type DashboardEventType = 'COLLECTION_ACCEPTED' | 'COLLECTION_SYNCED' | 'COLLECTION_ADJUSTED' | 'COLLECTION_REJECTED' | 'COLLECTION_MANUAL_REVIEW' | 'LEDGER_UPDATED' | 'FEED_SALE_RECORDED' | 'PAYMENT_RECORDED' | 'BILL_GENERATED' | 'ANNUAL_BONUS_POSTED' | 'RETAIL_MILK_SALE_RECORDED' | 'CUSTOMER_UPDATED' | 'SESSION_OPENED' | 'SESSION_CLOSED' | 'RATE_CHART_UPDATED' | 'STATION_HEARTBEAT' | 'STATION_STATUS_CHANGED' | 'DEVICE_BLOCKED' | 'DEVICE_REVOKED' | 'SUPPORT_TICKET_CREATED' | 'SUPPORT_TICKET_UPDATED';
 export interface DashboardEvent {
     eventId: string;
@@ -80,10 +84,13 @@ export interface OutboxObservabilitySnapshot {
  * - Implements safe **at-least-once delivery** per tenant database (`dashboard_events_outbox`)
  *   with stable `eventId` values and client-side consumer deduplication (`eventId` set).
  * - Worker ticks claim `PENDING` rows with `SELECT ... FOR UPDATE SKIP LOCKED` inside an active
- *   tenant PostgreSQL transaction bound to `app.current_organization_id`, dispatch to SSE clients,
- *   and mark `status = 'PUBLISHED', published_at = COALESCE(published_at, NOW())` on the same
- *   session/transaction before advancing memory ring buffers or updating `COMMIT`.
- * - Crashes or errors before `COMMIT` roll back cleanly, keeping committed rows `PENDING` for retry.
+ *   tenant PostgreSQL transaction bound to `app.current_organization_id`, mark
+ *   `status = 'PUBLISHED', published_at = COALESCE(published_at, NOW())`, and `COMMIT`.
+ * - ONLY after `COMMIT` succeeds are memory ring buffers, dedup sets, and local SSE sockets updated.
+ * - Adaptive single-timer polling backs off while idle (`1s -> 15s`) and on DB outages (`2s -> 30s`),
+ *   resetting immediately on local event activity without disabling outbox recovery.
+ * - If the process crashes after `COMMIT` and before local SSE dispatch, published-event replay
+ *   and cross-instance cursor logic recover delivery seamlessly.
  */
 export declare class RealtimeEventPublisher {
     private static instance;
@@ -91,11 +98,14 @@ export declare class RealtimeEventPublisher {
     private readonly tenantRingBuffers;
     private readonly tenantSyncCursors;
     private heartbeatInterval;
-    private outboxWorkerInterval;
+    private outboxWorkerTimer;
     private retentionCleanupInterval;
+    private workersStarted;
     private isProcessingOutbox;
     private isDestroyed;
     private destroyPromise;
+    private currentOutboxPollDelayMs;
+    private outboxConsecutiveErrors;
     private readonly inFlightBackgroundWork;
     private totalBatchRuns;
     private totalFailedTenantBatches;
@@ -105,6 +115,15 @@ export declare class RealtimeEventPublisher {
     private lastPurgeSummary;
     private readonly lastFailureByTenant;
     private constructor();
+    startBackgroundWorkers(): void;
+    getCurrentOutboxPollDelayMs(): number;
+    isOutboxWorkerRunning(): boolean;
+    private scheduleNextOutboxTick;
+    private runAdaptiveOutboxTick;
+    /**
+     * Resets adaptive idle polling back to active cadence when local event activity occurs.
+     */
+    notifyOutboxActivity(): void;
     private trackBackgroundWork;
     getInFlightBackgroundWorkCount(): number;
     getObservabilitySnapshot(): OutboxObservabilitySnapshot;

@@ -19,8 +19,33 @@ import type {
   CustomerIdentity,
   FaceRecognitionState,
 } from '@/types'
-import { yuNetDetector, sFaceEmbedder, DairyFaceMatcher, type EnrolledFaceTemplate } from '@/face-ai'
+import { yuNetDetector, sFaceEmbedder, DairyFaceMatcher, computeCosineSimilarity, type EnrolledFaceTemplate } from '@/face-ai'
 import { identityApi } from '@/api/client'
+
+export const LOCAL_FACE_INFERENCE_INTERVAL_MS = 600
+/** Tunable per-face cooldown preventing excessive POST /identity/face/match requests (5–10s range). */
+export const ONLINE_FACE_MATCH_COOLDOWN_MS = 8_000
+/** In-memory cosine similarity threshold to deduplicate repeated unknown face embeddings. */
+export const ONLINE_FACE_DEDUPE_SIMILARITY_THRESHOLD = 0.65
+const MAX_RECENT_UNKNOWN_FACE_ATTEMPTS = 8
+
+interface UnknownFaceAttemptEntry {
+  embedding: number[]
+  attemptedAtMs: number
+  dairyId: string
+  centerId: string | null
+}
+
+const ONLINE_BLOCKED_REASONS = new Set([
+  'AMBIGUOUS_SEPARATION_BELOW_MARGIN',
+  'CROSS_DAIRY_BLOCKED',
+  'CENTER_MISMATCH',
+  'CUSTOMER_NOT_ACTIVE',
+])
+
+function buildFaceScopeKey(dairyId: string | null | undefined, centerId: string | null | undefined): string {
+  return `${(dairyId || '').trim().toLowerCase()}|${(centerId || '').trim().toLowerCase()}`
+}
 
 interface UseCameraProps {
   activeDairyId: string | null
@@ -51,6 +76,73 @@ export function useCamera({
   const isProcessingRef = useRef<boolean>(false)
   const lastMatchTimeRef = useRef<number>(0)
   const lastMatchedIdRef = useRef<string | null>(null)
+  const isCameraActiveRef = useRef<boolean>(false)
+  const activeScopeRef = useRef<string>(buildFaceScopeKey(activeDairyId, activeCenterId))
+  const onlineMatchInFlightRef = useRef<boolean>(false)
+  const onlineMatchAbortRef = useRef<AbortController | null>(null)
+  const onlineMatchSeqRef = useRef<number>(0)
+  // Ephemeral in-memory dedupe ring buffer — NEVER persisted to storage and NEVER logged.
+  const recentUnknownFaceAttemptsRef = useRef<UnknownFaceAttemptEntry[]>([])
+
+  const abortOnlineFaceMatch = useCallback((clearCache = false) => {
+    onlineMatchSeqRef.current += 1
+    if (onlineMatchAbortRef.current) {
+      try { onlineMatchAbortRef.current.abort() } catch { /* ignore */ }
+      onlineMatchAbortRef.current = null
+    }
+    onlineMatchInFlightRef.current = false
+    if (clearCache) {
+      recentUnknownFaceAttemptsRef.current = []
+    }
+  }, [])
+
+  const isEmbeddingInOnlineCooldown = useCallback(
+    (embedding: number[], dairyId: string, centerId: string | null, nowMs: number): boolean => {
+      const normalizedDairy = dairyId.trim().toLowerCase()
+      const normalizedCenter = centerId ? centerId.trim().toLowerCase() : null
+      // Prune expired entries first
+      recentUnknownFaceAttemptsRef.current = recentUnknownFaceAttemptsRef.current.filter(
+        (entry) => nowMs - entry.attemptedAtMs < ONLINE_FACE_MATCH_COOLDOWN_MS
+      )
+      for (const entry of recentUnknownFaceAttemptsRef.current) {
+        if (entry.dairyId !== normalizedDairy || entry.centerId !== normalizedCenter) continue
+        const sim = computeCosineSimilarity(embedding, entry.embedding)
+        if (sim >= ONLINE_FACE_DEDUPE_SIMILARITY_THRESHOLD) {
+          return true
+        }
+      }
+      return false
+    },
+    []
+  )
+
+  const recordUnknownOnlineAttempt = useCallback(
+    (embedding: number[], dairyId: string, centerId: string | null, nowMs: number): void => {
+      const normalizedDairy = dairyId.trim().toLowerCase()
+      const normalizedCenter = centerId ? centerId.trim().toLowerCase() : null
+      // Update existing similar entry timestamp if present; otherwise append a bounded in-memory copy
+      const existing = recentUnknownFaceAttemptsRef.current.find(
+        (entry) =>
+          entry.dairyId === normalizedDairy &&
+          entry.centerId === normalizedCenter &&
+          computeCosineSimilarity(embedding, entry.embedding) >= ONLINE_FACE_DEDUPE_SIMILARITY_THRESHOLD
+      )
+      if (existing) {
+        existing.attemptedAtMs = nowMs
+        return
+      }
+      recentUnknownFaceAttemptsRef.current.push({
+        embedding: embedding.slice(),
+        attemptedAtMs: nowMs,
+        dairyId: normalizedDairy,
+        centerId: normalizedCenter,
+      })
+      if (recentUnknownFaceAttemptsRef.current.length > MAX_RECENT_UNKNOWN_FACE_ATTEMPTS) {
+        recentUnknownFaceAttemptsRef.current.shift()
+      }
+    },
+    []
+  )
 
   // FIX: Generation counter — incremented on every new init attempt.
   // Any async op that began on generation N will check before writing state.
@@ -81,6 +173,23 @@ export function useCamera({
   const [latencyMs, setLatencyMs] = useState<number>(14)
   const [isCameraActive, setIsCameraActive] = useState<boolean>(false)
   const [modelsReady, setModelsReady] = useState<boolean>(false)
+
+  useEffect(() => {
+    isCameraActiveRef.current = isCameraActive
+  }, [isCameraActive])
+
+  // Abort any in-flight online match and wipe ephemeral dedupe buffer on dairy/center switch.
+  useEffect(() => {
+    const nextScope = buildFaceScopeKey(activeDairyId, activeCenterId)
+    if (activeScopeRef.current !== nextScope) {
+      activeScopeRef.current = nextScope
+      abortOnlineFaceMatch(true)
+      lastMatchTimeRef.current = 0
+      lastMatchedIdRef.current = null
+      setMatchedCustomer(null)
+      setConfidenceScore(0)
+    }
+  }, [activeDairyId, activeCenterId, abortOnlineFaceMatch])
 
   // ─── 1. Initialize Neural Models (independent of camera stream) ───────────
   // Fails closed if either YuNet detector or SFace embedder fails to initialize.
@@ -152,6 +261,7 @@ export function useCamera({
       cancelAnimationFrame(animFrameRef.current)
       animFrameRef.current = null
     }
+    abortOnlineFaceMatch(true)
 
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((track) => {
@@ -167,6 +277,7 @@ export function useCamera({
     }
 
     isStartingRef.current = false
+    isCameraActiveRef.current = false
     setIsCameraActive(false)
     setStatus('IDLE')
     setBoundingBox(null)
@@ -177,7 +288,7 @@ export function useCamera({
       matchedCustomer: null,
       unknownPersonAlert: false,
     })
-  }, [])
+  }, [abortOnlineFaceMatch])
 
   // Public stopCamera (always stops the current generation).
   const stopCamera = useCallback(() => {
@@ -531,7 +642,7 @@ export function useCamera({
           }
 
           const now = Date.now()
-          if (now - lastMatchTimeRef.current > 600 && activeDairyId) {
+          if (now - lastMatchTimeRef.current >= LOCAL_FACE_INFERENCE_INTERVAL_MS && activeDairyId) {
             setStatus('MATCHING_CUSTOMER')
             onFaceStateChangeRef.current?.({
               status: 'MATCHING_CUSTOMER',
@@ -545,8 +656,12 @@ export function useCamera({
               topFace
             )
 
+            if (!isMounted || !isCameraActiveRef.current || isRecognitionLockedRef.current) {
+              return
+            }
+
             // 3. Dairy- & center-scoped matching against locally decrypted templates
-            let matchRes = DairyFaceMatcher.match(
+            const matchRes = DairyFaceMatcher.match(
               embedding,
               activeDairyId,
               enrolledTemplates,
@@ -555,49 +670,14 @@ export function useCamera({
               { activeCenterId }
             )
 
-            // Online match fallback ONLY when no local match and NOT due to ambiguity/security denial
-            const onlineBlockedReasons = new Set([
-              'AMBIGUOUS_SEPARATION_BELOW_MARGIN',
-              'CROSS_DAIRY_BLOCKED',
-              'CENTER_MISMATCH',
-              'CUSTOMER_NOT_ACTIVE',
-            ])
-            if (
-              !matchRes.isMatch &&
-              activeDairyId &&
-              (!matchRes.rejectionReason || !onlineBlockedReasons.has(matchRes.rejectionReason)) &&
-              typeof navigator !== 'undefined' &&
-              navigator.onLine
-            ) {
-              try {
-                const onlineRes = await identityApi.matchFace(embedding, activeDairyId, activeCenterId || undefined)
-                if (onlineRes && onlineRes.isMatch && onlineRes.matchedCustomer) {
-                  const matchedCust = onlineRes.matchedCustomer
-                  const centerOk =
-                    !activeCenterId ||
-                    !matchedCust.centerId ||
-                    matchedCust.centerId.toLowerCase() === activeCenterId.toLowerCase()
-                  if (centerOk && matchedCust.status === 'ACTIVE') {
-                    matchRes = {
-                      isMatch: true,
-                      matchedCustomer: matchedCust,
-                      confidenceScore:
-                        onlineRes.confidenceScore || Math.round((onlineRes.similarity || 0.95) * 100),
-                      similarity: onlineRes.similarity || 0.95,
-                      threshold: 0.363,
-                    }
-                  }
-                }
-              } catch {
-                // Offline or unreachable — stay cleanly on UNKNOWN_PERSON
-              }
-            }
-
             const totalLatency = Math.round(performance.now() - startT + embLatency)
             setLatencyMs(totalLatency)
-            lastMatchTimeRef.current = now
+            lastMatchTimeRef.current = Date.now()
 
             if (matchRes.isMatch && matchRes.matchedCustomer) {
+              // Cancel any obsolete fallback request once local recognition matches cleanly.
+              abortOnlineFaceMatch(false)
+
               setMatchedCustomer(matchRes.matchedCustomer)
               setConfidenceScore(matchRes.confidenceScore)
               setStatus('CUSTOMER_MATCHED')
@@ -634,6 +714,98 @@ export function useCamera({
                 lastMatchedIdRef.current = 'UNKNOWN'
                 onUnknownPersonRef.current?.()
               }
+
+              // 4. Separate, guarded online fallback:
+              // - Single in-flight request max
+              // - Per-face cooldown + in-memory embedding similarity deduplication
+              // - Aborted on camera stop, dairy/center switch, unmount, or valid local match
+              // - Blocked on ambiguity / cross-dairy / center mismatch / inactive customer denials
+              const reasonBlocked = Boolean(
+                matchRes.rejectionReason && ONLINE_BLOCKED_REASONS.has(matchRes.rejectionReason)
+              )
+              const canAttemptOnline =
+                !reasonBlocked &&
+                !isRecognitionLockedRef.current &&
+                isCameraActiveRef.current &&
+                Boolean(activeDairyId) &&
+                typeof navigator !== 'undefined' &&
+                navigator.onLine &&
+                !onlineMatchInFlightRef.current &&
+                !isEmbeddingInOnlineCooldown(embedding, activeDairyId, activeCenterId || null, Date.now())
+
+              if (canAttemptOnline) {
+                const attemptDairyId = activeDairyId
+                const attemptCenterId = activeCenterId || null
+                const attemptScope = buildFaceScopeKey(attemptDairyId, attemptCenterId)
+                const attemptTimeMs = Date.now()
+                const reqSeq = onlineMatchSeqRef.current + 1
+                onlineMatchSeqRef.current = reqSeq
+                const abortController = new AbortController()
+                onlineMatchAbortRef.current = abortController
+                onlineMatchInFlightRef.current = true
+                recordUnknownOnlineAttempt(embedding, attemptDairyId, attemptCenterId, attemptTimeMs)
+
+                void identityApi
+                  .matchFace(embedding, attemptDairyId, attemptCenterId || undefined, {
+                    signal: abortController.signal,
+                  })
+                  .then((onlineRes) => {
+                    if (
+                      abortController.signal.aborted ||
+                      reqSeq !== onlineMatchSeqRef.current ||
+                      !isMounted ||
+                      !isCameraActiveRef.current ||
+                      isRecognitionLockedRef.current ||
+                      activeScopeRef.current !== attemptScope
+                    ) {
+                      return
+                    }
+                    if (!onlineRes || !onlineRes.isMatch || !onlineRes.matchedCustomer) {
+                      return
+                    }
+                    const matchedCust = onlineRes.matchedCustomer
+                    const dairyOk =
+                      !matchedCust.dairyId ||
+                      matchedCust.dairyId.trim().toLowerCase() === attemptDairyId.trim().toLowerCase()
+                    const centerOk =
+                      !attemptCenterId ||
+                      !matchedCust.centerId ||
+                      matchedCust.centerId.trim().toLowerCase() === attemptCenterId.trim().toLowerCase()
+                    if (!dairyOk || !centerOk || matchedCust.status !== 'ACTIVE') {
+                      return
+                    }
+
+                    const score =
+                      onlineRes.confidenceScore || Math.round((onlineRes.similarity || 0.95) * 100)
+                    setMatchedCustomer(matchedCust)
+                    setConfidenceScore(score)
+                    setStatus('CUSTOMER_MATCHED')
+
+                    onFaceStateChangeRef.current?.({
+                      status: 'CUSTOMER_MATCHED',
+                      boundingBox: currentBox,
+                      confidenceScore: score,
+                      matchedCustomer: matchedCust,
+                      unknownPersonAlert: false,
+                      latencyMs: Math.round(performance.now() - startT + embLatency),
+                      modelLoaded: true,
+                    })
+
+                    if (lastMatchedIdRef.current !== matchedCust.id) {
+                      lastMatchedIdRef.current = matchedCust.id
+                      onCustomerMatchedRef.current?.(matchedCust)
+                    }
+                  })
+                  .catch(() => {
+                    // Offline, aborted, or unreachable — stay cleanly on UNKNOWN_PERSON
+                  })
+                  .finally(() => {
+                    if (onlineMatchSeqRef.current === reqSeq) {
+                      onlineMatchAbortRef.current = null
+                      onlineMatchInFlightRef.current = false
+                    }
+                  })
+              }
             }
           }
         }
@@ -658,7 +830,17 @@ export function useCamera({
     }
     // FIX: Callbacks intentionally excluded — accessed via stable refs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isCameraActive, modelsReady, activeDairyId, enrolledTemplates, customersMap])
+  }, [
+    isCameraActive,
+    modelsReady,
+    activeDairyId,
+    activeCenterId,
+    enrolledTemplates,
+    customersMap,
+    abortOnlineFaceMatch,
+    isEmbeddingInOnlineCooldown,
+    recordUnknownOnlineAttempt,
+  ])
 
   // ─── 6. Teardown on unmount ───────────────────────────────────────────────
   // FIX: Uses stopCameraInternal() with no ownerGen arg — always cleans up on unmount.
@@ -672,6 +854,7 @@ export function useCamera({
 
   // ─── 7. Reset Match ───────────────────────────────────────────────────────
   const resetMatch = useCallback(() => {
+    abortOnlineFaceMatch(false)
     setMatchedCustomer(null)
     setBoundingBox(null)
     setConfidenceScore(0)
@@ -686,7 +869,7 @@ export function useCamera({
       matchedCustomer: null,
       unknownPersonAlert: false,
     })
-  }, [isCameraActive])
+  }, [isCameraActive, abortOnlineFaceMatch])
 
   return {
     videoRef,

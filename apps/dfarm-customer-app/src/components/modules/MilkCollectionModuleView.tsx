@@ -61,6 +61,8 @@ import {
 import { moduleSharedStyles as s } from './moduleStyles';
 
 const HARDWARE_READING_MAX_AGE_MS = 60_000;
+const MIN_COORDINATED_REFRESH_INTERVAL_MS = 2_000;
+const STATIC_CONFIG_STALE_INTERVAL_MS = 30_000;
 const noopFocusEffect = (_effect: () => void) => {};
 const useSafeFocusEffect =
   typeof useFocusEffect === 'function' ? useFocusEffect : noopFocusEffect;
@@ -339,6 +341,11 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
     clearShiftEvent();
   }, [lastShiftEvent, clearShiftEvent]);
 
+  const activeSessionRefetchRef = useRef(activeSessionQuery.refetch);
+  activeSessionRefetchRef.current = activeSessionQuery.refetch;
+  const transactionsRefetchRef = useRef(transactionsQuery.refetch);
+  transactionsRefetchRef.current = transactionsQuery.refetch;
+
   // Bounded refresh timer aligned to next scheduled window start (never closes sessions locally)
   useEffect(() => {
     if (!gates.canQueryActiveSession || isOffline || !activeData?.nextWindowStartIso) return;
@@ -347,10 +354,10 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
     const delayMs = targetMs - Date.now() + 2_000;
     if (delayMs <= 0 || delayMs > 12 * 3600 * 1000) return;
     const timer = setTimeout(() => {
-      void activeSessionQuery.refetch();
+      void activeSessionRefetchRef.current();
     }, delayMs);
     return () => clearTimeout(timer);
-  }, [activeData?.nextWindowStartIso, gates.canQueryActiveSession, isOffline, activeSessionQuery]);
+  }, [activeData?.nextWindowStartIso, gates.canQueryActiveSession, isOffline]);
 
   const shouldWaitForActiveSessionCenter = Boolean(
     gates.dataScope.isOrganizationWide &&
@@ -369,9 +376,9 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
         !shouldWaitForActiveSessionCenter &&
         !isOffline
     ),
-    staleTime: 30_000,
-    refetchOnReconnect: true,
-    refetchOnWindowFocus: true,
+    staleTime: STATIC_CONFIG_STALE_INTERVAL_MS,
+    refetchOnReconnect: false,
+    refetchOnWindowFocus: false,
     refetchInterval: () =>
       !isOffline &&
       requestCenterResolution.isValid &&
@@ -397,9 +404,9 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
         !shouldWaitForActiveSessionCenter &&
         !isOffline
     ),
-    staleTime: 30_000,
-    refetchOnReconnect: true,
-    refetchOnWindowFocus: true,
+    staleTime: STATIC_CONFIG_STALE_INTERVAL_MS,
+    refetchOnReconnect: false,
+    refetchOnWindowFocus: false,
     refetchInterval: () =>
       !isOffline &&
       requestCenterResolution.isValid &&
@@ -413,7 +420,8 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
     },
   });
 
-  // Safe revalidation of session, config, and charts on screen focus, foreground resume, and reconnect.
+  // Safe, single-flight, rate-limited revalidation of session, transactions, config, and charts.
+  // Refs decouple effect/focus identities from unstable React Query result objects to prevent refetch loops.
   const canRefreshConfigAndCharts = Boolean(
     session?.token &&
       session?.dairyId &&
@@ -423,84 +431,158 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
       !isOffline
   );
 
-  useSafeFocusEffect(
-    useCallback(() => {
-      if (gates.canQueryActiveSession && !isOffline) {
-        void activeSessionQuery.refetch();
+  const measurementConfigRefetchRef = useRef(measurementConfigQuery.refetch);
+  measurementConfigRefetchRef.current = measurementConfigQuery.refetch;
+  const measurementConfigUpdatedAtRef = useRef(measurementConfigQuery.dataUpdatedAt);
+  measurementConfigUpdatedAtRef.current = measurementConfigQuery.dataUpdatedAt;
+
+  const activeRateChartsRefetchRef = useRef(activeRateChartsQuery.refetch);
+  activeRateChartsRefetchRef.current = activeRateChartsQuery.refetch;
+  const activeRateChartsUpdatedAtRef = useRef(activeRateChartsQuery.dataUpdatedAt);
+  activeRateChartsUpdatedAtRef.current = activeRateChartsQuery.dataUpdatedAt;
+
+  const refreshScopeKey = `${session?.dairyId || ''}|${requestScopeKey}`;
+  const refreshPolicyRef = useRef({
+    scopeKey: refreshScopeKey,
+    hasAuth: Boolean(session?.token && session?.dairyId),
+    moduleAllowed: gates.moduleAllowed,
+    isScopeValid: requestCenterResolution.isValid,
+    canQueryActiveSession: gates.canQueryActiveSession,
+    canQueryRecentTransactions: gates.canQueryRecentTransactions,
+    canRefreshConfigAndCharts,
+    canQueryRateCharts: gates.canQueryRateCharts,
+    isOffline,
+  });
+  refreshPolicyRef.current = {
+    scopeKey: refreshScopeKey,
+    hasAuth: Boolean(session?.token && session?.dairyId),
+    moduleAllowed: gates.moduleAllowed,
+    isScopeValid: requestCenterResolution.isValid,
+    canQueryActiveSession: gates.canQueryActiveSession,
+    canQueryRecentTransactions: gates.canQueryRecentTransactions,
+    canRefreshConfigAndCharts,
+    canQueryRateCharts: gates.canQueryRateCharts,
+    isOffline,
+  };
+
+  const refreshInFlightRef = useRef<Promise<void> | null>(null);
+  const lastRefreshAtRef = useRef<number>(0);
+  const lastRefreshScopeRef = useRef<string>(refreshScopeKey);
+  const isInitialMountFocusRef = useRef<boolean>(true);
+  const lastAppStateRef = useRef<string>(AppState.currentState || 'active');
+
+  const runCoordinatedRefresh = useCallback(
+    (reason: 'focus' | 'foreground' | 'reconnect'): Promise<void> => {
+      const policy = refreshPolicyRef.current;
+      if (!policy.hasAuth || !policy.moduleAllowed || !policy.isScopeValid || policy.isOffline) {
+        return Promise.resolve();
       }
-      if (gates.canQueryRecentTransactions && !isOffline) {
-        void transactionsQuery.refetch();
+
+      if (lastRefreshScopeRef.current !== policy.scopeKey) {
+        lastRefreshScopeRef.current = policy.scopeKey;
+        lastRefreshAtRef.current = 0;
       }
-      if (canRefreshConfigAndCharts) {
-        void measurementConfigQuery.refetch();
-        if (gates.canQueryRateCharts) {
-          void activeRateChartsQuery.refetch();
+
+      if (refreshInFlightRef.current) {
+        return refreshInFlightRef.current;
+      }
+
+      const now = Date.now();
+      if (
+        lastRefreshAtRef.current > 0 &&
+        now - lastRefreshAtRef.current < MIN_COORDINATED_REFRESH_INTERVAL_MS
+      ) {
+        return Promise.resolve();
+      }
+
+      lastRefreshAtRef.current = now;
+      const tasks: Array<Promise<unknown>> = [];
+      const invokeSafe = (fn: () => Promise<unknown>) => {
+        try {
+          return Promise.resolve(fn());
+        } catch (err) {
+          return Promise.reject(err);
+        }
+      };
+
+      if (policy.canQueryActiveSession) {
+        tasks.push(invokeSafe(() => activeSessionRefetchRef.current()));
+      }
+      if ((reason === 'focus' || reason === 'reconnect') && policy.canQueryRecentTransactions) {
+        tasks.push(invokeSafe(() => transactionsRefetchRef.current()));
+      }
+      if (policy.canRefreshConfigAndCharts) {
+        // Foreground resume revalidates config/charts in case a Dairy Admin updated them
+        // while the app was backgrounded; screen focus/reconnect skip fresh static config.
+        const forceConfig = reason === 'foreground';
+        const configAgeMs =
+          measurementConfigUpdatedAtRef.current > 0
+            ? now - measurementConfigUpdatedAtRef.current
+            : Infinity;
+        if (forceConfig || configAgeMs >= STATIC_CONFIG_STALE_INTERVAL_MS) {
+          tasks.push(invokeSafe(() => measurementConfigRefetchRef.current()));
+        }
+        if (policy.canQueryRateCharts) {
+          const chartsAgeMs =
+            activeRateChartsUpdatedAtRef.current > 0
+              ? now - activeRateChartsUpdatedAtRef.current
+              : Infinity;
+          if (forceConfig || chartsAgeMs >= STATIC_CONFIG_STALE_INTERVAL_MS) {
+            tasks.push(invokeSafe(() => activeRateChartsRefetchRef.current()));
+          }
         }
       }
-    }, [
-      activeRateChartsQuery,
-      activeSessionQuery,
-      canRefreshConfigAndCharts,
-      gates.canQueryActiveSession,
-      gates.canQueryRateCharts,
-      gates.canQueryRecentTransactions,
-      isOffline,
-      measurementConfigQuery,
-      transactionsQuery,
-    ])
+
+      if (tasks.length === 0) {
+        return Promise.resolve();
+      }
+
+      const flight = Promise.allSettled(tasks).then(() => undefined);
+      refreshInFlightRef.current = flight;
+      void flight.finally(() => {
+        if (refreshInFlightRef.current === flight) {
+          refreshInFlightRef.current = null;
+        }
+      });
+      return flight;
+    },
+    []
+  );
+
+  // Reset cooldown state when switching dairy or center so new scope refreshes cleanly.
+  useEffect(() => {
+    if (lastRefreshScopeRef.current !== refreshScopeKey) {
+      lastRefreshScopeRef.current = refreshScopeKey;
+      lastRefreshAtRef.current = 0;
+    }
+  }, [refreshScopeKey]);
+
+  useSafeFocusEffect(
+    useCallback(() => {
+      // Skip duplicating the initial query fetch triggered automatically on mount.
+      if (isInitialMountFocusRef.current) {
+        isInitialMountFocusRef.current = false;
+        return;
+      }
+      void runCoordinatedRefresh('focus');
+    }, [runCoordinatedRefresh])
   );
 
   useEffect(() => {
     const sub = AppState.addEventListener('change', (nextState) => {
-      if (nextState !== 'active' || isOffline) return;
-      if (gates.canQueryActiveSession) {
-        void activeSessionQuery.refetch();
-      }
-      if (canRefreshConfigAndCharts) {
-        void measurementConfigQuery.refetch();
-        if (gates.canQueryRateCharts) {
-          void activeRateChartsQuery.refetch();
-        }
-      }
+      lastAppStateRef.current = nextState;
+      if (nextState !== 'active') return;
+      void runCoordinatedRefresh('foreground');
     });
     return () => sub.remove();
-  }, [
-    activeRateChartsQuery,
-    activeSessionQuery,
-    canRefreshConfigAndCharts,
-    gates.canQueryActiveSession,
-    gates.canQueryRateCharts,
-    isOffline,
-    measurementConfigQuery,
-  ]);
+  }, [runCoordinatedRefresh]);
 
   useEffect(() => {
     const wasOffline = prevIsOfflineRef.current;
     prevIsOfflineRef.current = isOffline;
     if (!wasOffline || isOffline) return;
-    if (gates.canQueryActiveSession) {
-      void activeSessionQuery.refetch();
-    }
-    if (gates.canQueryRecentTransactions) {
-      void transactionsQuery.refetch();
-    }
-    if (canRefreshConfigAndCharts) {
-      void measurementConfigQuery.refetch();
-      if (gates.canQueryRateCharts) {
-        void activeRateChartsQuery.refetch();
-      }
-    }
-  }, [
-    activeRateChartsQuery,
-    activeSessionQuery,
-    canRefreshConfigAndCharts,
-    gates.canQueryActiveSession,
-    gates.canQueryRateCharts,
-    gates.canQueryRecentTransactions,
-    isOffline,
-    measurementConfigQuery,
-    transactionsQuery,
-  ]);
+    void runCoordinatedRefresh('reconnect');
+  }, [isOffline, runCoordinatedRefresh]);
 
   const farmerPickerQuery = useQuery({
     queryKey: [

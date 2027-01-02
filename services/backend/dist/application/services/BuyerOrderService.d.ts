@@ -135,6 +135,15 @@ export declare class BuyerOrderService {
             }[];
         }[];
     }>;
+    private buildSellerOrderDto;
+    private buildCheckoutHeaderDto;
+    /**
+     * Batch-hydrates seller orders using exactly 3 bounded queries (no N+1, no cartesian join):
+     * 1. buyer_order_items WHERE seller_order_id = ANY($1::uuid[])
+     * 2. buyer_order_status_history WHERE seller_order_id = ANY($1::uuid[])
+     * 3. buyer_refunds WHERE seller_order_id = ANY($1::uuid[])
+     */
+    private hydrateSellerOrders;
     private hydrateSellerOrder;
     getBuyerCheckoutDetail(scope: BuyerAddressScope, checkoutId: string): Promise<{
         checkout: {
@@ -299,65 +308,7 @@ export declare class BuyerOrderService {
             grandTotal: number;
             createdAt: string | null;
         };
-        sellerOrders: {
-            id: any;
-            orderNumber: any;
-            checkoutId: any;
-            buyerMembershipId: any;
-            sellerType: BuyerOrderSellerType;
-            organizationId: any;
-            sellerName: any;
-            orderStatus: BuyerOrderStatus;
-            paymentMethod: any;
-            paymentStatus: any;
-            deliverySlotCode: any;
-            deliverySlotLabel: any;
-            deliveryAddress: Record<string, unknown>;
-            buyerName: any;
-            buyerPhone: any;
-            subtotalAmount: number;
-            deliveryCharge: number;
-            taxAmount: number;
-            totalAmount: number;
-            codAmountDue: number;
-            codCollectedAt: string | null;
-            deliveryAssigneeName: any;
-            rejectionReason: any;
-            cancellationReason: any;
-            deliveredAt: string | null;
-            subscriptionId: any;
-            createdAt: string | null;
-            updatedAt: string | null;
-            items: {
-                id: any;
-                sourceType: any;
-                productId: any;
-                sku: any;
-                productName: any;
-                unit: any;
-                packSize: any;
-                quantity: number;
-                unitPrice: number;
-                lineTotal: number;
-            }[];
-            timeline: {
-                id: any;
-                previousStatus: any;
-                newStatus: any;
-                actorType: any;
-                actorRole: any;
-                reason: any;
-                createdAt: string | null;
-            }[];
-            refunds: {
-                id: any;
-                refundRef: any;
-                amount: number;
-                reason: any;
-                status: any;
-                createdAt: string | null;
-            }[];
-        }[];
+        sellerOrders: any[];
     }[]>;
     getBuyerOrderDetail(scope: BuyerAddressScope, orderId: string): Promise<{
         id: any;
@@ -417,7 +368,7 @@ export declare class BuyerOrderService {
             status: any;
             createdAt: string | null;
         }[];
-    }>;
+    } | undefined>;
     listDairyOrders(organizationId: string, statusFilter?: string): Promise<{
         id: any;
         orderNumber: any;
@@ -535,7 +486,7 @@ export declare class BuyerOrderService {
             status: any;
             createdAt: string | null;
         }[];
-    }>;
+    } | undefined>;
     listCentralOrders(statusFilter?: string): Promise<{
         id: any;
         orderNumber: any;
@@ -653,7 +604,7 @@ export declare class BuyerOrderService {
             status: any;
             createdAt: string | null;
         }[];
-    }>;
+    } | undefined>;
     private computeCheckoutStatusFromOrders;
     /**
      * Executes reservation claim + durable compensation intent staging inside the caller's
@@ -746,7 +697,7 @@ export declare class BuyerOrderService {
             status: any;
             createdAt: string | null;
         }[];
-    }>;
+    } | undefined>;
     /**
      * Idempotently mirrors a Dairy buyer order COD cash inflow into the tenant's
      * dairy_cash_bank_entries register with durable central outbox tracking so
@@ -854,7 +805,7 @@ export declare class BuyerOrderService {
             status: any;
             createdAt: string | null;
         }[];
-    }>;
+    } | undefined>;
     releaseExpiredReservationsOnce(): Promise<{
         expiredOrders: number;
         skippedOrders: number;

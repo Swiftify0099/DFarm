@@ -1,5 +1,4 @@
 import { DEFAULT_DAIRY_TIMEZONE, formatDateInTimeZone } from '@dfarm/shared-types';
-import { db } from '../../infrastructure/database/PostgresPool.js';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
 import { NotificationService } from '../../modules/notifications/services/notification.service.js';
 import { logger } from '../../shared/logger/index.js';
@@ -8,10 +7,21 @@ import { supportHelpdeskService } from './SupportHelpdeskService.js';
 import { buyerSubscriptionService } from './BuyerSubscriptionService.js';
 import { buyerOrderService } from './BuyerOrderService.js';
 import { buyerStockCompensationService } from './BuyerStockCompensationService.js';
+import {
+  SCHEDULER_JOB_LOCK_KEYS,
+  SchedulerLeaseLostError,
+  SchedulerLeaseService,
+  schedulerLeaseService as defaultSchedulerLeaseService,
+  type KnownSchedulerJobName,
+  type SchedulerLeaseContext,
+  type SchedulerLockMode,
+} from './SchedulerLeaseService.js';
 
 export interface ScheduledJobRunStatus {
   jobName: string;
-  lockMode: 'PG_ADVISORY_LOCK' | 'LOCAL_SINGLE_FLIGHT';
+  lockMode: SchedulerLockMode;
+  advisoryLockKey: number;
+  lastFencingToken: string | null;
   lastRunAt: string | null;
   lastSuccessAt: string | null;
   lastError: string | null;
@@ -46,80 +56,98 @@ export class PlatformSchedulerCoordinator {
   private buyerCompTimer: NodeJS.Timeout | null = null;
 
   private readonly activePromises = new Map<string, Promise<unknown>>();
-  private readonly statuses = new Map<string, ScheduledJobRunStatus>([
-    [
-      'accountDeletionOverdue',
-      {
-        jobName: 'accountDeletionOverdue',
-        lockMode: 'LOCAL_SINGLE_FLIGHT',
-        lastRunAt: null,
-        lastSuccessAt: null,
-        lastError: null,
-        failureCount: 0,
-        lastSummary: null,
-      },
-    ],
-    [
-      'notificationRetries',
-      {
-        jobName: 'notificationRetries',
-        lockMode: 'LOCAL_SINGLE_FLIGHT',
-        lastRunAt: null,
-        lastSuccessAt: null,
-        lastError: null,
-        failureCount: 0,
-        lastSummary: null,
-      },
-    ],
-    [
-      'dairyOperationsSweep',
-      {
-        jobName: 'dairyOperationsSweep',
-        lockMode: 'LOCAL_SINGLE_FLIGHT',
-        lastRunAt: null,
-        lastSuccessAt: null,
-        lastError: null,
-        failureCount: 0,
-        lastSummary: null,
-      },
-    ],
-    [
-      'buyerSubscriptions',
-      {
-        jobName: 'buyerSubscriptions',
-        lockMode: 'LOCAL_SINGLE_FLIGHT',
-        lastRunAt: null,
-        lastSuccessAt: null,
-        lastError: null,
-        failureCount: 0,
-        lastSummary: null,
-      },
-    ],
-    [
-      'buyerExpiredReservations',
-      {
-        jobName: 'buyerExpiredReservations',
-        lockMode: 'LOCAL_SINGLE_FLIGHT',
-        lastRunAt: null,
-        lastSuccessAt: null,
-        lastError: null,
-        failureCount: 0,
-        lastSummary: null,
-      },
-    ],
-    [
-      'buyerStockCompensations',
-      {
-        jobName: 'buyerStockCompensations',
-        lockMode: 'LOCAL_SINGLE_FLIGHT',
-        lastRunAt: null,
-        lastSuccessAt: null,
-        lastError: null,
-        failureCount: 0,
-        lastSummary: null,
-      },
-    ],
-  ]);
+  private readonly leaseService: SchedulerLeaseService;
+  private readonly statuses: Map<string, ScheduledJobRunStatus>;
+
+  constructor(options?: { leaseService?: SchedulerLeaseService }) {
+    this.leaseService = options?.leaseService ?? defaultSchedulerLeaseService;
+    this.statuses = new Map<string, ScheduledJobRunStatus>([
+      [
+        'accountDeletionOverdue',
+        {
+          jobName: 'accountDeletionOverdue',
+          lockMode: 'LOCAL_SINGLE_FLIGHT',
+          advisoryLockKey: SCHEDULER_JOB_LOCK_KEYS.accountDeletionOverdue,
+          lastFencingToken: null,
+          lastRunAt: null,
+          lastSuccessAt: null,
+          lastError: null,
+          failureCount: 0,
+          lastSummary: null,
+        },
+      ],
+      [
+        'notificationRetries',
+        {
+          jobName: 'notificationRetries',
+          lockMode: 'LOCAL_SINGLE_FLIGHT',
+          advisoryLockKey: SCHEDULER_JOB_LOCK_KEYS.notificationRetries,
+          lastFencingToken: null,
+          lastRunAt: null,
+          lastSuccessAt: null,
+          lastError: null,
+          failureCount: 0,
+          lastSummary: null,
+        },
+      ],
+      [
+        'dairyOperationsSweep',
+        {
+          jobName: 'dairyOperationsSweep',
+          lockMode: 'LOCAL_SINGLE_FLIGHT',
+          advisoryLockKey: SCHEDULER_JOB_LOCK_KEYS.dairyOperationsSweep,
+          lastFencingToken: null,
+          lastRunAt: null,
+          lastSuccessAt: null,
+          lastError: null,
+          failureCount: 0,
+          lastSummary: null,
+        },
+      ],
+      [
+        'buyerSubscriptions',
+        {
+          jobName: 'buyerSubscriptions',
+          lockMode: 'LOCAL_SINGLE_FLIGHT',
+          advisoryLockKey: SCHEDULER_JOB_LOCK_KEYS.buyerSubscriptions,
+          lastFencingToken: null,
+          lastRunAt: null,
+          lastSuccessAt: null,
+          lastError: null,
+          failureCount: 0,
+          lastSummary: null,
+        },
+      ],
+      [
+        'buyerExpiredReservations',
+        {
+          jobName: 'buyerExpiredReservations',
+          lockMode: 'LOCAL_SINGLE_FLIGHT',
+          advisoryLockKey: SCHEDULER_JOB_LOCK_KEYS.buyerExpiredReservations,
+          lastFencingToken: null,
+          lastRunAt: null,
+          lastSuccessAt: null,
+          lastError: null,
+          failureCount: 0,
+          lastSummary: null,
+        },
+      ],
+      [
+        'buyerStockCompensations',
+        {
+          jobName: 'buyerStockCompensations',
+          lockMode: 'LOCAL_SINGLE_FLIGHT',
+          advisoryLockKey: SCHEDULER_JOB_LOCK_KEYS.buyerStockCompensations,
+          lastFencingToken: null,
+          lastRunAt: null,
+          lastSuccessAt: null,
+          lastError: null,
+          failureCount: 0,
+          lastSummary: null,
+        },
+      ],
+    ]);
+  }
 
   public start(options?: {
     deletionIntervalMs?: number;
@@ -221,6 +249,7 @@ export class PlatformSchedulerCoordinator {
       clearInterval(this.buyerCompTimer);
       this.buyerCompTimer = null;
     }
+    this.leaseService.abortActiveLeases('PlatformSchedulerCoordinator stopped');
   }
 
   public getHealthSnapshot(): Record<string, ScheduledJobRunStatus> {
@@ -228,50 +257,49 @@ export class PlatformSchedulerCoordinator {
   }
 
   private async runWithDistributedLock<T>(
-    jobName: string,
-    advisoryLockKey: number,
-    fn: () => Promise<T>
+    jobName: Exclude<KnownSchedulerJobName, 'shiftSessionReconciliation'>,
+    fn: (leaseCtx: SchedulerLeaseContext) => Promise<T>
   ): Promise<T> {
     const existing = this.activePromises.get(jobName) as Promise<T> | undefined;
     if (existing) {
       return existing;
     }
 
+    const advisoryLockKey = SCHEDULER_JOB_LOCK_KEYS[jobName];
     const work = (async (): Promise<T> => {
       const status = this.statuses.get(jobName)!;
       status.lastRunAt = new Date().toISOString();
 
-      let pgLockAcquired = false;
       try {
-        const lockRes = await db.query<{ locked: boolean }>(
-          `SELECT pg_try_advisory_lock($1) AS locked;`,
-          [advisoryLockKey]
+        const leaseResult = await this.leaseService.withDistributedLease(
+          { jobName, advisoryLockKey },
+          async (leaseCtx) => {
+            status.lockMode = leaseCtx.lockMode;
+            status.lastFencingToken = leaseCtx.fencingToken;
+            return await fn(leaseCtx);
+          }
         );
-        status.lockMode = 'PG_ADVISORY_LOCK';
-        pgLockAcquired = Boolean(lockRes.rows[0]?.locked);
-        if (!pgLockAcquired) {
-          logger.debug({ jobName, advisoryLockKey }, 'Skipped scheduled sweep held by sibling backend instance');
+
+        status.lockMode = leaseResult.lockMode;
+        if (!leaseResult.executed) {
           return status.lastSummary as T;
         }
-      } catch {
-        // Test environments (e.g. pg-mem) do not implement pg_try_advisory_lock; local single-flight guarantees safety.
-        status.lockMode = 'LOCAL_SINGLE_FLIGHT';
-      }
 
-      try {
-        const result = await fn();
+        const result = leaseResult.result as T;
         status.lastSuccessAt = new Date().toISOString();
         status.lastError = null;
-        status.lastSummary = (result && typeof result === 'object' ? result : { value: result }) as Record<string, unknown>;
+        status.lastSummary = (
+          result && typeof result === 'object' ? result : { value: result }
+        ) as Record<string, unknown>;
         return result;
       } catch (err: any) {
+        if (err instanceof SchedulerLeaseLostError) {
+          status.lastError = err.message.slice(0, 300);
+          return status.lastSummary as T;
+        }
         status.failureCount += 1;
         status.lastError = String(err?.message || 'Unknown scheduler failure').slice(0, 300);
         throw err;
-      } finally {
-        if (pgLockAcquired) {
-          await db.query(`SELECT pg_advisory_unlock($1);`, [advisoryLockKey]).catch(() => {});
-        }
       }
     })().finally(() => {
       if (this.activePromises.get(jobName) === work) {
@@ -284,7 +312,7 @@ export class PlatformSchedulerCoordinator {
   }
 
   public async runAccountDeletionSweepOnce(now?: Date) {
-    return this.runWithDistributedLock('accountDeletionOverdue', 770101, () =>
+    return this.runWithDistributedLock('accountDeletionOverdue', () =>
       accountDeletionService.evaluateOverdueDeletionRequests({
         actorRole: 'SYSTEM_ESCALATOR',
         actorUserId: '00000000-0000-0000-0000-000000000001',
@@ -294,13 +322,13 @@ export class PlatformSchedulerCoordinator {
   }
 
   public async runNotificationRetrySweepOnce(limit = 20) {
-    return this.runWithDistributedLock('notificationRetries', 770102, () =>
+    return this.runWithDistributedLock('notificationRetries', () =>
       NotificationService.processRetries(limit)
     );
   }
 
   public async runDairyOperationsSweepOnce(now?: Date): Promise<DairyOperationsSweepSummary> {
-    return this.runWithDistributedLock('dairyOperationsSweep', 770103, async () => {
+    return this.runWithDistributedLock('dairyOperationsSweep', async (leaseCtx) => {
       const refNow = now ?? new Date();
       const summary: DairyOperationsSweepSummary = {
         dairiesScanned: 0,
@@ -315,6 +343,16 @@ export class PlatformSchedulerCoordinator {
 
       const orgIds = await tenantDbManager.listActiveTenantOrganizationIds();
       for (const orgId of orgIds) {
+        if (leaseCtx.isOwnershipLost()) {
+          logger.warn({ jobName: leaseCtx.jobName }, 'Stopping dairyOperationsSweep early after lease loss');
+          break;
+        }
+        if (leaseCtx.lockMode === 'DB_LEASE') {
+          const stillOwned = await leaseCtx.renewNow();
+          if (!stillOwned) {
+            break;
+          }
+        }
         if (!orgId || tenantDbManager.isPlatformFederationDairy(orgId)) continue;
         summary.dairiesScanned += 1;
 
@@ -381,19 +419,19 @@ export class PlatformSchedulerCoordinator {
   }
 
   public async runBuyerSubscriptionsSweepOnce(targetDateIso?: string) {
-    return this.runWithDistributedLock('buyerSubscriptions', 770104, () =>
+    return this.runWithDistributedLock('buyerSubscriptions', () =>
       buyerSubscriptionService.runDueSubscriptionsOnce(targetDateIso)
     );
   }
 
   public async runBuyerExpiredReservationsSweepOnce() {
-    return this.runWithDistributedLock('buyerExpiredReservations', 770105, () =>
+    return this.runWithDistributedLock('buyerExpiredReservations', () =>
       buyerOrderService.releaseExpiredReservationsOnce()
     );
   }
 
   public async runBuyerStockCompensationSweepOnce(options?: { limit?: number; ignoreBackoff?: boolean }) {
-    return this.runWithDistributedLock('buyerStockCompensations', 770106, () =>
+    return this.runWithDistributedLock('buyerStockCompensations', () =>
       buyerStockCompensationService.reconcilePendingJobs(options)
     );
   }

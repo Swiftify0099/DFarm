@@ -735,12 +735,7 @@ export class BuyerOrderService {
         const created = await this.getBuyerCheckoutDetail(scope, createdCheckoutId);
         return { ...created, isDuplicate: false };
     }
-    async hydrateSellerOrder(orderRow) {
-        const [itemsRes, histRes, refRes] = await Promise.all([
-            db.query(`SELECT * FROM buyer_order_items WHERE seller_order_id = $1 ORDER BY created_at ASC;`, [orderRow.id]),
-            db.query(`SELECT * FROM buyer_order_status_history WHERE seller_order_id = $1 ORDER BY created_at ASC;`, [orderRow.id]),
-            db.query(`SELECT * FROM buyer_refunds WHERE seller_order_id = $1 ORDER BY created_at DESC;`, [orderRow.id]),
-        ]);
+    buildSellerOrderDto(orderRow, items, history, refunds) {
         return {
             id: orderRow.id,
             orderNumber: orderRow.order_number,
@@ -770,7 +765,7 @@ export class BuyerOrderService {
             subscriptionId: orderRow.subscription_id ?? null,
             createdAt: toIso(orderRow.created_at),
             updatedAt: toIso(orderRow.updated_at),
-            items: itemsRes.rows.map((i) => ({
+            items: items.map((i) => ({
                 id: i.id,
                 sourceType: i.source_type,
                 productId: i.source_product_id,
@@ -782,7 +777,7 @@ export class BuyerOrderService {
                 unitPrice: roundHalfUp(Number(i.unit_price), 2),
                 lineTotal: roundHalfUp(Number(i.line_total), 2),
             })),
-            timeline: histRes.rows.map((h) => ({
+            timeline: history.map((h) => ({
                 id: h.id,
                 previousStatus: h.previous_status ?? null,
                 newStatus: h.new_status,
@@ -791,7 +786,7 @@ export class BuyerOrderService {
                 reason: h.reason ?? null,
                 createdAt: toIso(h.created_at),
             })),
-            refunds: refRes.rows.map((r) => ({
+            refunds: refunds.map((r) => ({
                 id: r.id,
                 refundRef: r.refund_ref,
                 amount: roundHalfUp(Number(r.amount), 2),
@@ -801,31 +796,110 @@ export class BuyerOrderService {
             })),
         };
     }
+    buildCheckoutHeaderDto(c) {
+        return {
+            id: c.id,
+            checkoutRef: c.checkout_ref,
+            paymentMethod: c.payment_method,
+            paymentStatus: c.payment_status,
+            checkoutStatus: c.checkout_status,
+            address: parseJsonObject(c.address_snapshot),
+            grandSubtotal: roundHalfUp(Number(c.grand_subtotal), 2),
+            grandDeliveryCharge: roundHalfUp(Number(c.grand_delivery_charge), 2),
+            grandTaxAmount: roundHalfUp(Number(c.grand_tax_amount), 2),
+            grandTotal: roundHalfUp(Number(c.grand_total), 2),
+            createdAt: toIso(c.created_at),
+        };
+    }
+    /**
+     * Batch-hydrates seller orders using exactly 3 bounded queries (no N+1, no cartesian join):
+     * 1. buyer_order_items WHERE seller_order_id = ANY($1::uuid[])
+     * 2. buyer_order_status_history WHERE seller_order_id = ANY($1::uuid[])
+     * 3. buyer_refunds WHERE seller_order_id = ANY($1::uuid[])
+     */
+    async hydrateSellerOrders(orderRows) {
+        if (!orderRows || orderRows.length === 0) {
+            return [];
+        }
+        const orderIds = Array.from(new Set(orderRows.map((o) => String(o.id))));
+        // Parameterized IN ($1::uuid, ...) uses the exact same B-tree index in PostgreSQL 17
+        // (bounded at <=100 seller orders) while avoiding pg-mem's indexed = ANY($1::uuid[]) bug.
+        const inPlaceholders = orderIds.map((_, idx) => `$${idx + 1}::uuid`).join(', ');
+        const [itemsRes, histRes, refRes] = await Promise.all([
+            db.query(`SELECT id, seller_order_id, source_type, source_product_id, sku, product_name,
+                unit, pack_size, quantity, unit_price, line_total, created_at
+         FROM buyer_order_items
+         WHERE seller_order_id IN (${inPlaceholders})
+         ORDER BY created_at ASC, id ASC;`, orderIds),
+            db.query(`SELECT id, seller_order_id, previous_status, new_status, actor_type, actor_role, reason, created_at
+         FROM buyer_order_status_history
+         WHERE seller_order_id IN (${inPlaceholders})
+         ORDER BY created_at ASC, id ASC;`, orderIds),
+            db.query(`SELECT id, seller_order_id, refund_ref, amount, reason, status, created_at
+         FROM buyer_refunds
+         WHERE seller_order_id IN (${inPlaceholders})
+         ORDER BY created_at DESC, id DESC;`, orderIds),
+        ]);
+        const itemsByOrder = new Map();
+        for (const row of itemsRes.rows) {
+            const key = String(row.seller_order_id);
+            const list = itemsByOrder.get(key);
+            if (list)
+                list.push(row);
+            else
+                itemsByOrder.set(key, [row]);
+        }
+        const historyByOrder = new Map();
+        for (const row of histRes.rows) {
+            const key = String(row.seller_order_id);
+            const list = historyByOrder.get(key);
+            if (list)
+                list.push(row);
+            else
+                historyByOrder.set(key, [row]);
+        }
+        const refundsByOrder = new Map();
+        for (const row of refRes.rows) {
+            const key = String(row.seller_order_id);
+            const list = refundsByOrder.get(key);
+            if (list)
+                list.push(row);
+            else
+                refundsByOrder.set(key, [row]);
+        }
+        return orderRows.map((orderRow) => {
+            const key = String(orderRow.id);
+            return this.buildSellerOrderDto(orderRow, itemsByOrder.get(key) ?? [], historyByOrder.get(key) ?? [], refundsByOrder.get(key) ?? []);
+        });
+    }
+    async hydrateSellerOrder(orderRow) {
+        const [hydrated] = await this.hydrateSellerOrders([orderRow]);
+        return hydrated;
+    }
     async getBuyerCheckoutDetail(scope, checkoutId) {
         if (!UUID_RE.test(checkoutId))
             throw new BadRequestError('Invalid checkout ID.', 'INVALID_UUID');
-        const cRes = await db.query(`SELECT * FROM buyer_checkouts
+        const cRes = await db.query(`SELECT id, checkout_ref, payment_method, payment_status, checkout_status,
+              address_snapshot, grand_subtotal, grand_delivery_charge, grand_tax_amount,
+              grand_total, created_at
+       FROM buyer_checkouts
        WHERE id = $1 AND global_customer_id = $2 AND buyer_membership_id = $3
        LIMIT 1;`, [checkoutId, scope.globalCustomerId, scope.buyerMembershipId]);
         if (cRes.rows.length === 0)
             throw new NotFoundError('Checkout not found.', 'CHECKOUT_NOT_FOUND');
         const c = cRes.rows[0];
-        const ordRes = await db.query(`SELECT * FROM buyer_seller_orders WHERE checkout_id = $1 ORDER BY created_at ASC;`, [checkoutId]);
-        const sellerOrders = await Promise.all(ordRes.rows.map((o) => this.hydrateSellerOrder(o)));
+        const ordRes = await db.query(`SELECT id, order_number, checkout_id, buyer_membership_id, seller_type, organization_id,
+              seller_name, order_status, payment_method, payment_status, delivery_slot_code,
+              delivery_slot_label, delivery_address_snapshot, buyer_name_snapshot,
+              buyer_phone_snapshot, subtotal_amount, delivery_charge, tax_amount, total_amount,
+              cod_amount_due, cod_collected_at, delivery_assignee_name, rejection_reason,
+              cancellation_reason, delivered_at, subscription_id, created_at, updated_at
+       FROM buyer_seller_orders
+       WHERE checkout_id = $1
+       ORDER BY created_at ASC, id ASC;`, [checkoutId]);
+        const sellerOrders = await this.hydrateSellerOrders(ordRes.rows);
         return {
-            checkout: {
-                id: c.id,
-                checkoutRef: c.checkout_ref,
-                paymentMethod: c.payment_method,
-                paymentStatus: c.payment_status,
-                checkoutStatus: c.checkout_status,
-                address: parseJsonObject(c.address_snapshot),
-                grandSubtotal: roundHalfUp(Number(c.grand_subtotal), 2),
-                grandDeliveryCharge: roundHalfUp(Number(c.grand_delivery_charge), 2),
-                grandTaxAmount: roundHalfUp(Number(c.grand_tax_amount), 2),
-                grandTotal: roundHalfUp(Number(c.grand_total), 2),
-                createdAt: toIso(c.created_at),
-            },
+            checkout: this.buildCheckoutHeaderDto(c),
             sellerOrders,
         };
     }
@@ -844,20 +918,52 @@ export class BuyerOrderService {
         return { ...detail, isDuplicate: true };
     }
     async listBuyerCheckouts(scope) {
-        const cRes = await db.query(`SELECT * FROM buyer_checkouts
+        const cRes = await db.query(`SELECT id, checkout_ref, payment_method, payment_status, checkout_status,
+              address_snapshot, grand_subtotal, grand_delivery_charge, grand_tax_amount,
+              grand_total, created_at
+       FROM buyer_checkouts
        WHERE global_customer_id = $1 AND buyer_membership_id = $2
-       ORDER BY created_at DESC
+       ORDER BY created_at DESC, id DESC
        LIMIT 50;`, [scope.globalCustomerId, scope.buyerMembershipId]);
-        const results = [];
-        for (const c of cRes.rows) {
-            results.push(await this.getBuyerCheckoutDetail(scope, c.id));
+        if (cRes.rows.length === 0) {
+            return [];
         }
-        return results;
+        const checkoutIds = cRes.rows.map((c) => String(c.id));
+        const checkoutPlaceholders = checkoutIds.map((_, idx) => `$${idx + 1}::uuid`).join(', ');
+        const ordRes = await db.query(`SELECT id, order_number, checkout_id, buyer_membership_id, seller_type, organization_id,
+              seller_name, order_status, payment_method, payment_status, delivery_slot_code,
+              delivery_slot_label, delivery_address_snapshot, buyer_name_snapshot,
+              buyer_phone_snapshot, subtotal_amount, delivery_charge, tax_amount, total_amount,
+              cod_amount_due, cod_collected_at, delivery_assignee_name, rejection_reason,
+              cancellation_reason, delivered_at, subscription_id, created_at, updated_at
+       FROM buyer_seller_orders
+       WHERE checkout_id IN (${checkoutPlaceholders})
+       ORDER BY created_at ASC, id ASC;`, checkoutIds);
+        const hydratedOrders = await this.hydrateSellerOrders(ordRes.rows);
+        const ordersByCheckout = new Map();
+        for (const order of hydratedOrders) {
+            const key = String(order.checkoutId);
+            const list = ordersByCheckout.get(key);
+            if (list)
+                list.push(order);
+            else
+                ordersByCheckout.set(key, [order]);
+        }
+        return cRes.rows.map((c) => ({
+            checkout: this.buildCheckoutHeaderDto(c),
+            sellerOrders: ordersByCheckout.get(String(c.id)) ?? [],
+        }));
     }
     async getBuyerOrderDetail(scope, orderId) {
         if (!UUID_RE.test(orderId))
             throw new BadRequestError('Invalid order ID.', 'INVALID_UUID');
-        const res = await db.query(`SELECT * FROM buyer_seller_orders
+        const res = await db.query(`SELECT id, order_number, checkout_id, buyer_membership_id, seller_type, organization_id,
+              seller_name, order_status, payment_method, payment_status, delivery_slot_code,
+              delivery_slot_label, delivery_address_snapshot, buyer_name_snapshot,
+              buyer_phone_snapshot, subtotal_amount, delivery_charge, tax_amount, total_amount,
+              cod_amount_due, cod_collected_at, delivery_assignee_name, rejection_reason,
+              cancellation_reason, delivered_at, subscription_id, created_at, updated_at
+       FROM buyer_seller_orders
        WHERE id = $1 AND global_customer_id = $2 AND buyer_membership_id = $3
        LIMIT 1;`, [orderId, scope.globalCustomerId, scope.buyerMembershipId]);
         if (res.rows.length === 0)
@@ -866,19 +972,32 @@ export class BuyerOrderService {
     }
     async listDairyOrders(organizationId, statusFilter) {
         const args = [organizationId];
-        let sql = `SELECT * FROM buyer_seller_orders WHERE seller_type = 'DAIRY' AND organization_id = $1`;
+        let sql = `SELECT id, order_number, checkout_id, buyer_membership_id, seller_type, organization_id,
+                      seller_name, order_status, payment_method, payment_status, delivery_slot_code,
+                      delivery_slot_label, delivery_address_snapshot, buyer_name_snapshot,
+                      buyer_phone_snapshot, subtotal_amount, delivery_charge, tax_amount, total_amount,
+                      cod_amount_due, cod_collected_at, delivery_assignee_name, rejection_reason,
+                      cancellation_reason, delivered_at, subscription_id, created_at, updated_at
+               FROM buyer_seller_orders
+               WHERE seller_type = 'DAIRY' AND organization_id = $1`;
         if (statusFilter && statusFilter !== 'ALL') {
             args.push(String(statusFilter).toUpperCase());
             sql += ` AND order_status = $${args.length}`;
         }
-        sql += ` ORDER BY created_at DESC LIMIT 100;`;
+        sql += ` ORDER BY created_at DESC, id DESC LIMIT 100;`;
         const res = await db.query(sql, args);
-        return Promise.all(res.rows.map((r) => this.hydrateSellerOrder(r)));
+        return this.hydrateSellerOrders(res.rows);
     }
     async getDairyOrderDetail(organizationId, orderId) {
         if (!UUID_RE.test(orderId))
             throw new BadRequestError('Invalid order ID.', 'INVALID_UUID');
-        const res = await db.query(`SELECT * FROM buyer_seller_orders
+        const res = await db.query(`SELECT id, order_number, checkout_id, buyer_membership_id, seller_type, organization_id,
+              seller_name, order_status, payment_method, payment_status, delivery_slot_code,
+              delivery_slot_label, delivery_address_snapshot, buyer_name_snapshot,
+              buyer_phone_snapshot, subtotal_amount, delivery_charge, tax_amount, total_amount,
+              cod_amount_due, cod_collected_at, delivery_assignee_name, rejection_reason,
+              cancellation_reason, delivered_at, subscription_id, created_at, updated_at
+       FROM buyer_seller_orders
        WHERE id = $1 AND seller_type = 'DAIRY' AND organization_id = $2
        LIMIT 1;`, [orderId, organizationId]);
         if (res.rows.length === 0)
@@ -887,19 +1006,32 @@ export class BuyerOrderService {
     }
     async listCentralOrders(statusFilter) {
         const args = [];
-        let sql = `SELECT * FROM buyer_seller_orders WHERE seller_type = 'DFARM_STORE' AND organization_id IS NULL`;
+        let sql = `SELECT id, order_number, checkout_id, buyer_membership_id, seller_type, organization_id,
+                      seller_name, order_status, payment_method, payment_status, delivery_slot_code,
+                      delivery_slot_label, delivery_address_snapshot, buyer_name_snapshot,
+                      buyer_phone_snapshot, subtotal_amount, delivery_charge, tax_amount, total_amount,
+                      cod_amount_due, cod_collected_at, delivery_assignee_name, rejection_reason,
+                      cancellation_reason, delivered_at, subscription_id, created_at, updated_at
+               FROM buyer_seller_orders
+               WHERE seller_type = 'DFARM_STORE' AND organization_id IS NULL`;
         if (statusFilter && statusFilter !== 'ALL') {
             args.push(String(statusFilter).toUpperCase());
             sql += ` AND order_status = $${args.length}`;
         }
-        sql += ` ORDER BY created_at DESC LIMIT 100;`;
+        sql += ` ORDER BY created_at DESC, id DESC LIMIT 100;`;
         const res = await db.query(sql, args);
-        return Promise.all(res.rows.map((r) => this.hydrateSellerOrder(r)));
+        return this.hydrateSellerOrders(res.rows);
     }
     async getCentralOrderDetail(orderId) {
         if (!UUID_RE.test(orderId))
             throw new BadRequestError('Invalid order ID.', 'INVALID_UUID');
-        const res = await db.query(`SELECT * FROM buyer_seller_orders
+        const res = await db.query(`SELECT id, order_number, checkout_id, buyer_membership_id, seller_type, organization_id,
+              seller_name, order_status, payment_method, payment_status, delivery_slot_code,
+              delivery_slot_label, delivery_address_snapshot, buyer_name_snapshot,
+              buyer_phone_snapshot, subtotal_amount, delivery_charge, tax_amount, total_amount,
+              cod_amount_due, cod_collected_at, delivery_assignee_name, rejection_reason,
+              cancellation_reason, delivered_at, subscription_id, created_at, updated_at
+       FROM buyer_seller_orders
        WHERE id = $1 AND seller_type = 'DFARM_STORE' AND organization_id IS NULL
        LIMIT 1;`, [orderId]);
         if (res.rows.length === 0)

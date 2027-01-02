@@ -374,8 +374,25 @@ async function executeApiRequest<T = any>(
   const url = `${baseUrl}${cleanEndpoint}`
 
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
+  const externalSignal = fetchOptions.signal
+  let timedOut = false
+  let cleanupExternalAbort: (() => void) | null = null
+
+  if (controller && externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort(externalSignal.reason)
+    } else {
+      const onExternalAbort = () => controller.abort(externalSignal.reason)
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true })
+      cleanupExternalAbort = () => externalSignal.removeEventListener('abort', onExternalAbort)
+    }
+  }
+
   const timer = controller && timeoutMs > 0
-    ? setTimeout(() => controller.abort(), timeoutMs)
+    ? setTimeout(() => {
+        timedOut = true
+        controller.abort()
+      }, timeoutMs)
     : null
 
   let response: Response
@@ -383,10 +400,13 @@ async function executeApiRequest<T = any>(
     response = await fetch(url, {
       ...fetchOptions,
       headers,
-      signal: fetchOptions.signal || controller?.signal,
+      signal: controller ? controller.signal : externalSignal,
     })
   } catch (err: any) {
     if (err?.name === 'AbortError') {
+      if (externalSignal?.aborted && !timedOut) {
+        throw err
+      }
       const timeoutErr: any = new Error(`Request to ${cleanEndpoint} timed out after ${timeoutMs}ms`)
       timeoutErr.statusCode = 408
       timeoutErr.status = 408
@@ -404,6 +424,7 @@ async function executeApiRequest<T = any>(
     throw err
   } finally {
     if (timer) clearTimeout(timer)
+    if (cleanupExternalAbort) cleanupExternalAbort()
   }
 
   if (response.status === 401 && !_retriedAfterRefresh && !PUBLIC_COLLECTION_AUTH_ENDPOINTS.has(cleanEndpointPath)) {
@@ -1056,7 +1077,8 @@ export const identityApi = {
   matchFace: async (
     embedding: number[],
     organizationId?: string,
-    centerId?: string
+    centerId?: string,
+    options?: { signal?: AbortSignal }
   ): Promise<{
     isMatch: boolean
     matchedCustomer: CustomerIdentity | null
@@ -1079,6 +1101,7 @@ export const identityApi = {
       confidenceScore?: number
     }>('/identity/face/match', {
       method: 'POST',
+      signal: options?.signal,
       body: JSON.stringify({
         embedding,
         organizationId: targetOrgId,

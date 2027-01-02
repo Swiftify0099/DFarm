@@ -1,12 +1,19 @@
 import { useEffect, useRef, useCallback } from 'react';
 import { AppState, AppStateStatus, Platform } from 'react-native';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { create } from 'zustand';
 import { apiClient, API_BASE_URL } from '../../services/api-client';
 import { secureStorage } from '../../services/secure-storage';
 import { useAuth } from '../auth/useAuth';
 
 export type CustomerRealtimeState = 'CONNECTED' | 'CONNECTING' | 'DISCONNECTED' | 'ERROR';
+
+export const CUSTOMER_SSE_FALLBACK_MIN_INTERVAL_MS = 30_000;
+export const CUSTOMER_SSE_FALLBACK_MAX_INTERVAL_MS = 300_000;
+export const CUSTOMER_SSE_RESYNC_COOLDOWN_MS = 5_000;
+const MAX_RETRY_AFTER_MS = 3_600_000;
+const SSE_BASE_RECONNECT_DELAY_MS = 2_000;
+const SSE_MAX_RECONNECT_DELAY_MS = 30_000;
 
 interface RealtimeStatusStore {
   connectionState: CustomerRealtimeState;
@@ -40,6 +47,292 @@ const CUSTOMER_EVENT_TYPES = [
   'BILL_GENERATED',
   'CUSTOMER_UPDATED',
 ] as const;
+
+const RESYNC_QUERY_PREFIXES: ReadonlyArray<ReadonlyArray<string>> = [
+  ['collection'],
+  ['ledger'],
+  ['bills'],
+  ['customers', 'profile'],
+];
+
+export function parseRetryAfterHeaderMs(rawHeader: unknown): number | null {
+  if (rawHeader === undefined || rawHeader === null || rawHeader === '') return null;
+  if (typeof rawHeader === 'number' && Number.isFinite(rawHeader) && rawHeader > 0) {
+    return Math.min(Math.round(rawHeader * 1_000), MAX_RETRY_AFTER_MS);
+  }
+  const raw = String(rawHeader).trim();
+  if (/^\d+(\.\d+)?$/.test(raw)) {
+    const secs = Number(raw);
+    if (Number.isFinite(secs) && secs > 0) {
+      return Math.min(Math.round(secs * 1_000), MAX_RETRY_AFTER_MS);
+    }
+  }
+  const parsedDate = Date.parse(raw);
+  if (Number.isFinite(parsedDate)) {
+    const deltaMs = parsedDate - Date.now();
+    if (deltaMs > 0) {
+      return Math.min(deltaMs, MAX_RETRY_AFTER_MS);
+    }
+  }
+  return null;
+}
+
+function extractRetryAfterFromError(err: any): { isRateLimited: boolean; retryAfterMs: number | null } {
+  const status = Number(err?.response?.status ?? err?.status ?? err?.statusCode ?? 0);
+  const headers = err?.response?.headers;
+  let headerVal: unknown = null;
+  if (headers) {
+    if (typeof headers.get === 'function') {
+      headerVal = headers.get('retry-after') ?? headers.get('Retry-After');
+    } else {
+      headerVal = headers['retry-after'] ?? headers['Retry-After'];
+    }
+  }
+  return {
+    isRateLimited: status === 429,
+    retryAfterMs: status === 429 ? parseRetryAfterHeaderMs(headerVal) : null,
+  };
+}
+
+function isDeviceOnline(): boolean {
+  if (typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean') {
+    return navigator.onLine;
+  }
+  return true;
+}
+
+function isAppActive(state: AppStateStatus): boolean {
+  return state === 'active';
+}
+
+interface SessionFallbackCoordinator {
+  sessionKey: string;
+  refCount: number;
+  timer: ReturnType<typeof setTimeout> | null;
+  inFlightResync: Promise<void> | null;
+  failureCount: number;
+  nextAllowedAtMs: number;
+  lastResyncAtMs: number;
+  isConnected: boolean;
+  appState: AppStateStatus;
+  queryClient: QueryClient;
+  recordSync: (eventType?: string) => void;
+}
+
+const sessionFallbackCoordinators = new Map<string, SessionFallbackCoordinator>();
+
+function computeFallbackDelayMs(failureCount: number): number {
+  const exp = Math.min(Math.max(0, failureCount), 4);
+  return Math.min(
+    CUSTOMER_SSE_FALLBACK_MAX_INTERVAL_MS,
+    CUSTOMER_SSE_FALLBACK_MIN_INTERVAL_MS * Math.pow(2, exp)
+  );
+}
+
+function stopCoordinatorTimer(coord: SessionFallbackCoordinator): void {
+  if (coord.timer) {
+    clearTimeout(coord.timer);
+    coord.timer = null;
+  }
+}
+
+function getOrCreateCoordinator(
+  sessionKey: string,
+  queryClient: QueryClient,
+  recordSync: (eventType?: string) => void
+): SessionFallbackCoordinator {
+  const existing = sessionFallbackCoordinators.get(sessionKey);
+  if (existing) {
+    existing.refCount += 1;
+    existing.queryClient = queryClient;
+    existing.recordSync = recordSync;
+    return existing;
+  }
+  const created: SessionFallbackCoordinator = {
+    sessionKey,
+    refCount: 1,
+    timer: null,
+    inFlightResync: null,
+    failureCount: 0,
+    nextAllowedAtMs: 0,
+    lastResyncAtMs: 0,
+    isConnected: false,
+    appState: (AppState.currentState || 'active') as AppStateStatus,
+    queryClient,
+    recordSync,
+  };
+  sessionFallbackCoordinators.set(sessionKey, created);
+  return created;
+}
+
+function releaseCoordinator(sessionKey: string): void {
+  const coord = sessionFallbackCoordinators.get(sessionKey);
+  if (!coord) return;
+  coord.refCount -= 1;
+  if (coord.refCount <= 0) {
+    stopCoordinatorTimer(coord);
+    sessionFallbackCoordinators.delete(sessionKey);
+  }
+}
+
+function scheduleCoordinatorPoll(coord: SessionFallbackCoordinator, explicitDelayMs?: number): void {
+  stopCoordinatorTimer(coord);
+  if (
+    coord.refCount <= 0 ||
+    coord.isConnected ||
+    !isAppActive(coord.appState) ||
+    !isDeviceOnline()
+  ) {
+    return;
+  }
+
+  const baseDelay =
+    explicitDelayMs !== undefined
+      ? Math.max(CUSTOMER_SSE_FALLBACK_MIN_INTERVAL_MS, explicitDelayMs)
+      : computeFallbackDelayMs(coord.failureCount);
+  const now = Date.now();
+  const rateLimitWait = coord.nextAllowedAtMs > now ? coord.nextAllowedAtMs - now : 0;
+  const delayMs = Math.max(baseDelay, rateLimitWait);
+
+  coord.timer = setTimeout(() => {
+    coord.timer = null;
+    if (
+      coord.refCount <= 0 ||
+      coord.isConnected ||
+      !isAppActive(coord.appState) ||
+      !isDeviceOnline()
+    ) {
+      return;
+    }
+    void runCoordinatedResync(coord, 'poll');
+  }, delayMs);
+}
+
+function applyRateLimitBackoff(coord: SessionFallbackCoordinator, retryAfterMs: number | null): void {
+  const delay = Math.max(
+    CUSTOMER_SSE_FALLBACK_MIN_INTERVAL_MS,
+    retryAfterMs ?? computeFallbackDelayMs(coord.failureCount + 1)
+  );
+  coord.failureCount = Math.min(coord.failureCount + 1, 6);
+  coord.nextAllowedAtMs = Math.max(coord.nextAllowedAtMs, Date.now() + delay);
+  scheduleCoordinatorPoll(coord, delay);
+}
+
+function runCoordinatedResync(
+  coord: SessionFallbackCoordinator,
+  reason: 'poll' | 'foreground' | 'reconnect' | 'sse_resync'
+): Promise<void> {
+  if (coord.refCount <= 0 || !isAppActive(coord.appState) || !isDeviceOnline()) {
+    return Promise.resolve();
+  }
+
+  if (coord.inFlightResync) {
+    return coord.inFlightResync;
+  }
+
+  const now = Date.now();
+  if (coord.nextAllowedAtMs > now) {
+    if (!coord.isConnected) {
+      scheduleCoordinatorPoll(coord, coord.nextAllowedAtMs - now);
+    }
+    return Promise.resolve();
+  }
+
+  const minSpacing =
+    reason === 'sse_resync' || reason === 'foreground' || reason === 'reconnect'
+      ? CUSTOMER_SSE_RESYNC_COOLDOWN_MS
+      : CUSTOMER_SSE_FALLBACK_MIN_INTERVAL_MS;
+  if (coord.lastResyncAtMs > 0 && now - coord.lastResyncAtMs < minSpacing) {
+    if (!coord.isConnected && reason === 'poll') {
+      scheduleCoordinatorPoll(coord, minSpacing - (now - coord.lastResyncAtMs));
+    }
+    return Promise.resolve();
+  }
+
+  coord.lastResyncAtMs = now;
+  let flight!: Promise<void>;
+  flight = (async () => {
+    let encounteredError = false;
+    let rateLimitedRetryAfterMs: number | null = null;
+
+    try {
+      // Mark all relevant prefixes stale without triggering background refetches for inactive modules.
+      // Only currently active/mounted queries are refetched immediately, preserving eventual consistency.
+      const refetchTasks: Array<Promise<unknown>> = [];
+      for (const prefix of RESYNC_QUERY_PREFIXES) {
+        await coord.queryClient.invalidateQueries({
+          queryKey: prefix,
+          refetchType: 'none',
+        });
+        refetchTasks.push(
+          coord.queryClient.refetchQueries(
+            { queryKey: prefix, type: 'active' },
+            { throwOnError: true, cancelRefetch: false }
+          )
+        );
+      }
+
+      const settled = await Promise.allSettled(refetchTasks);
+      for (const item of settled) {
+        if (item.status === 'rejected') {
+          encounteredError = true;
+          const { isRateLimited, retryAfterMs } = extractRetryAfterFromError(item.reason);
+          if (isRateLimited) {
+            const candidate = retryAfterMs ?? CUSTOMER_SSE_FALLBACK_MIN_INTERVAL_MS;
+            rateLimitedRetryAfterMs =
+              rateLimitedRetryAfterMs === null
+                ? candidate
+                : Math.max(rateLimitedRetryAfterMs, candidate);
+          }
+        }
+      }
+
+      coord.recordSync('RESYNC_REQUIRED');
+    } catch (err) {
+      encounteredError = true;
+      const { isRateLimited, retryAfterMs } = extractRetryAfterFromError(err);
+      if (isRateLimited) {
+        rateLimitedRetryAfterMs = retryAfterMs ?? CUSTOMER_SSE_FALLBACK_MIN_INTERVAL_MS;
+      }
+    } finally {
+      if (coord.inFlightResync === flight) {
+        coord.inFlightResync = null;
+      }
+    }
+
+    if (rateLimitedRetryAfterMs !== null) {
+      applyRateLimitBackoff(coord, rateLimitedRetryAfterMs);
+      return;
+    }
+
+    if (encounteredError) {
+      coord.failureCount = Math.min(coord.failureCount + 1, 6);
+    } else {
+      coord.failureCount = 0;
+    }
+
+    if (!coord.isConnected && isAppActive(coord.appState) && isDeviceOnline()) {
+      scheduleCoordinatorPoll(coord);
+    }
+  })();
+
+  coord.inFlightResync = flight;
+  return flight;
+}
+
+/**
+ * Test helper for inspecting or resetting active fallback coordinators in unit tests.
+ */
+export function __getCustomerRealtimeCoordinatorCountForTest(): number {
+  return sessionFallbackCoordinators.size;
+}
+
+export function __resetCustomerRealtimeCoordinatorsForTest(): void {
+  for (const coord of sessionFallbackCoordinators.values()) {
+    stopCoordinatorTimer(coord);
+  }
+  sessionFallbackCoordinators.clear();
+}
 
 /**
  * Parses raw SSE text chunks into complete SSE frames and returns unconsumed trailing buffer.
@@ -85,7 +378,7 @@ function parseSseChunks(
 /**
  * Maintains a persistent, tenant- and customer-isolated realtime SSE connection
  * across Web (EventSource + SSE ticket) and React Native Android/iOS (streaming XHR),
- * with AppState foreground refresh and fallback polling when SSE is disconnected.
+ * with a single per-session adaptive fallback coordinator when SSE is disconnected.
  */
 export function useCustomerRealtimeSync() {
   const queryClient = useQueryClient();
@@ -101,6 +394,7 @@ export function useCustomerRealtimeSync() {
   const processedEventIdsRef = useRef<Set<string>>(new Set());
   const appStateRef = useRef<AppStateStatus>((AppState.currentState || 'active') as AppStateStatus);
   const isCancelledRef = useRef(false);
+  const coordinatorRef = useRef<SessionFallbackCoordinator | null>(null);
 
   const invalidateByEventType = useCallback(
     (eventType: string) => {
@@ -111,28 +405,36 @@ export function useCustomerRealtimeSync() {
         eventType === 'COLLECTION_REJECTED' ||
         eventType === 'COLLECTION_MANUAL_REVIEW'
       ) {
-        queryClient.invalidateQueries({ queryKey: ['collection'] });
-        queryClient.invalidateQueries({ queryKey: ['ledger'] });
+        queryClient.invalidateQueries({ queryKey: ['collection'], refetchType: 'active' });
+        queryClient.invalidateQueries({ queryKey: ['ledger'], refetchType: 'active' });
+        recordSync(eventType);
       } else if (
         eventType === 'LEDGER_UPDATED' ||
         eventType === 'FEED_SALE_RECORDED' ||
         eventType === 'PAYMENT_RECORDED'
       ) {
-        queryClient.invalidateQueries({ queryKey: ['ledger'] });
-        queryClient.invalidateQueries({ queryKey: ['bills'] });
+        queryClient.invalidateQueries({ queryKey: ['ledger'], refetchType: 'active' });
+        queryClient.invalidateQueries({ queryKey: ['bills'], refetchType: 'active' });
+        recordSync(eventType);
       } else if (eventType === 'BILL_GENERATED') {
-        queryClient.invalidateQueries({ queryKey: ['bills'] });
-        queryClient.invalidateQueries({ queryKey: ['ledger'] });
+        queryClient.invalidateQueries({ queryKey: ['bills'], refetchType: 'active' });
+        queryClient.invalidateQueries({ queryKey: ['ledger'], refetchType: 'active' });
+        recordSync(eventType);
       } else if (eventType === 'CUSTOMER_UPDATED') {
-        queryClient.invalidateQueries({ queryKey: ['customers'] });
+        queryClient.invalidateQueries({ queryKey: ['customers'], refetchType: 'active' });
+        recordSync(eventType);
       } else {
-        // RESYNC_REQUIRED or generic foreground refresh
-        queryClient.invalidateQueries({ queryKey: ['collection'] });
-        queryClient.invalidateQueries({ queryKey: ['ledger'] });
-        queryClient.invalidateQueries({ queryKey: ['bills'] });
-        queryClient.invalidateQueries({ queryKey: ['customers', 'profile'] });
+        // RESYNC_REQUIRED or generic foreground refresh: funnel through single-flight coordinator
+        const coord = coordinatorRef.current;
+        if (coord) {
+          void runCoordinatedResync(coord, 'sse_resync');
+        } else {
+          for (const prefix of RESYNC_QUERY_PREFIXES) {
+            queryClient.invalidateQueries({ queryKey: prefix, refetchType: 'active' });
+          }
+          recordSync(eventType);
+        }
       }
-      recordSync(eventType);
     },
     [queryClient, recordSync]
   );
@@ -143,6 +445,11 @@ export function useCustomerRealtimeSync() {
         const parsed = JSON.parse(rawData);
         if (eventType === 'CONNECTED') {
           setConnectionState('CONNECTED');
+          if (coordinatorRef.current) {
+            coordinatorRef.current.isConnected = true;
+            coordinatorRef.current.failureCount = 0;
+            stopCoordinatorTimer(coordinatorRef.current);
+          }
           if (parsed?.eventId) {
             lastEventIdRef.current = String(parsed.eventId);
           }
@@ -186,7 +493,13 @@ export function useCustomerRealtimeSync() {
       return;
     }
 
-    let retryDelay = 2000;
+    const sessionKey = `${dairyId}|${customerId}`;
+    const coordinator = getOrCreateCoordinator(sessionKey, queryClient, recordSync);
+    coordinatorRef.current = coordinator;
+    coordinator.appState = (AppState.currentState || 'active') as AppStateStatus;
+    appStateRef.current = coordinator.appState;
+
+    let retryDelay = SSE_BASE_RECONNECT_DELAY_MS;
 
     const cleanupStreams = () => {
       if (reconnectTimerRef.current) {
@@ -207,18 +520,40 @@ export function useCustomerRealtimeSync() {
       }
     };
 
-    const scheduleReconnect = () => {
-      if (isCancelledRef.current) return;
-      const delay = Math.min(15000, retryDelay);
-      retryDelay = Math.min(15000, Math.round(retryDelay * 1.5));
+    const scheduleReconnect = (explicitDelayMs?: number) => {
+      if (isCancelledRef.current || !isAppActive(appStateRef.current) || !isDeviceOnline()) {
+        return;
+      }
+      const nextDelay =
+        explicitDelayMs !== undefined
+          ? Math.max(SSE_BASE_RECONNECT_DELAY_MS, explicitDelayMs)
+          : Math.min(SSE_MAX_RECONNECT_DELAY_MS, retryDelay);
+      if (explicitDelayMs === undefined) {
+        retryDelay = Math.min(SSE_MAX_RECONNECT_DELAY_MS, Math.round(retryDelay * 1.5));
+      }
+      if (reconnectTimerRef.current) {
+        clearTimeout(reconnectTimerRef.current);
+      }
       reconnectTimerRef.current = setTimeout(() => {
-        if (!isCancelledRef.current && appStateRef.current === 'active') {
+        reconnectTimerRef.current = null;
+        if (!isCancelledRef.current && isAppActive(appStateRef.current) && isDeviceOnline()) {
           connect();
         }
-      }, delay);
+      }, nextDelay);
+    };
+
+    const markDisconnectedAndPoll = (rateLimitRetryAfterMs?: number | null) => {
+      coordinator.isConnected = false;
+      if (rateLimitRetryAfterMs !== undefined && rateLimitRetryAfterMs !== null) {
+        applyRateLimitBackoff(coordinator, rateLimitRetryAfterMs);
+      } else if (!coordinator.timer && !coordinator.inFlightResync) {
+        // Do not reset/starve an already-scheduled fallback poll timer during repeated SSE reconnect failures.
+        scheduleCoordinatorPoll(coordinator);
+      }
     };
 
     const connectWebEventSource = async () => {
+      if (!isDeviceOnline() || !isAppActive(appStateRef.current)) return;
       try {
         setConnectionState('CONNECTING');
         const ticketRes = await apiClient.post<{
@@ -253,7 +588,10 @@ export function useCustomerRealtimeSync() {
             return;
           }
           setConnectionState('CONNECTED');
-          retryDelay = 2000;
+          coordinator.isConnected = true;
+          coordinator.failureCount = 0;
+          stopCoordinatorTimer(coordinator);
+          retryDelay = SSE_BASE_RECONNECT_DELAY_MS;
         };
 
         es.onerror = () => {
@@ -261,6 +599,7 @@ export function useCustomerRealtimeSync() {
           setConnectionState('ERROR');
           es.close();
           eventSourceRef.current = null;
+          markDisconnectedAndPoll();
           scheduleReconnect();
         };
 
@@ -276,15 +615,25 @@ export function useCustomerRealtimeSync() {
             handleParsedEvent(evtType, e.data, (e as any).lastEventId);
           });
         });
-      } catch {
+      } catch (err) {
         if (!isCancelledRef.current) {
           setConnectionState('ERROR');
-          scheduleReconnect();
+          const { isRateLimited, retryAfterMs } = extractRetryAfterFromError(err);
+          if (isRateLimited) {
+            const delay = retryAfterMs ?? CUSTOMER_SSE_FALLBACK_MIN_INTERVAL_MS;
+            markDisconnectedAndPoll(delay);
+            scheduleReconnect(delay);
+          } else {
+            coordinator.failureCount = Math.min(coordinator.failureCount + 1, 6);
+            markDisconnectedAndPoll();
+            scheduleReconnect();
+          }
         }
       }
     };
 
     const connectNativeStreamingXhr = async () => {
+      if (!isDeviceOnline() || !isAppActive(appStateRef.current)) return;
       try {
         setConnectionState('CONNECTING');
         const freshToken = (await secureStorage.getAccessToken()) || token;
@@ -309,12 +658,25 @@ export function useCustomerRealtimeSync() {
 
         let processedLength = 0;
         let pendingBuffer = '';
+        let rateLimitDelayMs: number | null = null;
 
         xhr.onreadystatechange = () => {
           if (isCancelledRef.current) return;
-          if (xhr.readyState === XMLHttpRequest.HEADERS_RECEIVED && xhr.status === 200) {
-            setConnectionState('CONNECTED');
-            retryDelay = 2000;
+          if (xhr.readyState === XMLHttpRequest.HEADERS_RECEIVED) {
+            if (xhr.status === 200) {
+              setConnectionState('CONNECTED');
+              coordinator.isConnected = true;
+              coordinator.failureCount = 0;
+              stopCoordinatorTimer(coordinator);
+              retryDelay = SSE_BASE_RECONNECT_DELAY_MS;
+            } else if (xhr.status === 429) {
+              const headerVal =
+                typeof xhr.getResponseHeader === 'function'
+                  ? xhr.getResponseHeader('Retry-After')
+                  : null;
+              rateLimitDelayMs =
+                parseRetryAfterHeaderMs(headerVal) ?? CUSTOMER_SSE_FALLBACK_MIN_INTERVAL_MS;
+            }
           }
         };
 
@@ -334,20 +696,24 @@ export function useCustomerRealtimeSync() {
           if (isCancelledRef.current) return;
           setConnectionState('ERROR');
           xhrRef.current = null;
-          scheduleReconnect();
+          markDisconnectedAndPoll(rateLimitDelayMs);
+          scheduleReconnect(rateLimitDelayMs ?? undefined);
         };
 
         xhr.onloadend = () => {
           if (isCancelledRef.current) return;
           setConnectionState('DISCONNECTED');
           xhrRef.current = null;
-          scheduleReconnect();
+          markDisconnectedAndPoll(rateLimitDelayMs);
+          scheduleReconnect(rateLimitDelayMs ?? undefined);
         };
 
         xhr.send();
       } catch {
         if (!isCancelledRef.current) {
           setConnectionState('ERROR');
+          coordinator.failureCount = Math.min(coordinator.failureCount + 1, 6);
+          markDisconnectedAndPoll();
           scheduleReconnect();
         }
       }
@@ -355,7 +721,7 @@ export function useCustomerRealtimeSync() {
 
     const connect = () => {
       cleanupStreams();
-      if (isCancelledRef.current) return;
+      if (isCancelledRef.current || !isAppActive(appStateRef.current) || !isDeviceOnline()) return;
       if (Platform.OS === 'web' && typeof EventSource !== 'undefined') {
         connectWebEventSource();
       } else {
@@ -363,49 +729,93 @@ export function useCustomerRealtimeSync() {
       }
     };
 
-    connect();
+    if (isAppActive(appStateRef.current) && isDeviceOnline()) {
+      connect();
+      scheduleCoordinatorPoll(coordinator);
+    }
 
     const appStateSub = AppState.addEventListener('change', (nextState) => {
       const prev = appStateRef.current;
       appStateRef.current = nextState;
-      if (prev !== 'active' && nextState === 'active') {
-        // Immediately refresh authoritative data on returning to foreground
-        invalidateByEventType('RESYNC_REQUIRED');
-        if (!eventSourceRef.current && !xhrRef.current) {
-          retryDelay = 2000;
-          connect();
+      coordinator.appState = nextState;
+
+      if (!isAppActive(nextState)) {
+        stopCoordinatorTimer(coordinator);
+        if (reconnectTimerRef.current) {
+          clearTimeout(reconnectTimerRef.current);
+          reconnectTimerRef.current = null;
+        }
+        return;
+      }
+
+      if (!isAppActive(prev) && isAppActive(nextState)) {
+        if (isDeviceOnline()) {
+          void runCoordinatedResync(coordinator, 'foreground');
+          if (!eventSourceRef.current && !xhrRef.current) {
+            retryDelay = SSE_BASE_RECONNECT_DELAY_MS;
+            connect();
+          }
+          if (!coordinator.isConnected) {
+            scheduleCoordinatorPoll(coordinator);
+          }
         }
       }
     });
 
+    const handleBrowserOnline = () => {
+      if (isCancelledRef.current || !isAppActive(appStateRef.current)) return;
+      void runCoordinatedResync(coordinator, 'reconnect');
+      if (!eventSourceRef.current && !xhrRef.current) {
+        retryDelay = SSE_BASE_RECONNECT_DELAY_MS;
+        connect();
+      }
+      if (!coordinator.isConnected) {
+        scheduleCoordinatorPoll(coordinator);
+      }
+    };
+
+    const handleBrowserOffline = () => {
+      stopCoordinatorTimer(coordinator);
+      if (reconnectTimerRef.current) {
+        clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+    };
+
+    const canListenBrowserNetwork =
+      typeof window !== 'undefined' &&
+      typeof window.addEventListener === 'function' &&
+      typeof window.removeEventListener === 'function';
+    if (canListenBrowserNetwork) {
+      window.addEventListener('online', handleBrowserOnline);
+      window.addEventListener('offline', handleBrowserOffline);
+    }
+
     return () => {
       isCancelledRef.current = true;
       appStateSub.remove();
+      if (canListenBrowserNetwork) {
+        window.removeEventListener('online', handleBrowserOnline);
+        window.removeEventListener('offline', handleBrowserOffline);
+      }
       cleanupStreams();
-      setConnectionState('DISCONNECTED');
+      const isLastSubscriber = coordinator.refCount <= 1;
+      if (isLastSubscriber) {
+        coordinator.isConnected = false;
+        setConnectionState('DISCONNECTED');
+      }
+      coordinatorRef.current = null;
+      releaseCoordinator(sessionKey);
     };
   }, [
     session?.token,
     session?.dairyId,
     session?.customerId,
+    queryClient,
     handleParsedEvent,
-    invalidateByEventType,
+    recordSync,
     setConnectionState,
   ]);
-
-  // Fallback polling when SSE is not connected (ensures fast sync even behind restrictive proxies)
-  useEffect(() => {
-    if (!session?.token || !session?.dairyId || !session?.customerId) return;
-    if (connectionState === 'CONNECTED') return;
-
-    const timer = setInterval(() => {
-      if (appStateRef.current === 'active') {
-        invalidateByEventType('RESYNC_REQUIRED');
-      }
-    }, 8000);
-
-    return () => clearInterval(timer);
-  }, [session?.token, session?.dairyId, session?.customerId, connectionState, invalidateByEventType]);
 
   return { connectionState };
 }

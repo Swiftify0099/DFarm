@@ -1,6 +1,9 @@
+import { SchedulerLeaseService, type SchedulerLockMode } from './SchedulerLeaseService.js';
 export interface ScheduledJobRunStatus {
     jobName: string;
-    lockMode: 'PG_ADVISORY_LOCK' | 'LOCAL_SINGLE_FLIGHT';
+    lockMode: SchedulerLockMode;
+    advisoryLockKey: number;
+    lastFencingToken: string | null;
     lastRunAt: string | null;
     lastSuccessAt: string | null;
     lastError: string | null;
@@ -29,7 +32,11 @@ export declare class PlatformSchedulerCoordinator {
     private buyerExpiryTimer;
     private buyerCompTimer;
     private readonly activePromises;
+    private readonly leaseService;
     private readonly statuses;
+    constructor(options?: {
+        leaseService?: SchedulerLeaseService;
+    });
     start(options?: {
         deletionIntervalMs?: number;
         retryIntervalMs?: number;

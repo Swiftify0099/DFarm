@@ -18,7 +18,8 @@ test('D1 — Shift scheduler eligibility constants and lock key match contract',
     [...COLLECTION_ELIGIBLE_DEVICE_TYPES],
     ['COUNTER_TERMINAL', 'MOBILE_COLLECTOR']
   );
-  assert.equal(SHIFT_SCHEDULER_ADVISORY_LOCK_KEY, 770104);
+  assert.equal(SHIFT_SCHEDULER_ADVISORY_LOCK_KEY, 770107);
+  assert.notEqual(SHIFT_SCHEDULER_ADVISORY_LOCK_KEY, 770104);
   const scheduler = new ShiftSessionScheduler();
   assert.equal(typeof scheduler.reconcileAllTenantsOnce, 'function');
   assert.equal(typeof scheduler.start, 'function');
